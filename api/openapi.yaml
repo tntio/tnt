@@ -1,0 +1,864 @@
+# TNTHub 平台 API
+#
+# 这份 spec 说的是 tnt 客户端跟平台说话的那一半：HTTP + JSON。
+#
+# ⚠️ 路径还是暂定的 —— 真正的平台 API 还没上线
+# （https://tnthub.com/api/v1/ 现在全是 404）。路径收在 internal/api/client.go
+# 和 internal/platform/server.go 两处，等平台那边定了，改这两个地方就行。
+#
+# 另一半不是 HTTP，所以不在这份 spec 里，但它是这套系统的一部分：
+#
+#   - 节点通道（node channel）：平台的第二个监听口，TLS。节点拿证书证明
+#     自己是谁，然后一直握着连接 —— 连接在，机器就在线。
+#   - 网关（gateway）：TLS，用 SNI 指路（<box>.tnthub.app）。客户端证书
+#     说明是谁在敲门，token 从不走到网关。
+#
+# 两个协议的形状见文件末尾的 x-tnt-node-channel 和 x-tnt-gateway。
+
+openapi: 3.0.3
+
+info:
+  title: TNTHub Platform API
+  version: "0.1.0"
+  description: |
+    The platform API: accounts, sandboxes, fleets and the machines that
+    serve them.
+
+    The client never opens the platform's data. It asks over HTTP, and the
+    platform decides what the answer is — which fleet a sandbox goes into,
+    which machine carries it. The client never says.
+
+    **Who is asking.** Every call but `POST /auth/tokens` and `GET /healthz`
+    carries the account's token in the `Authorization` header. The token is
+    also what buys a client certificate (`POST /auth/certificates`), and
+    that certificate — not the token — is what the gateway and the node
+    channel see.
+
+    **The version prefix.** The paths below live under `/api/v1`, but the
+    prefix is optional: a platform server accepts both
+    `http://host:8080/auth/tokens` and `http://host:8080/api/v1/auth/tokens`.
+    The production endpoint is `https://tnthub.com/api/v1`.
+
+    **Errors.** Every failure comes back in the same envelope, with a
+    machine-readable code and the id of the request:
+
+    ```json
+    {
+      "error": {
+        "code": "fleet_not_found",
+        "message": "fleet \"team\" does not exist",
+        "request_id": "req_2f8a41c0"
+      }
+    }
+    ```
+
+    The request id is the one the platform's access log carries, so a
+    failure can be traced from one side to the other.
+
+    ### Error codes
+
+    | Code | Status | What it means |
+    |---|---|---|
+    | `unauthenticated` | 401 | No bearer token, or not a bearer token. |
+    | `invalid_token` | 401 | The platform does not know the token. |
+    | `admin_required` | 403 | The command is for administrators only. |
+    | `fleet_forbidden` | 403 | The account may not use that fleet. |
+    | `box_forbidden` | 403 | The account may not touch that sandbox. |
+    | `no_permission` | 403 | The account may not do that at all. An ordinary account is not told that fleets exist. |
+    | `fleet_not_found` | 404 | No fleet of that name. |
+    | `box_not_found` | 404 | No sandbox of that name. |
+    | `node_not_found` | 404 | The machine is not in the fleet. |
+    | `not_found` | 404 | No such endpoint. |
+    | `method_not_allowed` | 405 | The endpoint exists, the method does not. |
+    | `bad_request` | 400 | The request is not usable. |
+    | `box_exists` | 409 | A sandbox of that name is already there. |
+    | `fleet_exists` | 409 | A fleet of that name is already there. |
+    | `fleet_not_empty` | 409 | The fleet still holds machines or sandboxes. |
+    | `no_node` | 409 | The fleet has no machine to carry the sandbox. Administrators only. |
+    | `no_fleet` | 409 | The account may use no fleet at all. Administrators only. |
+    | `internal_error` | 500 | The platform's own fault. |
+  x-tnt-status: provisional
+
+servers:
+  - url: https://tnthub.com/api/v1
+    description: The production platform.
+  - url: http://127.0.0.1:8080/api/v1
+    description: A platform server running on this machine (`tnt server`).
+
+tags:
+  - name: auth
+    description: Accounts, tokens and certificates.
+  - name: boxes
+    description: Sandboxes — the workloads.
+  - name: fleets
+    description: Fleets — pools of machines that carry sandboxes.
+  - name: nodes
+    description: The machines serving a fleet, and the channel they hold open.
+  - name: platform
+    description: The platform itself.
+
+security:
+  - bearerAuth: []
+
+paths:
+  /healthz:
+    get:
+      operationId: health
+      tags: [platform]
+      summary: Is the platform up?
+      description: |
+        A liveness check. It needs no token, and says nothing about the
+        account.
+      security: []
+      responses:
+        "200":
+          description: The platform is up.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    example: ok
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /auth/tokens:
+    post:
+      operationId: createToken
+      tags: [auth]
+      summary: Create an account and a token for it
+      description: |
+        This is how a token is got. No authentication is needed — this is
+        the door you come in by.
+
+        The first account on a platform is the administrator: the fleet
+        commands are for administrators only, and an ordinary account is
+        not even told that fleets exist.
+      security: []
+      responses:
+        "201":
+          description: The account and its token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Token"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/whoami:
+    get:
+      operationId: whoami
+      tags: [auth]
+      summary: The account behind the token
+      responses:
+        "200":
+          description: The account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+
+  /auth/certificates:
+    post:
+      operationId: issueCertificate
+      tags: [auth]
+      summary: Trade the token for a client certificate
+      description: |
+        The ticket into the gateway.
+
+        The token buys a certificate here, at the platform, and the
+        certificate is what the gateway asks for in the TLS handshake. The
+        token itself never travels to the gateway — nor to the node
+        channel.
+
+        The certificate is short-lived. Fetch it again before it expires.
+      responses:
+        "201":
+          description: The certificate, its key and the authority that signed it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Certificate"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /boxes:
+    get:
+      operationId: listBoxes
+      tags: [boxes]
+      summary: The sandboxes the account owns
+      responses:
+        "200":
+          description: The sandboxes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoxList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+
+    post:
+      operationId: createBox
+      tags: [boxes]
+      summary: Create a sandbox
+      description: |
+        The request names the sandbox and nothing else.
+
+        The platform picks the fleet — the newest one the account may use —
+        and then picks a machine in it: a machine that is ready, and the
+        least busy of those. The answer says which fleet and which machine
+        it picked.
+
+        A sandbox cannot be created when the account may use no fleet at
+        all. An administrator is told `no_fleet`; an ordinary account is
+        told `no_permission`, because it is not told that fleets exist.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  description: The sandbox's name.
+                  example: web
+            example:
+              name: web
+      responses:
+        "201":
+          description: The sandbox, and where it was put.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Box"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: |
+            The sandbox cannot be created: the name is taken
+            (`box_exists`), the account may use no fleet (`no_fleet`), or
+            the fleet has no machine to carry it (`no_node`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /boxes/{name}:
+    delete:
+      operationId: deleteBox
+      tags: [boxes]
+      summary: Delete a sandbox
+      parameters:
+        - $ref: "#/components/parameters/BoxName"
+      responses:
+        "200":
+          description: The sandbox is gone.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted:
+                    type: string
+                    example: web
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /fleets:
+    get:
+      operationId: listFleets
+      tags: [fleets]
+      summary: The fleets the account can see
+      description: |
+        Administrators only. An ordinary account is not told that fleets
+        exist at all.
+      responses:
+        "200":
+          description: The fleets.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+    post:
+      operationId: createFleet
+      tags: [fleets]
+      summary: Create a fleet
+      description: |
+        A fleet is a pool of machines. The account that creates it owns it,
+        and only the owner may delete it.
+
+        Administrators only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  example: team
+            example:
+              name: team
+      responses:
+        "201":
+          description: The fleet.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Fleet"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: A fleet of that name is already there (`fleet_exists`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /fleets/{name}:
+    delete:
+      operationId: deleteFleet
+      tags: [fleets]
+      summary: Delete a fleet
+      description: |
+        Only the account that created the fleet may delete it.
+
+        A fleet that still holds machines (`fleet_not_empty`) or sandboxes
+        (`fleet_not_empty`) cannot be deleted — the machines have to leave
+        first.
+
+        Administrators only.
+      parameters:
+        - $ref: "#/components/parameters/FleetName"
+      responses:
+        "200":
+          description: The fleet is gone.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted:
+                    type: string
+                    example: team
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The fleet still holds machines or sandboxes (`fleet_not_empty`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /fleets/{name}/join:
+    post:
+      operationId: joinFleet
+      tags: [fleets]
+      summary: Join a fleet
+      description: |
+        The fleet has to be open for joining: public, or the account is on
+        its allow list.
+
+        Administrators only.
+      parameters:
+        - $ref: "#/components/parameters/FleetName"
+      responses:
+        "200":
+          description: The fleet, with the caller's access level.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Fleet"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /fleets/{name}/nodes:
+    get:
+      operationId: listNodes
+      tags: [nodes]
+      summary: The machines serving a fleet
+      description: |
+        Administrators only.
+      parameters:
+        - $ref: "#/components/parameters/FleetName"
+      responses:
+        "200":
+          description: The machines.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    post:
+      operationId: registerNode
+      tags: [nodes]
+      summary: Register this machine as a node of the fleet
+      description: |
+        Registering again is how a node checks in: the platform updates
+        the machine's last-seen time instead of making a second one. So
+        the same fleet and the same host name are always the same machine.
+
+        Administrators only.
+      parameters:
+        - $ref: "#/components/parameters/FleetName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host]
+              properties:
+                host:
+                  type: string
+                  description: The machine's name.
+                  example: web-01
+            example:
+              host: web-01
+      responses:
+        "201":
+          description: The machine.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /fleets/{name}/nodes/{host}:
+    delete:
+      operationId: removeNode
+      tags: [nodes]
+      summary: Take a machine out of the fleet
+      description: |
+        The machine leaves the pool: the platform forgets it. The sandboxes
+        that ran on it keep their record — a workload does not vanish
+        because its machine left.
+
+        Administrators only.
+      parameters:
+        - $ref: "#/components/parameters/FleetName"
+        - name: host
+          in: path
+          required: true
+          description: The machine's name.
+          schema:
+            type: string
+          example: web-01
+      responses:
+        "200":
+          description: The machine has left.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed:
+                    type: string
+                    example: web-01
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/channel:
+    get:
+      operationId: nodeChannel
+      tags: [nodes]
+      summary: Where the node channel listens
+      description: |
+        A node does not have to be told where the channel is: the platform
+        knows where its own control plane listens, and says so.
+
+        The channel is not HTTP — it is TLS, and a node presents a client
+        certificate there. See `x-tnt-node-channel` below.
+      responses:
+        "200":
+          description: The channel's address.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [address]
+                properties:
+                  address:
+                    type: string
+                    description: host:port of the node channel.
+                    example: 127.0.0.1:8444
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: The account's API token.
+
+  parameters:
+    BoxName:
+      name: name
+      in: path
+      required: true
+      description: The sandbox's name.
+      schema:
+        type: string
+      example: web
+
+    FleetName:
+      name: name
+      in: path
+      required: true
+      description: The fleet's name.
+      schema:
+        type: string
+      example: team
+
+  responses:
+    Unauthenticated:
+      description: No token, or a token the platform does not know.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+    Forbidden:
+      description: The account is known, but may not do that.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+    NotFound:
+      description: No such thing.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+    BadRequest:
+      description: The request is not usable.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+    MethodNotAllowed:
+      description: The endpoint exists, the method does not.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+    InternalError:
+      description: The platform's own fault.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    User:
+      type: object
+      required: [id, login]
+      properties:
+        id:
+          type: string
+          example: u_6f54e07c
+        login:
+          type: string
+          example: joshua
+        email:
+          type: string
+          format: email
+        admin:
+          type: boolean
+          description: |
+            Whether the account may run the administrative commands — the
+            fleet ones, today.
+          default: false
+
+    Token:
+      type: object
+      required: [token, user]
+      properties:
+        token:
+          type: string
+          description: The account's API token.
+          example: tnt_2f8a41c0b3d94e5f
+        user:
+          $ref: "#/components/schemas/User"
+
+    Certificate:
+      type: object
+      required: [certificate, private_key, ca]
+      properties:
+        certificate:
+          type: string
+          description: The PEM encoded certificate chain.
+        private_key:
+          type: string
+          description: The PEM encoded private key that goes with it.
+        ca:
+          type: string
+          description: |
+            The PEM encoded authority that signed it — the same authority
+            the gateway presents its own certificate under.
+        expires_at:
+          type: string
+          format: date-time
+          description: When the certificate stops being valid.
+
+    Box:
+      type: object
+      required: [id, name, state]
+      properties:
+        id:
+          type: string
+          example: box_154671d014f5
+        name:
+          type: string
+          example: web
+        state:
+          type: string
+          example: ready
+        fleet:
+          type: string
+          description: The fleet the sandbox was placed in. Administrators only.
+          example: team
+        node:
+          type: string
+          description: The id of the machine carrying the sandbox.
+          example: nod_647ca407b16c
+        node_host:
+          type: string
+          description: The machine's name — what a person reads.
+          example: web-01
+
+    BoxList:
+      type: object
+      required: [boxes]
+      properties:
+        boxes:
+          type: array
+          items:
+            $ref: "#/components/schemas/Box"
+
+    Fleet:
+      type: object
+      required: [id, name, access]
+      properties:
+        id:
+          type: string
+          example: flt_647ca407b16c
+        name:
+          type: string
+          example: team
+        owner:
+          type: string
+          description: The id of the account that created the fleet.
+          example: u_6f54e07c
+        owner_login:
+          type: string
+          example: joshua
+        access:
+          type: string
+          description: |
+            How the caller may use this fleet: `owner`, `member`,
+            `whitelist` or `public`.
+          enum: [owner, member, whitelist, public]
+        public:
+          type: boolean
+          description: Whether everybody may use the fleet.
+        members:
+          type: integer
+          description: How many accounts joined the fleet.
+        boxes:
+          type: integer
+          description: How many sandboxes the fleet holds.
+        nodes:
+          type: integer
+          description: How many machines serve the fleet.
+        created_at:
+          type: string
+          format: date-time
+
+    FleetList:
+      type: object
+      required: [fleets]
+      properties:
+        fleets:
+          type: array
+          items:
+            $ref: "#/components/schemas/Fleet"
+
+    Node:
+      type: object
+      required: [id, fleet, host, state]
+      properties:
+        id:
+          type: string
+          example: nod_647ca407b16c
+        fleet:
+          type: string
+          description: The id of the fleet the machine serves.
+          example: flt_647ca407b16c
+        host:
+          type: string
+          description: The machine's name.
+          example: web-01
+        state:
+          type: string
+          description: |
+            The machine's state: `ready` while it checks in, `lost` when
+            the connection drops.
+          enum: [ready, lost]
+        last_seen:
+          type: string
+          format: date-time
+          description: When the machine last checked in.
+
+    NodeList:
+      type: object
+      required: [nodes]
+      properties:
+        nodes:
+          type: array
+          items:
+            $ref: "#/components/schemas/Node"
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: The machine-readable error code.
+              example: fleet_not_found
+            message:
+              type: string
+              description: The human-readable message.
+              example: fleet "team" does not exist
+            request_id:
+              type: string
+              description: The id of the request — the same one the access log carries.
+              example: req_2f8a41c0
+
+# The two protocols that are not HTTP.
+#
+# They are part of the system, so they are written down here — but OpenAPI
+# has no way of describing a TLS listener, so they are extensions.
+x-tnt-node-channel:
+  description: |
+    The platform's second listener: the control plane for machines.
+
+    A node connects once and holds the connection open. While it is open
+    the machine is online; when it drops, the platform marks the node
+    `lost`. There is no heartbeat timer to tune and no check-in to miss —
+    the connection is the heartbeat.
+
+    The node proves who it is with a client certificate, the same one the
+    gateway uses, so the token never travels here either.
+  transport: tls
+  defaultPort: 8444
+  address: |
+    A node asks the platform where the channel is:
+    `GET /api/v1/nodes/channel` → `{"address":"host:port"}`.
+  authentication: client-certificate
+  handshake:
+    - |
+      The node sends one line:
+      `TNT/1 node fleet=<fleet> host=<host>`
+    - |
+      The platform answers:
+      `TNT/1 200 ok`, or `TNT/1 403 refused`.
+    - |
+      Then the platform holds the connection open and pings it every
+      15 seconds with `TNT/1 ping`.
+
+x-tnt-gateway:
+  description: |
+    The way in to a sandbox: TLS, with the sandbox named in the server
+    name indication (SNI).
+
+    The connection is made to one gateway address, and the sandbox is
+    identified by the name presented in the handshake —
+    `<box>.tnthub.app`. So the gateway knows which sandbox is wanted
+    before a byte of application data is exchanged.
+
+    Who is asking is settled by the client certificate: the client trades
+    its token for one at the platform, and the gateway asks for it during
+    the handshake. The token never reaches the gateway.
+  transport: tls
+  defaultPort: 443
+  address: |
+    The gateway's address, given to the client with `--gateway`.
+  authentication: client-certificate
+  serverName: "<box>.tnthub.app"
+  handshake:
+    - |
+      The client sends one line naming the port it wants:
+      `TNT/1 port=<n>`
+    - |
+      The gateway answers:
+      `TNT/1 200 ok`, or `TNT/1 404 no such box`.
+    - |
+      After that the bytes are the tunnel's — nothing else is framed.
+  x-tnt-status: provisional

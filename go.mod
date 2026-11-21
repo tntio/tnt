@@ -2,7 +2,12 @@ module tnthub.com/tnt
 
 go 1.27.3
 
-require github.com/cucumber/godog v0.16.0
+require (
+	github.com/cucumber/godog v0.16.0
+	// The OpenAPI spec is read by a test, so yaml is a test-only
+	// dependency — the binary itself is standard library only.
+	gopkg.in/yaml.v3 v3.0.1
+)
 
 require (
 	github.com/cucumber/gherkin/go/v42 v42.0.0 // indirect

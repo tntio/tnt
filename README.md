@@ -118,9 +118,23 @@ The endpoints it serves:
 |---|---|---|
 | `POST` | `/api/v1/auth/tokens` | Issue a token (a new account) |
 | `GET` | `/api/v1/auth/whoami` | The account behind the token |
+| `POST` | `/api/v1/auth/certificates` | Trade the token for a client certificate |
 | `GET` | `/api/v1/boxes` | The boxes the token owns |
 | `POST` | `/api/v1/boxes` | Create a box |
+| `DELETE` | `/api/v1/boxes/<name>` | Delete a box |
+| `GET` | `/api/v1/fleets` | The fleets the account can use |
+| `POST` | `/api/v1/fleets` | Create a fleet |
+| `DELETE` | `/api/v1/fleets/<name>` | Delete a fleet you own |
+| `POST` | `/api/v1/fleets/<name>/join` | Join a fleet |
+| `GET` | `/api/v1/fleets/<name>/nodes` | The machines serving the fleet |
+| `POST` | `/api/v1/fleets/<name>/nodes` | Register this machine as a node |
+| `DELETE` | `/api/v1/fleets/<name>/nodes/<host>` | Take a machine out of the fleet |
+| `GET` | `/api/v1/nodes/channel` | Where the node channel listens |
 | `GET` | `/healthz` | Liveness check |
+
+The whole contract — request bodies, answers, error codes — is written
+down in [`api/openapi.yaml`](api/openapi.yaml), and a test keeps that file
+and the server in step.
 
 The `/api/v1` prefix is optional, so `--endpoint http://127.0.0.1:8080`
 works too.
@@ -750,6 +764,10 @@ because the shape is not settled yet.
 server change together — that is the whole point of keeping them in one
 file each.
 
+Both protocols are written down in [`api/openapi.yaml`](api/openapi.yaml):
+the HTTP one as OpenAPI, and the node channel and the gateway as
+extensions, because OpenAPI has no way of describing a TLS listener.
+
 > Do not follow `site/content/docs/reference/cli.md` and
 > `site/content/docs/reference/platform-api.md` when implementing. Those are
 > old drafts (they say so themselves: "provisional"), and the live
@@ -839,6 +857,8 @@ cd tnt
 go test ./...              # everything
 go test -v ./...           # scenario-by-scenario output
 go test -v -run TestFeatures ./...   # BDD scenarios only
+go test -v -run Test端到端 .          # the whole journey, real processes
+go test -v -run TestOpenAPI .         # the spec against the server
 ```
 
 BDD uses [godog](https://github.com/cucumber/godog). Scenarios live in
@@ -856,11 +876,36 @@ Two fakes stand in for the network, and neither is a mock:
 - **The gateway** is a real TLS server. It completes a real handshake, so
   the SNI (`<box>.tnthub.app`) and the tunnel bytes are verified end to end.
 
+### The end-to-end test
+
+`e2e_test.go` is the other end of the scale: nothing is faked at all.
+
+It compiles the binary, starts the platform and the gateway as two real
+processes over one local state file, and walks the path a person walks —
+log in, create a fleet, join it, hold the node channel open, create a
+sandbox, forward a port through the gateway, proxy SSH through it, delete
+the sandbox, leave the fleet. The bytes really travel: HTTP to the
+platform, TLS to the gateway, with the certificate the platform issued.
+
+It is slow, so `go test -short` skips it.
+
+### The spec is checked against the server
+
+`api/openapi.yaml` describes the platform API. `openapi_test.go` drives
+the real server through every operation in it and checks that the answers
+are the ones the spec promises — the status, the fields it requires, and no
+fields it does not know about. It also checks the other way round: every
+path the platform serves is in the spec.
+
+A spec nobody serves is worse than no spec, so it cannot drift quietly.
+
 ## Layout
 
 ```
 tnt/
 ├── main.go                  Entry point (signals + Env assembly)
+├── api/
+│   └── openapi.yaml         The platform API, written down (OpenAPI 3.0)
 ├── features/
 │   ├── auth.feature         auth login / whoami / logout
 │   ├── box.feature          box create / list / port-forward / ssh-proxy
@@ -874,6 +919,8 @@ tnt/
 │   ├── node.feature         Joining a fleet: connect and node
 │   └── service.feature      The server, gateway and fleet node services
 ├── features_test.go         godog suite + step definitions + the fakes
+├── e2e_test.go              The whole journey: real binary, real processes
+├── openapi_test.go          The spec against the server, both ways
 └── internal/
     ├── api/                 Platform API client (HTTP)
     ├── cli/                 Command dispatch, auth, box, fleet, server, gateway, service
@@ -933,5 +980,6 @@ func StepDefinitioninition1() error {
 |---|---|
 | `github.com/cucumber/godog` | BDD framework (tests only) |
 | `github.com/cucumber/messages` | pulled in by godog |
+| `gopkg.in/yaml.v3` | reads `api/openapi.yaml` (tests only) |
 
 The runtime has no third-party dependencies — standard library only.
