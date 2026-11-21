@@ -295,18 +295,21 @@ $ tnt box list --json
 ]
 ```
 
-The state says where the box is, and there are only three answers:
+The state says where the box is, and there are four answers:
 
 | State | What it means |
 |---|---|
 | `running` | The box is running. |
 | `suspend` | The box is asleep: its container is gone, its files are kept, and the next connection wakes it. |
 | `error` | The box could not be started. It is asleep like a suspended box, and the reason is in its events. |
+| `waiting_capacity` | The box has no machine yet: every machine of its fleet is full, or none is there. It is waiting, not broken. |
 
 A new box is `running`: a box is a machine, and a machine that was just
 built has to be booted. The platform puts it on a machine of its fleet and
 tells that machine to start it — nobody has to come along to wake it up.
-The first connection finds it awake.
+The first connection finds it awake. When every machine is full the box
+is made `waiting_capacity` instead, and the platform puts it on a machine
+as soon as one has room.
 
 `tnt box events` says how the box got there, newest first:
 
