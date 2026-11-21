@@ -111,7 +111,7 @@ func TestIssueServer_覆盖所有沙箱(t *testing.T) {
 		t.Fatalf("Load failed: %v", err)
 	}
 
-	issued, err := authority.IssueServer(time.Hour)
+	issued, err := authority.IssueServer("tnt gateway", time.Hour)
 	if err != nil {
 		t.Fatalf("IssueServer failed: %v", err)
 	}

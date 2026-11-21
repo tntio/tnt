@@ -33,6 +33,7 @@ where to keep its data.
 ```
 internal/cli ──HTTP──▶ internal/platform ──▶ internal/store ──▶ state.json
            ──mTLS───▶ internal/platform (gateway) ──▶ internal/store
+           ──mTLS───▶ internal/platform (node channel) ──▶ internal/store
            ─────────▶ internal/service (long-running daemons)
 ```
 
@@ -189,7 +190,7 @@ unless you know what you are doing.
 tnt auth login [--token <token>]   Log in. Without --token the platform issues a token.
 tnt auth whoami                    Show the account behind the stored token.
 tnt auth logout                    Remove the stored token.
-tnt box create <box> [--fleet <f>] Create a sandbox in a fleet.
+tnt box create <box>                Create a sandbox (the platform picks the fleet).
 tnt box list                       List the sandboxes you own.
 tnt box delete <box>               Delete a sandbox.
 tnt box port-forward <box> [L:]R   Forward a local port to a port inside the box.
@@ -198,8 +199,10 @@ tnt fleet create <name>            Create a fleet.
 tnt fleet list                     List the fleets you can use.
 tnt fleet join <name>              Join a fleet.
 tnt fleet delete <name>            Delete a fleet you own.
+tnt fleet connect [--fleet <f>]     Join this machine to a fleet as a node.
+tnt fleet node                      Hold the node connection open.
 tnt fleet service install|start|stop|status
-                                    Manage the fleet agent service.
+                                    Manage the fleet node service.
 tnt server [--addr <host:port>]    Serve the platform API locally.
 tnt server service install|start|stop|status
                                     Manage the platform server service.
@@ -386,28 +389,27 @@ of the two an account has: `owner`, `member` (on the roster), `whitelist`
 
 ### Picking a fleet when you create a box
 
-**An ordinary account never chooses.** The fleet is an administrative
-concept: it is not in the help, not in the box list, and not in the box's
-output — the account does not see it and does not pick it. The platform
-puts the box into the **newest** fleet the account may use, which is the
-one an administrator had in mind when the account was given access.
+**Nobody chooses.** The fleet is not the client's to pick, so `tnt box
+create` has no `--fleet` at all — not for an ordinary account, not for an
+administrator. The platform puts the box into the **newest** fleet the
+account may use, which is the one an administrator had in mind when the
+account was given access.
 
 | Situation | What happens |
 |---|---|
 | The account may use no fleet | `no_permission` — `you do not have permission to create boxes — ask an administrator for access` |
 | One fleet, or several | The **newest** one |
-| The account names a fleet with `--fleet` | Refused — `you do not choose a fleet` |
-
-`--fleet` exists for administrators, who do manage fleets:
-
-| Situation | What happens |
-|---|---|
-| An administrator, no `--fleet` | The newest fleet the administrator may use |
-| An administrator names a fleet | That one, if it exists and is usable |
 | An administrator has no fleet | `no_fleet` — `no fleet is available — create one with tnt fleet create` |
 
 The whole thing is decided by the platform, not by the command line: a
-client that asks for something else gets the refusal from the server.
+client that names a fleet anyway gets the flag refused before it ever
+reaches the server, and a client that puts one in the request body has it
+ignored — the server picks.
+
+```
+$ tnt box create web --fleet two
+tnt box create: --fleet belongs to `tnt fleet connect` and `tnt fleet service install`
+```
 
 ```
 $ tnt box create web                      # ordinary account
@@ -484,32 +486,88 @@ effect immediately — nothing has to be restarted.
 `tnt fleet join <name>` puts your account on the roster of a fleet **you
 own**. Joining a fleet you already joined succeeds and changes nothing.
 
-### The fleet agent
+### Joining a fleet: the machine as a node
 
-A fleet is served by machines. `tnt fleet agent` is the process that joins
-**this** machine to a fleet and keeps checking in; the fleet service runs
-it:
+A fleet is served by machines. A machine joins one as a **node**, in two
+steps.
+
+**`tnt fleet connect` — the one-off.** It registers this machine with the
+platform and writes down what it joined:
 
 ```
-$ tnt fleet service install --fleet team
+$ tnt fleet connect --fleet team
+Connected to fleet team as node nod_b2b2cc831d3d (host=web-01)
+Run `tnt fleet node` to hold the connection open.
+```
+
+There is no separate join token. The account is the one in the stored
+credential, and the platform holds the machine to the same rules as
+everything else that account does — only an administrator may join a
+machine to a fleet.
+
+The record lives next to the credential file:
+
+```
+~/.config/tnt/node.json
+{
+  "node_id": "nod_b2b2cc831d3d",
+  "fleet": "team",
+  "host": "web-01",
+  "endpoint": "http://127.0.0.1:8080/api/v1"
+}
+```
+
+**`tnt fleet node` — the long-running half.** It holds one connection to
+the platform and keeps it open. While the connection is there the node is
+**online**; when it drops the platform marks the node **lost**. There is no
+heartbeat to send and no timer to tune: the connection *is* the heartbeat,
+and the platform pings it to find out whether the node is really gone.
+
+```
+$ tnt fleet node
+node web-01 serving fleet team, channel 127.0.0.1:8444
+```
+
+The connection is TLS and the node presents a **client certificate**, the
+same kind the tunnel uses: it trades its token for a certificate at the
+platform (`POST /api/v1/auth/certificates`) and presents it in the
+handshake. The token never reaches the node channel.
+
+The node channel is a **second listener** on the platform — the API is
+plain HTTP, the channel is TLS because a node proves who it is:
+
+```
+$ tnt server --addr 127.0.0.1:8080 --node-addr 127.0.0.1:8444
+tnt server listening on 127.0.0.1:8080
+platform API base URL: http://127.0.0.1:8080/api/v1
+node channel: 127.0.0.1:8444
+```
+
+The node does not have to be told where the channel is: it asks the
+platform (`GET /api/v1/nodes/channel`) and gets the address.
+
+**As a service.** The fleet service runs the node daemon:
+
+```
+$ tnt fleet service install
 Service tnt-fleet installed (unit: /root/.config/tnt/services/tnt-fleet.service)
 
 $ tnt fleet service start
 Service tnt-fleet started (pid=88169, log: /root/.config/tnt/services/tnt-fleet.log)
 ```
 
-The agent needs a platform endpoint — it is a separate process, so it
+The service needs a platform endpoint — it is a separate process, so it
 cannot start a platform inside itself and expect it to stay:
 
 ```
 $ tnt fleet service install
-tnt fleet service install: the fleet agent needs a platform endpoint — pass --endpoint or set TNT_BASE_URL
+tnt fleet service install: the fleet node needs a platform endpoint — pass --endpoint or set TNT_BASE_URL
 ```
 
 ## Services
 
-`tnt server` and the fleet agent are long-running daemons, and both can be
-installed as one.
+`tnt server`, `tnt gateway` and `tnt fleet node` are long-running daemons,
+and each can be installed as one.
 
 ```
 $ tnt server service install
@@ -673,7 +731,7 @@ lingua franca.
 | `--token <token>` | Token to use instead of the stored one — `tnt auth` only |
 | `--output <text\|json>` | Output format (default `text`) |
 | `--json` | Shorthand for `--output json` |
-| `--fleet <fleet>` | The fleet for `tnt box create` and for the fleet agent |
+| `--fleet <fleet>` | The fleet this machine joins (`tnt fleet connect`) |
 
 There is no `--local` / `--remote` switch any more: the client always talks
 to a server, and the flags say *which* one. Without them it starts the
@@ -684,6 +742,7 @@ Server flags (`tnt server` and `tnt gateway` only):
 | Flag | Meaning |
 |---|---|
 | `--addr <host:port>` | Listen address (`127.0.0.1:8080` for the server, `127.0.0.1:8443` for the gateway) |
+| `--node-addr <host:port>` | Node channel address (`tnt server` only, default `127.0.0.1:8444`) |
 | `--state <path>` | State file to serve (default the platform's state file) |
 | `--quiet` | Do not log the requests |
 
@@ -714,6 +773,7 @@ $XDG_CONFIG_HOME/tnt/credentials.json    (or ~/.config/tnt/credentials.json)
 $XDG_CONFIG_HOME/tnt/state.json          (or ~/.config/tnt/state.json)
 $XDG_CONFIG_HOME/tnt/pki/ca.crt          the authority's certificate
 $XDG_CONFIG_HOME/tnt/pki/ca.key          its private key (0600)
+$XDG_CONFIG_HOME/tnt/node.json           which fleet this machine serves
 ```
 
 `credentials.json` holds the token and is written with mode 0600. It is the
@@ -768,13 +828,15 @@ tnt/
 │   ├── api.feature          The platform API contract (fake API + fake gateway)
 │   ├── fleet.feature        Fleets: create / list / join / delete / access (administrators)
 │   ├── server.feature       tnt server — the platform over real HTTP
-│   └── service.feature      The server, gateway and fleet agent services
+│   ├── node.feature         Joining a fleet: connect and node
+│   └── service.feature      The server, gateway and fleet node services
 ├── features_test.go         godog suite + step definitions + the fakes
 └── internal/
     ├── api/                 Platform API client (HTTP)
     ├── cli/                 Command dispatch, auth, box, fleet, server, gateway, service
     ├── credential/          Local token storage
     ├── gateway/             TLS dialer with SNI, client certificate, wire framing
+    ├── node/                The node channel: framing, dialer, the local node file
     ├── pki/                 The certificate authority: client and server certificates
     ├── platform/            The platform: API server + gateway
     ├── service/             Long-running daemons: unit files, pid files, logs

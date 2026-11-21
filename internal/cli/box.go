@@ -193,11 +193,15 @@ func boxDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 
 // boxCreate creates a sandbox.
 //
-// The platform puts the box into the newest fleet the account may use. An
-// administrator may name one with --fleet instead; an ordinary account
-// does not choose, and is not told which fleet it got.
+// The client does not choose the fleet: the platform puts the box into the
+// newest fleet the account may use, and says nothing about it to an
+// ordinary account. There is no --fleet here for that reason.
 func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box create: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetFlag(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box create: %v\n", err)
 		return ExitUsage
 	}
@@ -225,7 +229,7 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	defer conn.close()
 
-	box, err := conn.client.CreateBox(ctx, name, g.fleet)
+	box, err := conn.client.CreateBox(ctx, name)
 	if err != nil {
 		reportAPIError(env, "tnt box create", err)
 		return ExitError

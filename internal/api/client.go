@@ -318,11 +318,10 @@ func decodeBoxes(raw json.RawMessage) ([]Box, error) {
 
 // CreateBox creates a sandbox.
 //
-// The fleet is normally empty: the platform picks the newest fleet the
-// caller may use, and an ordinary account is not told which one. Only an
-// administrator may name a fleet.
-func (c *Client) CreateBox(ctx context.Context, name, fleet string) (*Box, error) {
-	body, err := json.Marshal(map[string]string{"name": name, "fleet": fleet})
+// The request names the box and nothing else: the platform picks the
+// fleet, so the client never says which one.
+func (c *Client) CreateBox(ctx context.Context, name string) (*Box, error) {
+	body, err := json.Marshal(map[string]string{"name": name})
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}

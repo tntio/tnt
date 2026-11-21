@@ -27,7 +27,7 @@ func startTestGateway(t *testing.T) (*Gateway, string, string) {
 	if _, err := backend.CreateFleet(context.Background(), "team"); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
-	if _, err := backend.CreateBox(context.Background(), "web", ""); err != nil {
+	if _, err := backend.CreateBox(context.Background(), "web"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 

@@ -55,6 +55,18 @@ type Node struct {
 	LastSeen string `json:"last_seen"`
 }
 
+// Node states.
+//
+// A node is ready while it holds a connection to the platform, and lost
+// once that connection is gone. The node itself stays: the next connection
+// is the same node again.
+const (
+	// NodeStateReady means the node is connected.
+	NodeStateReady = "ready"
+	// NodeStateLost means the node is not connected.
+	NodeStateLost = "lost"
+)
+
 // requireAdmin refuses the operation when the account is not an
 // administrator.
 //
@@ -64,7 +76,7 @@ type Node struct {
 // making a fleet public or by putting an account on its allow list.
 //
 // The caller must hold the lock.
-func (b *Backend) requireAdmin(user User) error {
+func (s *Store) requireAdmin(user User) error {
 	if !user.Admin {
 		return api.NewFault(403, api.CodeAdminRequired,
 			"this command is for administrators only")
@@ -82,7 +94,7 @@ func (b *Backend) CreateFleet(ctx context.Context, name string) (*api.Fleet, err
 	if err != nil {
 		return nil, err
 	}
-	if err := b.requireAdmin(owner); err != nil {
+	if err := b.store.requireAdmin(owner); err != nil {
 		return nil, err
 	}
 
@@ -144,7 +156,7 @@ func (b *Backend) ListFleets(ctx context.Context) ([]api.Fleet, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := b.requireAdmin(owner); err != nil {
+	if err := b.store.requireAdmin(owner); err != nil {
 		return nil, err
 	}
 
@@ -178,7 +190,7 @@ func (b *Backend) DeleteFleet(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := b.requireAdmin(owner); err != nil {
+	if err := b.store.requireAdmin(owner); err != nil {
 		return err
 	}
 
@@ -240,7 +252,7 @@ func (b *Backend) JoinFleet(ctx context.Context, name string) (*api.Fleet, error
 	if err != nil {
 		return nil, err
 	}
-	if err := b.requireAdmin(owner); err != nil {
+	if err := b.store.requireAdmin(owner); err != nil {
 		return nil, err
 	}
 
@@ -285,54 +297,112 @@ func (b *Backend) RegisterNode(ctx context.Context, fleetName, host string) (*ap
 	if err != nil {
 		return nil, err
 	}
-	if err := b.requireAdmin(owner); err != nil {
+
+	node, err := b.store.registerNodeLocked(owner, fleetName, host)
+	if err != nil {
 		return nil, err
 	}
+	return nodeView(node), nil
+}
 
-	fleet, ok := b.store.findFleet(fleetName)
+// RegisterNodeFor registers a machine as a node of a fleet on behalf of an
+// account.
+//
+// The account id is all the node channel has: it learns who is calling from
+// the client certificate, and the certificate carries nothing but the
+// account.
+func (s *Store) RegisterNodeFor(accountID, fleetName, host string) (Node, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	user, ok := s.userByID(accountID)
 	if !ok {
-		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
+		return Node{}, api.NewFault(401, "invalid_token", "the account is unknown")
 	}
-	if _, ok := b.store.fleetAccess(fleet, owner); !ok {
-		return nil, api.NewFault(403, api.CodeFleetForbidden,
+	return s.registerNodeLocked(user, fleetName, host)
+}
+
+// registerNodeLocked does the work of registering a node.
+//
+// The caller holds the lock.
+func (s *Store) registerNodeLocked(user User, fleetName, host string) (Node, error) {
+	if err := s.requireAdmin(user); err != nil {
+		return Node{}, err
+	}
+
+	fleet, ok := s.findFleet(fleetName)
+	if !ok {
+		return Node{}, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
+	}
+	if _, ok := s.fleetAccess(fleet, user); !ok {
+		return Node{}, api.NewFault(403, api.CodeFleetForbidden,
 			"you are not allowed to use fleet %q", fleet.Name)
 	}
 
 	host = strings.TrimSpace(host)
 	if host == "" {
-		return nil, api.NewFault(400, "bad_request", "the node host is required")
+		return Node{}, api.NewFault(400, "bad_request", "the node host is required")
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
-	for i, node := range b.store.data.Nodes {
+	for i, node := range s.data.Nodes {
 		if node.Fleet != fleet.ID || node.Host != host {
 			continue
 		}
-		b.store.data.Nodes[i].LastSeen = now
-		b.store.data.Nodes[i].State = "ready"
-		if err := b.store.save(); err != nil {
-			return nil, err
+		s.data.Nodes[i].LastSeen = now
+		s.data.Nodes[i].State = NodeStateReady
+		if err := s.save(); err != nil {
+			return Node{}, err
 		}
-		return nodeView(b.store.data.Nodes[i]), nil
+		return s.data.Nodes[i], nil
 	}
 
 	id, err := randomID("nod_", 6)
 	if err != nil {
-		return nil, err
+		return Node{}, err
 	}
 	node := Node{
 		ID:       id,
 		Fleet:    fleet.ID,
 		Host:     host,
-		State:    "ready",
+		State:    NodeStateReady,
 		LastSeen: now,
 	}
-	b.store.data.Nodes = append(b.store.data.Nodes, node)
+	s.data.Nodes = append(s.data.Nodes, node)
 
-	if err := b.store.save(); err != nil {
-		return nil, err
+	if err := s.save(); err != nil {
+		return Node{}, err
 	}
-	return nodeView(node), nil
+	return node, nil
+}
+
+// MarkNodeLost records that a node's connection is gone.
+//
+// The node is not deleted: it keeps its identity, so the next connection is
+// the same node again. Only its state changes — from ready to lost.
+func (s *Store) MarkNodeLost(fleetName, host string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	fleet, ok := s.findFleet(fleetName)
+	if !ok {
+		return nil
+	}
+	host = strings.TrimSpace(host)
+	for i, node := range s.data.Nodes {
+		if node.Fleet != fleet.ID || node.Host != host {
+			continue
+		}
+		if s.data.Nodes[i].State == NodeStateLost {
+			return nil
+		}
+		s.data.Nodes[i].State = NodeStateLost
+		s.data.Nodes[i].LastSeen = time.Now().UTC().Format(time.RFC3339)
+		return s.save()
+	}
+	return nil
 }
 
 // ListNodes returns the machines serving a fleet.
@@ -345,7 +415,7 @@ func (b *Backend) ListNodes(ctx context.Context, fleetName string) ([]api.Node, 
 	if err != nil {
 		return nil, err
 	}
-	if err := b.requireAdmin(owner); err != nil {
+	if err := b.store.requireAdmin(owner); err != nil {
 		return nil, err
 	}
 
@@ -371,39 +441,17 @@ func (b *Backend) ListNodes(ctx context.Context, fleetName string) ([]api.Node, 
 
 // pickFleet decides which fleet a new box goes into.
 //
-// An ordinary account never chooses: the fleet is an administrative
-// concept, and a box goes wherever the platform puts it. The platform takes
-// the **newest** fleet the account may use — the one that was set up most
-// recently, which is the one an administrator had in mind when the account
-// was given access.
+// The fleet is **not** the client's to choose: the platform decides, and
+// the client never sends one. What the platform picks is the **newest**
+// fleet the account may use — the one that was set up most recently, which
+// is the one an administrator had in mind when the account was given
+// access.
 //
-// An administrator may name a fleet explicitly, with --fleet, because an
-// administrator is the one who manages them.
-func (s *Store) pickFleet(user User, requested string) (Fleet, error) {
-	requested = strings.TrimSpace(requested)
-	if requested != "" {
-		// Choosing is an administrator's act. Everybody else gets the
-		// choice made for them.
-		if !user.Admin {
-			return Fleet{}, api.NewFault(403, api.CodeNoPermission,
-				"you do not choose a fleet — the platform picks one for you")
-		}
-
-		fleet, ok := s.findFleet(requested)
-		if !ok {
-			return Fleet{}, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", requested)
-		}
-		if _, ok := s.fleetAccess(fleet, user); !ok {
-			return Fleet{}, api.NewFault(403, api.CodeFleetForbidden,
-				"you are not allowed to use fleet %q", fleet.Name)
-		}
-		return fleet, nil
-	}
-
-	// The newest fleet the account may use. The fleets are kept in the
-	// order they were created, and Seq says so explicitly — a fleet the
-	// administrator added to the file by hand has no Seq, which makes it
-	// the oldest, as it should be: the platform did not create it.
+// The fleets are kept in the order they were created, and Seq says so
+// explicitly — a fleet an administrator added to the file by hand has no
+// Seq, which makes it the oldest, as it should be: the platform did not
+// create it.
+func (s *Store) pickFleet(user User) (Fleet, error) {
 	newest := Fleet{}
 	found := false
 	for _, fleet := range s.data.Fleets {

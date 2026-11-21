@@ -62,6 +62,9 @@ type Env struct {
 	// pid files and the logs. Empty means the default, next to the
 	// credential file.
 	ServiceDir string
+	// NodePath is the local node file: which fleet this machine serves.
+	// Empty means the default, next to the credential file.
+	NodePath string
 	// Dialer opens connections to the gateway. nil means the CLI picks
 	// one: the real gateway, or an in-process one.
 	Dialer *gateway.Dialer
@@ -117,6 +120,11 @@ type globals struct {
 	addr string
 	// addrSet records whether --addr was given.
 	addrSet bool
+	// nodeAddr is the listen address of the node channel — the platform's
+	// control plane for machines.
+	nodeAddr string
+	// nodeAddrSet records whether --node-addr was given.
+	nodeAddrSet bool
 	// state is the state file for `tnt server`.
 	state string
 	// stateSet records whether --state was given.
@@ -125,7 +133,7 @@ type globals struct {
 	quiet bool
 	// quietSet records whether --quiet was given.
 	quietSet bool
-	// fleet names the fleet for `tnt box create` and for the fleet agent.
+	// fleet names the fleet a machine joins as a node.
 	fleet string
 	// fleetSet records whether --fleet was given.
 	fleetSet bool
@@ -208,6 +216,13 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 			}
 			g.addr = v
 			g.addrSet = true
+		case "--node-addr":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			g.nodeAddr = v
+			g.nodeAddrSet = true
 		case "--state":
 			v, err := needValue()
 			if err != nil {
@@ -323,6 +338,9 @@ func rejectServerFlags(g *globals) error {
 	if g.addrSet {
 		return fmt.Errorf("--addr belongs to `tnt server` and `tnt gateway`")
 	}
+	if g.nodeAddrSet {
+		return fmt.Errorf("--node-addr belongs to `tnt server`")
+	}
 	if g.stateSet {
 		return fmt.Errorf("--state belongs to `tnt server` and `tnt gateway`")
 	}
@@ -334,12 +352,12 @@ func rejectServerFlags(g *globals) error {
 
 // rejectFleetFlag reports --fleet used where it means nothing.
 //
-// The flag picks the fleet for a new box, or the fleet the agent serves.
-// Everywhere else it is a mistake, and quietly ignoring it would hide a
-// wrong command line.
+// The flag names the fleet a node joins. Everywhere else it is a mistake —
+// a box does not choose its fleet, the platform does — and quietly ignoring
+// it would hide a wrong command line.
 func rejectFleetFlag(g *globals) error {
 	if g.fleetSet {
-		return fmt.Errorf("--fleet belongs to `tnt box create` and `tnt fleet service install`")
+		return fmt.Errorf("--fleet belongs to `tnt fleet connect` and `tnt fleet service install`")
 	}
 	return nil
 }
@@ -375,16 +393,11 @@ Usage:
   tnt auth whoami                       Show the account behind the stored token
   tnt auth logout                       Remove the stored token
 `)
-	if admin {
-		fmt.Fprint(w, `  tnt box create <box-name> [--fleet <fleet>]
-                                         Create a sandbox in a fleet
+	// The fleet is not the client's to choose — the platform puts the box
+	// into the newest fleet the account may use — so there is no --fleet
+	// here, for anybody.
+	fmt.Fprint(w, `  tnt box create <box-name>             Create a sandbox
 `)
-	} else {
-		// An ordinary account does not choose the fleet: the platform
-		// puts the box into the newest fleet the account may use.
-		fmt.Fprint(w, `  tnt box create <box-name>             Create a sandbox
-`)
-	}
 	fmt.Fprint(w, `  tnt box list                          List the sandboxes you own
   tnt box delete <box-name>             Delete a sandbox
   tnt box port-forward <box> [L:]R      Forward a local port to a port in the box
@@ -395,8 +408,10 @@ Usage:
   tnt fleet list                        List the fleets you can use
   tnt fleet join <fleet-name>           Join a fleet
   tnt fleet delete <fleet-name>         Delete a fleet you own
+  tnt fleet connect [--fleet <fleet>]   Join this machine to a fleet as a node
+  tnt fleet node                        Hold the node connection open
   tnt fleet service install|start|stop|status
-                                         Manage the fleet agent service
+                                         Manage the fleet node service
 `)
 	} else {
 		fmt.Fprint(w, `  (administrator commands are not listed here)
@@ -420,13 +435,15 @@ Global flags:
 
 Server flags (tnt server and tnt gateway only):
   --addr <host:port>     Listen address (default `+DefaultServerAddr+`, or `+DefaultGatewayAddr+` for the gateway)
+  --node-addr <host:port>
+                         Node channel address (tnt server only, default `+DefaultNodeAddr+`)
   --state <path>         State file to serve (default the platform's state file)
   --quiet                Do not log the requests
 `)
 	if admin {
 		fmt.Fprint(w, `
 Fleet flags:
-  --fleet <fleet>        The fleet for "tnt box create" and the fleet agent
+  --fleet <fleet>        The fleet this machine joins ("tnt fleet connect")
 `)
 	}
 	fmt.Fprint(w, `

@@ -49,7 +49,7 @@ func NewGateway(store *store.Store) (*Gateway, error) {
 		return nil, err
 	}
 
-	issued, err := authority.IssueServer(pki.ServerLifetime)
+	issued, err := authority.IssueServer("tnt gateway", pki.ServerLifetime)
 	if err != nil {
 		return nil, err
 	}

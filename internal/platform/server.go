@@ -77,6 +77,18 @@ type Server struct {
 	// that never issues a certificate never touches the disk for one.
 	pkiMu     sync.Mutex
 	authority *pki.Authority
+
+	// nodeChannelAddr is where the node channel listens. It is what the
+	// API tells a node to connect to.
+	nodeChannelAddr string
+}
+
+// SetNodeChannelAddr records where the node channel listens.
+//
+// The API hands this address to a node, so the node does not need a flag
+// of its own: the platform knows where its control plane is.
+func (s *Server) SetNodeChannelAddr(addr string) {
+	s.nodeChannelAddr = strings.TrimSpace(addr)
 }
 
 // NewServer returns a server backed by a local store.
@@ -281,6 +293,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.createFleet(w, r)
 	case strings.HasPrefix(path, "/fleets/"):
 		s.routeFleet(w, r, strings.TrimPrefix(path, "/fleets/"))
+	case path == "/nodes/channel" && r.Method == http.MethodGet:
+		s.writeNodeChannel(w, r)
 	default:
 		writeError(r, w, http.StatusNotFound, "not_found",
 			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
@@ -457,6 +471,10 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 	}
 	noteUser(r, user.Login)
 
+	// The request names the box and nothing else. There is no fleet
+	// field: the platform picks the fleet, so there is nothing for the
+	// client to say. A stray one is ignored rather than refused — the
+	// path is provisional and an older client may still send it.
 	var body struct {
 		Name  string `json:"name"`
 		Fleet string `json:"fleet"`
@@ -478,7 +496,7 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 	}
 
 	backend := store.NewBackend(s.store, token)
-	box, err := backend.CreateBox(r.Context(), body.Name, body.Fleet)
+	box, err := backend.CreateBox(r.Context(), body.Name)
 	if err != nil {
 		writeFault(r, w, err)
 		return

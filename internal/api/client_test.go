@@ -190,7 +190,7 @@ func TestCreateBox(t *testing.T) {
 	defer srv.Close()
 
 	c := &Client{Endpoint: srv.URL, Token: "tok-123"}
-	box, err := c.CreateBox(context.Background(), "web", "")
+	box, err := c.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}

@@ -13,10 +13,19 @@
   场景: 安装机群服务
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
-    当 我执行 "tnt fleet service install --fleet team"
+    并且 我把机器接入机群 team
+    当 我执行 "tnt fleet service install"
     那么 退出码应该是 0
     并且 输出应该包含 Service tnt-fleet installed
     并且 输出应该包含 tnt-fleet.service
+
+  场景: 机群服务跑的是节点命令
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 我把机器接入机群 team
+    当 我执行 "tnt fleet service install"
+    那么 退出码应该是 0
+    并且 服务 tnt-fleet 的单元文件应该包含 fleet node
 
   场景: 安装网关服务
     当 我执行 "tnt gateway service install"

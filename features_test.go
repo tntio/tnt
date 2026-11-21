@@ -497,6 +497,21 @@ func ensureState(ctx context.Context, t *testing.T) (context.Context, *scenarioS
 	go srv.Serve(ctx, ln)
 	st.endpoint = "http://" + ln.Addr().String() + platform.APIPrefix
 
+	// The node channel: a second listener where a fleet node holds its
+	// connection open. The ping is short so a scenario does not have to
+	// wait long to see a node go from ready to lost.
+	channel, err := platform.NewNodeChannel(st.statePath)
+	if err != nil {
+		t.Fatalf("prepare the scenario's node channel: %v", err)
+	}
+	channel.SetPingInterval(100 * time.Millisecond)
+	nodeLn, err := channel.Listen(platform.LoopbackAddr)
+	if err != nil {
+		t.Fatalf("listen for the scenario's node channel: %v", err)
+	}
+	srv.SetNodeChannelAddr(nodeLn.Addr().String())
+	go channel.Serve(ctx, nodeLn)
+
 	return context.WithValue(ctx, stateKey{}, st), st
 }
 
@@ -730,10 +745,13 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			// Run the real command so the box lands in the local store the
 			// same way it would in production — but throw the output away,
 			// otherwise it would pollute the assertions that follow.
+			//
+			// The command does not name a fleet: the platform picks it.
+			_ = fleet
 			st.mu.Lock()
 			st.discard = true
 			st.mu.Unlock()
-			runCLI(ctx, st, "tnt box create "+name+" --fleet "+fleet, apiURL, gw, gwTLS)
+			runCLI(ctx, st, "tnt box create "+name, apiURL, gw, gwTLS)
 			st.mu.Lock()
 			st.discard = false
 			st.mu.Unlock()
@@ -749,8 +767,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			if _, err := store.NewStore(st.statePath).EnsureUserForToken(other); err != nil {
 				return ctx, err
 			}
-			fleet, err := ensureFleet(ctx, st, apiURL, gw, gwTLS, other, "other")
-			if err != nil {
+			if _, err := ensureFleet(ctx, st, apiURL, gw, gwTLS, other, "other"); err != nil {
 				return ctx, err
 			}
 
@@ -758,7 +775,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			st.mu.Lock()
 			st.discard = true
 			st.mu.Unlock()
-			runCLI(ctx, st, "tnt box create "+name+" --fleet "+fleet, apiURL, gw, gwTLS)
+			runCLI(ctx, st, "tnt box create "+name, apiURL, gw, gwTLS)
 			st.mu.Lock()
 			st.discard = false
 			st.mu.Unlock()
@@ -1102,6 +1119,55 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
+		sc.Step(`^我把机器接入机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// The output would pollute the assertions that follow.
+			st.mu.Lock()
+			st.discard = true
+			st.mu.Unlock()
+			runCLI(ctx, st, "tnt fleet connect --fleet "+name, apiURL, gw, gwTLS)
+			st.mu.Lock()
+			st.discard = false
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^本地记下了机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			raw, err := os.ReadFile(filepath.Join(st.credDir, "node.json"))
+			if err != nil {
+				return ctx, fmt.Errorf("read the node file: %v", err)
+			}
+			var cfg struct {
+				Fleet string `json:"fleet"`
+			}
+			if err := json.Unmarshal(raw, &cfg); err != nil {
+				return ctx, fmt.Errorf("parse the node file: %v", err)
+			}
+			if cfg.Fleet != name {
+				return ctx, fmt.Errorf("the node file says fleet %q, want %q", cfg.Fleet, name)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^机群 (.*) 里的节点状态应该是 (.*)$`, func(ctx context.Context, name, want string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			// The platform marks the node lost a moment after the
+			// connection goes, so the state is polled for a little while
+			// rather than read once.
+			deadline := time.Now().Add(3 * time.Second)
+			var last string
+			for time.Now().Before(deadline) {
+				last = nodeState(st, name)
+				if last == want {
+					return ctx, nil
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			return ctx, fmt.Errorf("the node of fleet %q is %q, want %q", name, last, want)
+		})
+
 		sc.Step(`^服务 (.*) 的单元文件应该包含 (.*)$`, func(ctx context.Context, name, want string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			raw, err := os.ReadFile(filepath.Join(st.credDir, "services", name+".service"))
@@ -1114,6 +1180,32 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 	}
+}
+
+// nodeState returns the state of the node serving the named fleet.
+//
+// It reads the state file the way an administrator would: the platform
+// owns it, and the node's state is in there.
+func nodeState(st *scenarioState, fleet string) string {
+	raw, err := os.ReadFile(st.statePath)
+	if err != nil {
+		return ""
+	}
+	var state stateFile
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return ""
+	}
+	for _, f := range state.Fleets {
+		if f.Name != fleet {
+			continue
+		}
+		for _, n := range state.Nodes {
+			if n.Fleet == f.ID {
+				return n.State
+			}
+		}
+	}
+	return ""
 }
 
 // runCLI runs one command against the scenario's platform server.
@@ -1157,9 +1249,12 @@ func runCLIWith(ctx context.Context, st *scenarioState, cmd string, apiURL strin
 		// The service files live in the scenario's own directory, so a
 		// scenario never touches the real machine's services.
 		ServiceDir: filepath.Join(st.credDir, "services"),
-		Stdin:      strings.NewReader(stdin),
-		Stdout:     &lockedWriter{st: st, to: "stdout"},
-		Stderr:     &lockedWriter{st: st, to: "stderr"},
+		// The node file lives in the scenario's own directory too, so a
+		// scenario never touches the real machine's node.
+		NodePath: filepath.Join(st.credDir, "node.json"),
+		Stdin:    strings.NewReader(stdin),
+		Stdout:   &lockedWriter{st: st, to: "stdout"},
+		Stderr:   &lockedWriter{st: st, to: "stderr"},
 	}
 
 	if useEndpoint {

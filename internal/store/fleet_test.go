@@ -189,7 +189,7 @@ func TestCreateFleet_同名不能重复(t *testing.T) {
 func TestCreateBox_没有机群建不了(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 
-	_, err := b.CreateBox(context.Background(), "web", "")
+	_, err := b.CreateBox(context.Background(), "web")
 	if err == nil {
 		t.Fatal("a box without a fleet should have been refused")
 	}
@@ -211,7 +211,7 @@ func TestCreateBox_普通用户没有机群时只说没权限(t *testing.T) {
 	// the one thing that matters to it — no permission.
 	other := secondUser(t, store, "tok_other")
 
-	_, err := other.CreateBox(context.Background(), "web", "")
+	_, err := other.CreateBox(context.Background(), "web")
 	if err == nil {
 		t.Fatal("an account with no fleet should have been refused")
 	}
@@ -228,7 +228,7 @@ func TestCreateBox_只有一个机群时直接用它(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 
-	box, err := b.CreateBox(context.Background(), "web", "")
+	box, err := b.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
@@ -255,7 +255,7 @@ func TestCreateBox_多个机群时选最新的(t *testing.T) {
 		t.Fatalf("save failed: %v", err)
 	}
 
-	box, err := mine.CreateBox(context.Background(), "web", "")
+	box, err := mine.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
@@ -270,29 +270,12 @@ func TestCreateBox_自己的多个机群也选最新的(t *testing.T) {
 	createFleet(t, b, "two")
 	createFleet(t, b, "three")
 
-	box, err := b.CreateBox(context.Background(), "web", "")
+	box, err := b.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 	if box.Fleet != "three" {
 		t.Errorf("Fleet = %q, want %q — the newest fleet wins", box.Fleet, "three")
-	}
-}
-
-func TestCreateBox_普通用户不能选机群(t *testing.T) {
-	store, owner := newFleetBackend(t, "tok_abc")
-	createFleet(t, owner, "team")
-
-	other := secondUser(t, store, "tok_other")
-
-	// Even with usage rights, choosing is the administrator's act.
-	_, err := other.CreateBox(context.Background(), "web", "team")
-	if err == nil {
-		t.Fatal("an ordinary account should not be able to choose a fleet")
-	}
-	fault, _ := api.AsFault(err)
-	if fault == nil || fault.Code != api.CodeNoPermission {
-		t.Errorf("error = %v, want a no_permission fault", err)
 	}
 }
 
@@ -318,7 +301,7 @@ func TestCreateBox_普通用户看不到机群(t *testing.T) {
 		t.Fatalf("save failed: %v", err)
 	}
 
-	box, err := other.CreateBox(context.Background(), "web", "")
+	box, err := other.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
@@ -335,25 +318,17 @@ func TestCreateBox_普通用户看不到机群(t *testing.T) {
 	}
 }
 
-func TestCreateBox_指定的机群必须能用(t *testing.T) {
+func TestCreateBox_用不了别人的机群就挑自己的(t *testing.T) {
 	store, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 
 	other := secondAdmin(t, store, "tok_other")
 	createFleet(t, other, "private")
 
-	// The other account may not use the first fleet.
-	_, err := other.CreateBox(context.Background(), "web", "team")
-	if err == nil {
-		t.Fatal("the fleet was not the account's to use")
-	}
-	fault, _ := api.AsFault(err)
-	if fault == nil || fault.Code != api.CodeFleetForbidden {
-		t.Errorf("error = %v, want a fleet_forbidden fault", err)
-	}
-
-	// And it may use its own.
-	box, err := other.CreateBox(context.Background(), "web", "private")
+	// The other account may not use the first fleet, and the platform
+	// does not offer it: the box goes into the newest fleet the account
+	// may use, which is its own.
+	box, err := other.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
@@ -366,8 +341,9 @@ func Test白名单里的用户能用机群(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 
+	// The account owns no fleet of its own: the only one it may use is
+	// the one the owner opened up.
 	other := secondAdmin(t, store, "tok_other")
-	createFleet(t, other, "theirs")
 
 	// The administrator edits the state by hand: the account goes on the
 	// fleet's allow list.
@@ -387,7 +363,7 @@ func Test白名单里的用户能用机群(t *testing.T) {
 		t.Fatalf("save failed: %v", err)
 	}
 
-	box, err := other.CreateBox(context.Background(), "web", "team")
+	box, err := other.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
@@ -401,7 +377,6 @@ func Test白名单也可以用登录名(t *testing.T) {
 	createFleet(t, owner, "team")
 
 	other := secondAdmin(t, store, "tok_other")
-	createFleet(t, other, "theirs")
 
 	// An administrator reads the login off a ticket, not an id.
 	otherStore := NewStore(store.path)
@@ -420,7 +395,7 @@ func Test白名单也可以用登录名(t *testing.T) {
 		t.Fatalf("save failed: %v", err)
 	}
 
-	if _, err := other.CreateBox(context.Background(), "web", "team"); err != nil {
+	if _, err := other.CreateBox(context.Background(), "web"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 }
@@ -449,7 +424,7 @@ func TestDeleteFleet_只有所有者能删(t *testing.T) {
 func TestDeleteFleet_还有沙箱时不能删(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
-	if _, err := b.CreateBox(context.Background(), "web", "team"); err != nil {
+	if _, err := b.CreateBox(context.Background(), "web"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
@@ -570,7 +545,7 @@ func TestListFleets_只列能用的(t *testing.T) {
 func TestDeleteBox_机群里的其他人也能删(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
-	if _, err := owner.CreateBox(context.Background(), "web", "team"); err != nil {
+	if _, err := owner.CreateBox(context.Background(), "web"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 

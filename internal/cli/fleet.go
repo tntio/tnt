@@ -3,9 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
 	"text/tabwriter"
-	"time"
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/gateway"
@@ -21,7 +19,7 @@ import (
 // one: for anybody else `tnt fleet` is an unknown command.
 func runFleet(ctx context.Context, g *globals, args []string, env *Env) int {
 	if len(args) == 0 {
-		fmt.Fprintln(env.Stderr, "tnt fleet: expected a subcommand (create, list, delete, join, service, agent)")
+		fmt.Fprintln(env.Stderr, "tnt fleet: expected a subcommand (create, list, delete, join, connect, node, service)")
 		return ExitUsage
 	}
 
@@ -42,7 +40,7 @@ func runFleet(ctx context.Context, g *globals, args []string, env *Env) int {
 	rest := args[1:]
 
 	switch sub {
-	case "create", "list", "ls", "delete", "rm", "join", "service", "agent":
+	case "create", "list", "ls", "delete", "rm", "join", "connect", "node", "service":
 	default:
 		fmt.Fprintf(env.Stderr, "tnt fleet: unknown subcommand %q\n", sub)
 		return ExitUsage
@@ -59,8 +57,10 @@ func runFleet(ctx context.Context, g *globals, args []string, env *Env) int {
 		return fleetJoin(ctx, g, rest, env)
 	case "service":
 		return runService(ctx, g, rest, env, "fleet")
-	case "agent":
-		return fleetAgent(ctx, g, rest, env)
+	case "connect":
+		return fleetConnect(ctx, g, rest, env)
+	case "node":
+		return fleetNode(ctx, g, rest, env)
 	}
 	return ExitUsage
 }
@@ -257,113 +257,4 @@ func fleetJoin(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	fmt.Fprintf(env.Stdout, "Joined fleet %s (id=%s)\n", fleet.Name, fleet.ID)
 	return ExitOK
-}
-
-// fleetAgent runs the fleet agent: it joins this machine to a fleet and
-// keeps checking in.
-//
-// The agent is what the fleet service runs. It needs a platform endpoint,
-// because it is a separate process — it cannot start a platform inside
-// itself and expect it to stay.
-func fleetAgent(ctx context.Context, g *globals, args []string, env *Env) int {
-	if err := rejectUnknown(g.unknown); err != nil {
-		fmt.Fprintf(env.Stderr, "tnt fleet agent: %v\n", err)
-		return ExitUsage
-	}
-	if len(args) != 0 {
-		fmt.Fprintln(env.Stderr, "tnt fleet agent: expected no arguments")
-		return ExitUsage
-	}
-	if g.endpoint == "" {
-		fmt.Fprintln(env.Stderr, "tnt fleet agent: the agent needs a platform endpoint — pass --endpoint or set TNT_BASE_URL")
-		return ExitUsage
-	}
-
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt fleet agent: %v\n", err)
-		return ExitError
-	}
-
-	conn, err := g.openPlatform(ctx, env, token)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt fleet agent: %v\n", err)
-		return ExitError
-	}
-	defer conn.close()
-
-	fleet, err := agentFleet(ctx, conn.client, g.fleet)
-	if err != nil {
-		reportAPIError(env, "tnt fleet agent", err)
-		return ExitError
-	}
-
-	host, err := os.Hostname()
-	if err != nil || host == "" {
-		host = "unknown"
-	}
-
-	node, err := conn.client.RegisterNode(ctx, fleet.Name, host)
-	if err != nil {
-		reportAPIError(env, "tnt fleet agent", err)
-		return ExitError
-	}
-
-	fmt.Fprintf(env.Stdout, "fleet agent joined %s (node=%s, host=%s)\n", fleet.Name, node.ID, host)
-
-	// Check in every 30 seconds until the agent is stopped. Checking in
-	// is the same call as registering, so a node that restarts keeps its
-	// identity.
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ExitOK
-		case <-ticker.C:
-			if _, err := conn.client.RegisterNode(ctx, fleet.Name, host); err != nil {
-				fmt.Fprintf(env.Stderr, "tnt fleet agent: check in failed: %v\n", err)
-			}
-		}
-	}
-}
-
-// agentFleet decides which fleet the agent serves.
-//
-// An explicit --fleet wins. Otherwise the agent serves the one fleet the
-// account owns or joined — and refuses to guess when there is more than
-// one.
-func agentFleet(ctx context.Context, client *api.Client, requested string) (*api.Fleet, error) {
-	if requested != "" {
-		fleets, err := client.ListFleets(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for i := range fleets {
-			if fleets[i].Name == requested {
-				return &fleets[i], nil
-			}
-		}
-		return nil, fmt.Errorf("fleet %q does not exist", requested)
-	}
-
-	fleets, err := client.ListFleets(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	joined := []api.Fleet{}
-	for _, f := range fleets {
-		if f.Access == api.AccessOwner || f.Access == api.AccessMember {
-			joined = append(joined, f)
-		}
-	}
-	switch len(joined) {
-	case 0:
-		return nil, fmt.Errorf("no fleet to serve — join one with `tnt fleet join`, or name one with --fleet")
-	case 1:
-		return &joined[0], nil
-	default:
-		return nil, fmt.Errorf("several fleets to serve — name one with --fleet")
-	}
 }

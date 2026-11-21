@@ -224,6 +224,24 @@ func TestCreateBox(t *testing.T) {
 	}
 }
 
+func TestCreateBox_请求里的机群不算数(t *testing.T) {
+	s, _ := newTestServer(t)
+	token := newToken(t, s)
+	newFleet(t, s, token, "one")
+	newFleet(t, s, token, "two")
+
+	// The client does not choose the fleet, and a client that tries to
+	// does not get its way: the platform puts the box into the newest
+	// fleet the account may use.
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web","fleet":"one"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201\nbody: %v", code, out)
+	}
+	if out["fleet"] != "two" {
+		t.Errorf("fleet = %v, want two — the platform picks", out["fleet"])
+	}
+}
+
 func TestCreateBox_重名(t *testing.T) {
 	s, _ := newTestServer(t)
 	token := newToken(t, s)

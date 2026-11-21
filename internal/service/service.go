@@ -65,21 +65,18 @@ func Gateway(exe, addr, statePath string) Descriptor {
 	}
 }
 
-// Fleet returns the descriptor for the fleet agent.
+// Fleet returns the descriptor for the fleet node.
 //
 // The agent needs a platform endpoint: it is a separate process, so it
 // cannot start a platform inside itself and expect it to stay.
-func Fleet(exe, endpoint, fleet string) Descriptor {
-	exec := []string{exe, "fleet", "agent"}
+func Fleet(exe, endpoint string) Descriptor {
+	exec := []string{exe, "fleet", "node"}
 	if endpoint != "" {
 		exec = append(exec, "--endpoint", endpoint)
 	}
-	if fleet != "" {
-		exec = append(exec, "--fleet", fleet)
-	}
 	return Descriptor{
 		Name:        "tnt-fleet",
-		Description: "TNT fleet agent",
+		Description: "TNT fleet node",
 		Exec:        exec,
 	}
 }

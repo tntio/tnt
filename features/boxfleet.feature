@@ -19,27 +19,20 @@
     并且 错误输出应该包含 do not have permission
     并且 错误输出不应该包含 fleet
 
-  场景: 指定机群建沙箱
+  场景: 客户端不能指定机群
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 one
     并且 我创建了机群 two
     当 我执行 "tnt box create web --fleet two"
-    那么 退出码应该是 0
-    并且 输出应该包含 Box web created
-    并且 输出应该包含 fleet=two
+    那么 退出码应该是 2
+    并且 错误输出应该包含 --fleet
 
-  场景: 普通用户不能指定机群
+  场景: 普通用户也不能指定机群
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
     当 我用另一个 token 执行 "tnt box create web --fleet team"
-    那么 退出码应该是 1
-    并且 错误输出应该包含 do not choose a fleet
-
-  场景: 不存在的机群建不了沙箱
-    假如 我已经登录了 token tok_abc
-    当 我执行 "tnt box create web --fleet ghost"
-    那么 退出码应该是 1
-    并且 错误输出应该包含 does not exist
+    那么 退出码应该是 2
+    并且 错误输出应该包含 --fleet
 
   场景: 只有一个机群时直接用它
     假如 我已经登录了 token tok_abc
@@ -109,7 +102,7 @@
     那么 退出码应该是 1
     并且 错误输出应该包含 does not exist
 
-  场景: 只有 create 接受 --fleet
+  场景: 只有入网命令接受 --fleet
     假如 我已经登录了 token tok_abc
     当 我执行 "tnt box list --fleet team"
     那么 退出码应该是 2

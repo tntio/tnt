@@ -14,7 +14,7 @@ const (
 	ServerServiceName = "tnt-server"
 	// GatewayServiceName is the box gateway's service.
 	GatewayServiceName = "tnt-gateway"
-	// FleetServiceName is the fleet agent's service.
+	// FleetServiceName is the fleet node's service.
 	FleetServiceName = "tnt-fleet"
 )
 
@@ -73,11 +73,9 @@ func serviceInstall(ctx context.Context, g *globals, args []string, env *Env, gr
 		fmt.Fprintf(env.Stderr, "tnt %s service install: expected no arguments\n", group)
 		return ExitUsage
 	}
-	if group != "fleet" {
-		if err := rejectFleetFlag(g); err != nil {
-			fmt.Fprintf(env.Stderr, "tnt %s service install: %v\n", group, err)
-			return ExitUsage
-		}
+	if err := rejectFleetFlag(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt %s service install: %v\n", group, err)
+		return ExitUsage
 	}
 
 	descriptor, err := serviceDescriptor(group, g, env)
@@ -113,11 +111,9 @@ func serviceStart(ctx context.Context, g *globals, args []string, env *Env, grou
 		fmt.Fprintf(env.Stderr, "tnt %s service start: expected no arguments\n", group)
 		return ExitUsage
 	}
-	if group != "fleet" {
-		if err := rejectFleetFlag(g); err != nil {
-			fmt.Fprintf(env.Stderr, "tnt %s service start: %v\n", group, err)
-			return ExitUsage
-		}
+	if err := rejectFleetFlag(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt %s service start: %v\n", group, err)
+		return ExitUsage
 	}
 
 	manager := service.NewManager(env.ServiceDir)
@@ -148,11 +144,9 @@ func serviceStop(ctx context.Context, g *globals, args []string, env *Env, group
 		fmt.Fprintf(env.Stderr, "tnt %s service stop: expected no arguments\n", group)
 		return ExitUsage
 	}
-	if group != "fleet" {
-		if err := rejectFleetFlag(g); err != nil {
-			fmt.Fprintf(env.Stderr, "tnt %s service stop: %v\n", group, err)
-			return ExitUsage
-		}
+	if err := rejectFleetFlag(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt %s service stop: %v\n", group, err)
+		return ExitUsage
 	}
 
 	manager := service.NewManager(env.ServiceDir)
@@ -186,11 +180,9 @@ func serviceStatus(ctx context.Context, g *globals, args []string, env *Env, gro
 		fmt.Fprintf(env.Stderr, "tnt %s service status: expected no arguments\n", group)
 		return ExitUsage
 	}
-	if group != "fleet" {
-		if err := rejectFleetFlag(g); err != nil {
-			fmt.Fprintf(env.Stderr, "tnt %s service status: %v\n", group, err)
-			return ExitUsage
-		}
+	if err := rejectFleetFlag(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt %s service status: %v\n", group, err)
+		return ExitUsage
 	}
 
 	manager := service.NewManager(env.ServiceDir)
@@ -227,9 +219,9 @@ func serviceDescriptor(group string, g *globals, env *Env) (service.Descriptor, 
 	case "fleet":
 		if g.endpoint == "" {
 			return service.Descriptor{}, fmt.Errorf(
-				"the fleet agent needs a platform endpoint — pass --endpoint or set TNT_BASE_URL")
+				"the fleet node needs a platform endpoint — pass --endpoint or set TNT_BASE_URL")
 		}
-		return service.Fleet(exe, g.endpoint, g.fleet), nil
+		return service.Fleet(exe, g.endpoint), nil
 	case "gateway":
 		addr := g.addr
 		if addr == "" {

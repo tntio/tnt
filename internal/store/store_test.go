@@ -105,7 +105,7 @@ func TestWhoami_不同token是不同用户(t *testing.T) {
 func TestCreateBox(t *testing.T) {
 	_, b := newTestBackend(t)
 
-	box, err := b.CreateBox(context.Background(), "web", "")
+	box, err := b.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
@@ -126,10 +126,10 @@ func TestCreateBox(t *testing.T) {
 func TestCreateBox_同名不能重复(t *testing.T) {
 	_, b := newTestBackend(t)
 
-	if _, err := b.CreateBox(context.Background(), "web", ""); err != nil {
+	if _, err := b.CreateBox(context.Background(), "web"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
-	if _, err := b.CreateBox(context.Background(), "web", ""); err == nil {
+	if _, err := b.CreateBox(context.Background(), "web"); err == nil {
 		t.Error("creating the same box twice should have failed")
 	}
 }
@@ -137,7 +137,7 @@ func TestCreateBox_同名不能重复(t *testing.T) {
 func TestCreateBox_落盘(t *testing.T) {
 	store, b := newTestBackend(t)
 
-	if _, err := b.CreateBox(context.Background(), "web", ""); err != nil {
+	if _, err := b.CreateBox(context.Background(), "web"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
@@ -151,7 +151,7 @@ func TestCreateBox_落盘(t *testing.T) {
 func TestBoxByOwner_别的账号看不到(t *testing.T) {
 	store, b := newTestBackend(t)
 
-	if _, err := b.CreateBox(context.Background(), "web", ""); err != nil {
+	if _, err := b.CreateBox(context.Background(), "web"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
@@ -161,7 +161,7 @@ func TestBoxByOwner_别的账号看不到(t *testing.T) {
 	if _, err := other.CreateFleet(context.Background(), "theirs"); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
-	if _, err := other.CreateBox(context.Background(), "mine", ""); err != nil {
+	if _, err := other.CreateBox(context.Background(), "mine"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
@@ -188,7 +188,7 @@ func TestListBoxes_按名字排序(t *testing.T) {
 	_, b := newTestBackend(t)
 
 	for _, name := range []string{"web", "api", "db"} {
-		if _, err := b.CreateBox(context.Background(), name, ""); err != nil {
+		if _, err := b.CreateBox(context.Background(), name); err != nil {
 			t.Fatalf("CreateBox failed: %v", err)
 		}
 	}
@@ -215,7 +215,7 @@ func TestListBoxes_按名字排序(t *testing.T) {
 func TestListBoxes_只列自己的(t *testing.T) {
 	store, b := newTestBackend(t)
 
-	if _, err := b.CreateBox(context.Background(), "mine", ""); err != nil {
+	if _, err := b.CreateBox(context.Background(), "mine"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
@@ -223,7 +223,7 @@ func TestListBoxes_只列自己的(t *testing.T) {
 	if _, err := other.CreateFleet(context.Background(), "theirs"); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
-	if _, err := other.CreateBox(context.Background(), "theirs", ""); err != nil {
+	if _, err := other.CreateBox(context.Background(), "theirs"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 

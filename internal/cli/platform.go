@@ -7,6 +7,7 @@ import (
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/gateway"
+	"tnthub.com/tnt/internal/pki"
 	"tnthub.com/tnt/internal/platform"
 )
 
@@ -24,6 +25,10 @@ import (
 type platformConn struct {
 	// client talks to the platform API.
 	client *api.Client
+	// endpoint is the base URL the client is talking to. It is the one
+	// that was asked for, or the loopback address of the platform this
+	// process started.
+	endpoint string
 	// cleanup stops whatever the connection started.
 	cleanup func()
 }
@@ -43,8 +48,9 @@ func (c *platformConn) close() {
 func (g *globals) openPlatform(ctx context.Context, env *Env, token string) (*platformConn, error) {
 	if g.endpoint != "" {
 		return &platformConn{
-			client:  &api.Client{Endpoint: g.endpoint, Token: token},
-			cleanup: func() {},
+			client:   &api.Client{Endpoint: g.endpoint, Token: token},
+			endpoint: g.endpoint,
+			cleanup:  func() {},
 		}, nil
 	}
 
@@ -60,8 +66,9 @@ func (g *globals) openPlatform(ctx context.Context, env *Env, token string) (*pl
 
 	endpoint := "http://" + ln.Addr().String() + platform.APIPrefix
 	return &platformConn{
-		client:  &api.Client{Endpoint: endpoint, Token: token},
-		cleanup: func() { ln.Close() },
+		client:   &api.Client{Endpoint: endpoint, Token: token},
+		endpoint: endpoint,
+		cleanup:  func() { ln.Close() },
 	}, nil
 }
 
@@ -99,7 +106,7 @@ func (g *globals) openTunnel(ctx context.Context, env *Env, conn *platformConn) 
 		return &dialer, func() {}, nil
 	}
 
-	cfg, err := gateway.Credential(
+	cfg, err := pki.ClientConfig(
 		[]byte(issued.Certificate),
 		[]byte(issued.PrivateKey),
 		[]byte(issued.CA),

@@ -211,12 +211,12 @@ func (b *Backend) CreateToken(ctx context.Context) (*api.Token, error) {
 
 // CreateBox creates a sandbox owned by the current user.
 //
-// The fleet may be empty, in which case the platform picks the newest one
-// the account may use. A box without a fleet has nowhere to live, so "no
-// fleet at all" is an error and not a default — and to an ordinary account
-// it is reported as a plain lack of permission, because fleets are not its
-// business.
-func (b *Backend) CreateBox(ctx context.Context, name string, fleetName string) (*api.Box, error) {
+// The client does not say which fleet the box belongs to: the platform
+// picks the newest one the account may use. A box without a fleet has
+// nowhere to live, so "no fleet at all" is an error and not a default — and
+// to an ordinary account it is reported as a plain lack of permission,
+// because fleets are not its business.
+func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -226,7 +226,7 @@ func (b *Backend) CreateBox(ctx context.Context, name string, fleetName string) 
 		return nil, err
 	}
 
-	fleet, err := b.store.pickFleet(owner, fleetName)
+	fleet, err := b.store.pickFleet(owner)
 	if err != nil {
 		return nil, err
 	}

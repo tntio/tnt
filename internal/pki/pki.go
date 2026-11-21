@@ -29,6 +29,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -87,6 +88,34 @@ type Issued struct {
 	PrivateKey []byte
 	// ExpiresAt is when the certificate stops being valid.
 	ExpiresAt time.Time
+}
+
+// ClientConfig turns an issued certificate into a TLS configuration.
+//
+// The certificate is the client's identity: the peer asks for it during
+// the handshake and checks it against the authority that signed it. The
+// authority's own certificate comes with it, so the client can check the
+// peer right back — mutual TLS, with both sides trusting one root.
+//
+// It is used by the tunnel and by the node channel alike: both are the
+// same account talking to the same platform, and the certificate says who
+// the account is either way.
+func ClientConfig(certificatePEM, keyPEM, authorityPEM []byte) (*tls.Config, error) {
+	cert, err := tls.X509KeyPair(certificatePEM, keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("load the client certificate: %w", err)
+	}
+
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(authorityPEM) {
+		return nil, errors.New("the authority certificate is not PEM")
+	}
+
+	return &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		RootCAs:      roots,
+		MinVersion:   tls.VersionTLS12,
+	}, nil
 }
 
 // Load returns the authority in dir, creating it on first use.
@@ -155,15 +184,18 @@ func (a *Authority) IssueClient(accountID, login string, ttl time.Duration) (*Is
 	}, ttl)
 }
 
-// IssueServer issues the gateway's certificate.
+// IssueServer issues a server certificate under the given common name.
 //
 // The names cover every box: a box is reached as `<box>.tnthub.app`, so one
 // wildcard serves them all. The loopback names are there because the mock
-// gateway listens on 127.0.0.1.
-func (a *Authority) IssueServer(ttl time.Duration) (*Issued, error) {
+// gateway and the node channel listen on 127.0.0.1.
+func (a *Authority) IssueServer(commonName string, ttl time.Duration) (*Issued, error) {
+	if commonName == "" {
+		commonName = "tnt"
+	}
 	return a.issue(&x509.Certificate{
 		SerialNumber: serial(),
-		Subject:      pkix.Name{CommonName: "tnt gateway"},
+		Subject:      pkix.Name{CommonName: commonName},
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames:     []string{"tnthub.app", "*.tnthub.app", "localhost"},
