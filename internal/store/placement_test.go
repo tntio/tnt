@@ -1,0 +1,209 @@
+package store
+
+import (
+	"context"
+	"testing"
+
+	"tnthub.com/tnt/internal/api"
+)
+
+// TestNodeLoad_负载是箱子和机器的比例 pins down the load.
+//
+// A machine is as full as its boxes make it: the bigger of the CPU
+// share and the memory share. A machine with nothing on it is empty.
+func TestNodeLoad_负载是箱子和机器的比例(t *testing.T) {
+	// Two boxes of 1 CPU and 1 GiB on a machine of 4 CPUs and 4 GiB:
+	// the CPUs are half used, the memory is half used.
+	if got := nodeLoad(2, 4, 4096, 1, 1024); got != 0.5 {
+		t.Errorf("load = %v, want 0.5", got)
+	}
+
+	// The CPUs are the bigger share: the machine is fuller than the
+	// memory says.
+	if got := nodeLoad(2, 4, 8192, 2, 1024); got != 1 {
+		t.Errorf("load = %v, want 1", got)
+	}
+
+	// The memory is the bigger share.
+	if got := nodeLoad(2, 8192, 4096, 1, 1024); got != 0.5 {
+		t.Errorf("load = %v, want 0.5", got)
+	}
+
+	// An empty machine is empty.
+	if got := nodeLoad(0, 4, 4096, 2, 1024); got != 0 {
+		t.Errorf("load = %v, want 0", got)
+	}
+
+	// A machine that has not said how big it is is measured against the
+	// default, and a box whose fleet has not said is sized like the
+	// default box.
+	if got := nodeLoad(1, 0, 0, 0, 0); got != 1 {
+		t.Errorf("load = %v, want 1 (one default box on one default machine)", got)
+	}
+}
+
+// TestPickNode_最闲的机器先接箱子 is the placement rule.
+//
+// The box goes to the machine with the most room left, and the machine
+// that has not said how big it is is not asked to carry more than the
+// default.
+func TestPickNode_最闲的机器先接箱子(t *testing.T) {
+	store, backend := newFleetBackend(t, "tok_abc")
+	createFleet(t, backend, "team")
+
+	// Two machines: the first one is carrying a box, the second one is
+	// empty.
+	if _, err := backend.RegisterNode(context.Background(), "team", "busy-01"); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
+	if _, err := backend.RegisterNode(context.Background(), "team", "idle-01"); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
+	if _, err := backend.CreateBox(context.Background(), "web"); err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+
+	store.mu.Lock()
+	store.reloadLocked()
+	fleet, ok := store.findFleet("team")
+	if !ok {
+		store.mu.Unlock()
+		t.Fatal("the fleet is not there")
+	}
+	nodes := store.nodesOfFleet(fleet)
+	store.mu.Unlock()
+
+	if len(nodes) != 2 {
+		t.Fatalf("the fleet has %d machines, want 2", len(nodes))
+	}
+	// The empty machine comes first: the busy one is carrying a box.
+	if nodes[0].Host != "idle-01" {
+		t.Errorf("the first machine is %q, want the idle one (%q)", nodes[0].Host, "idle-01")
+	}
+}
+
+// TestPlaceBox_机器没了就换个机器 is the wake-up path.
+//
+// The machine that carried the box is gone, so the box goes to the
+// fleet's least loaded machine.
+func TestPlaceBox_机器没了就换个机器(t *testing.T) {
+	store, backend := newFleetBackend(t, "tok_abc")
+	createFleet(t, backend, "team")
+
+	// Two machines. The box is put on the first one.
+	if _, err := backend.RegisterNode(context.Background(), "team", "web-01"); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
+	if _, err := backend.RegisterNode(context.Background(), "team", "web-02"); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
+	box, err := backend.CreateBox(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+
+	store.mu.Lock()
+	store.reloadLocked()
+	first := store.data.Boxes[0].Node
+	store.mu.Unlock()
+
+	// The machine that carried the box goes away.
+	if err := store.MarkNodeLost("team", "web-01"); err != nil {
+		t.Fatalf("MarkNodeLost failed: %v", err)
+	}
+
+	// The box is put on a machine that is there.
+	placed, node, err := store.PlaceBox(box.ID)
+	if err != nil {
+		t.Fatalf("PlaceBox failed: %v", err)
+	}
+	if node.Host != "web-02" {
+		t.Errorf("the box went to %q, want the machine that is there (%q)", node.Host, "web-02")
+	}
+	if placed.Node != node.ID {
+		t.Errorf("the box says it is on %q, want %q", placed.Node, node.ID)
+	}
+	if first == node.ID {
+		t.Error("the box stayed on the machine that went away")
+	}
+}
+
+// TestPlaceBox_机器还在就不动 is the other half.
+//
+// The machine that carried the box is still there: the box stays, because
+// its files are on that machine.
+func TestPlaceBox_机器还在就不动(t *testing.T) {
+	store, backend := newFleetBackend(t, "tok_abc")
+	createFleet(t, backend, "team")
+
+	if _, err := backend.RegisterNode(context.Background(), "team", "web-01"); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
+	if _, err := backend.RegisterNode(context.Background(), "team", "web-02"); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
+	box, err := backend.CreateBox(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+
+	store.mu.Lock()
+	store.reloadLocked()
+	before := store.data.Boxes[0].Node
+	store.mu.Unlock()
+
+	_, node, err := store.PlaceBox(box.ID)
+	if err != nil {
+		t.Fatalf("PlaceBox failed: %v", err)
+	}
+	if node.ID != before {
+		t.Errorf("the box moved to %q, want to stay on %q", node.ID, before)
+	}
+}
+
+// TestSetBoxState_箱子的状态记下来了 is the machine telling the platform
+// that a box went to sleep.
+func TestSetBoxState_箱子的状态记下来了(t *testing.T) {
+	store, backend := newFleetBackend(t, "tok_abc")
+	createFleet(t, backend, "team")
+	addMachine(t, backend, "team")
+
+	box, err := backend.CreateBox(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+
+	if err := store.SetBoxState(box.ID, BoxStateStopped); err != nil {
+		t.Fatalf("SetBoxState failed: %v", err)
+	}
+
+	store.mu.Lock()
+	store.reloadLocked()
+	state := store.data.Boxes[0].State
+	store.mu.Unlock()
+
+	if state != BoxStateStopped {
+		t.Errorf("the box is %q, want %q", state, BoxStateStopped)
+	}
+}
+
+// TestCreateFleet_机群带着箱子的设置 is the fleet's own attributes.
+func TestCreateFleet_机群带着箱子的设置(t *testing.T) {
+	_, backend := newFleetBackend(t, "tok_abc")
+
+	fleet, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{
+		IdleMinutes: 5,
+		CPUs:        2,
+		MemoryMiB:   1024,
+	})
+	if err != nil {
+		t.Fatalf("CreateFleet failed: %v", err)
+	}
+
+	if fleet.IdleMinutes != 5 {
+		t.Errorf("the fleet sleeps after %d minutes, want 5", fleet.IdleMinutes)
+	}
+	if fleet.CPUs != 2 || fleet.MemoryMiB != 1024 {
+		t.Errorf("the fleet's boxes are %d CPUs and %d MiB, want 2 and 1024", fleet.CPUs, fleet.MemoryMiB)
+	}
+}

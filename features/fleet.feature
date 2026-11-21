@@ -11,6 +11,26 @@
     并且 输出应该包含 Fleet team created
     并且 输出应该包含 id=flt_
 
+  场景: 机群可以定箱子闲多久就睡
+    假如 我已经登录了 token tok_abc
+    当 我执行 "tnt fleet create team --idle-minutes 5"
+    那么 退出码应该是 0
+    并且 输出应该包含 Fleet team created
+    并且 输出应该包含 boxes sleep after 5 idle minutes
+
+  场景: 机群可以定箱子多大
+    假如 我已经登录了 token tok_abc
+    当 我执行 "tnt fleet create team --cpus 2 --memory-mib 1024"
+    那么 退出码应该是 0
+    并且 输出应该包含 each box gets 2 CPUs and 1024 MiB
+
+  场景: 机群的设置只属于建机群
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    当 我执行 "tnt box create web --idle-minutes 5"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 belong to `tnt fleet create`
+
   场景: 同名机群不能重复创建
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team

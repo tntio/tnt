@@ -67,6 +67,27 @@ func (s *Stub) Ensure(_ context.Context, name string, port int) (string, error) 
 // There is nothing to forget: a stand-in's address does not move.
 func (s *Stub) Refresh(string) {}
 
+// Stop puts the box to sleep.
+//
+// The stand-in has no container to stop: it closes the box's listeners,
+// so the box stops answering until somebody comes back.
+func (s *Stub) Stop(_ context.Context, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for port, ln := range s.listeners[name] {
+		ln.Close()
+		delete(s.listeners[name], port)
+	}
+	delete(s.listeners, name)
+	return nil
+}
+
+// SetLimits says how much of the machine each box may use.
+//
+// The stand-in runs no container, so it has no use for the limits.
+func (s *Stub) SetLimits(int, int) {}
+
 // Close closes the listeners the stand-in holds.
 //
 // A box in a podman container keeps running when the machine goes away; a

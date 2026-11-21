@@ -708,6 +708,7 @@ func (s *Server) createFleet(w http.ResponseWriter, r *http.Request) {
 
 	var body struct {
 		Name string `json:"name"`
+		api.FleetSettings
 	}
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -726,7 +727,7 @@ func (s *Server) createFleet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	backend := store.NewBackend(s.store, token)
-	fleet, err := backend.CreateFleet(r.Context(), body.Name)
+	fleet, err := backend.CreateFleet(r.Context(), body.Name, body.FleetSettings)
 	if err != nil {
 		writeFault(r, w, err)
 		return

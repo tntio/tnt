@@ -60,6 +60,10 @@ func boxList(ctx context.Context, g *globals, args []string, env *Env) int {
 		fmt.Fprintf(env.Stderr, "tnt box list: %v\n", err)
 		return ExitUsage
 	}
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box list: %v\n", err)
+		return ExitUsage
+	}
 	if err := rejectFleetFlag(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box list: %v\n", err)
 		return ExitUsage
@@ -166,6 +170,10 @@ func boxDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 		fmt.Fprintf(env.Stderr, "tnt box delete: %v\n", err)
 		return ExitUsage
 	}
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box delete: %v\n", err)
+		return ExitUsage
+	}
 	if err := rejectFleetFlag(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box delete: %v\n", err)
 		return ExitUsage
@@ -213,6 +221,10 @@ func boxDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 // ordinary account. There is no --fleet here for that reason.
 func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box create: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetSettings(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box create: %v\n", err)
 		return ExitUsage
 	}
@@ -280,6 +292,10 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 // and each one is tunnelled to the remote port through the gateway.
 func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetSettings(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
 		return ExitUsage
 	}
@@ -396,6 +412,10 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 // expects the SSH protocol, so every diagnostic goes to stderr.
 func boxSSHProxy(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetSettings(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
 		return ExitUsage
 	}

@@ -33,6 +33,10 @@ func runGateway(ctx context.Context, g *globals, args []string, env *Env) int {
 		fmt.Fprintf(env.Stderr, "tnt gateway: %v\n", err)
 		return ExitUsage
 	}
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt gateway: %v\n", err)
+		return ExitUsage
+	}
 	if err := rejectFleetFlag(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt gateway: %v\n", err)
 		return ExitUsage

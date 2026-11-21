@@ -27,7 +27,7 @@ func statePath(t *testing.T) string {
 // needs a machine says so with addMachine.
 func createFleet(t *testing.T, b *Backend, name string) *api.Fleet {
 	t.Helper()
-	fleet, err := b.CreateFleet(context.Background(), name)
+	fleet, err := b.CreateFleet(context.Background(), name, api.FleetSettings{})
 	if err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
@@ -130,7 +130,7 @@ func Test机群命令只有管理员能执行(t *testing.T) {
 		run  func() error
 	}{
 		{"CreateFleet", func() error {
-			_, err := other.CreateFleet(context.Background(), "theirs")
+			_, err := other.CreateFleet(context.Background(), "theirs", api.FleetSettings{})
 			return err
 		}},
 		{"ListFleets", func() error {
@@ -191,7 +191,7 @@ func TestCreateFleet_同名不能重复(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 
-	if _, err := b.CreateFleet(context.Background(), "team"); err == nil {
+	if _, err := b.CreateFleet(context.Background(), "team", api.FleetSettings{}); err == nil {
 		t.Fatal("creating the same fleet twice should have failed")
 	}
 }

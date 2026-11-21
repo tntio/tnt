@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,6 +44,12 @@ type Client struct {
 	// box runnable and says where to reach it.
 	Sandbox sandbox.Sandbox
 
+	// Idle puts the boxes nobody is using to sleep.
+	//
+	// It is what the machine uses to stop a box that has been quiet
+	// for as long as the fleet allows.
+	Idle *IdleKeeper
+
 	// Fleet and Host say which fleet this machine serves.
 	Fleet string
 	Host  string
@@ -64,6 +71,18 @@ type Client struct {
 	// waits for them before it goes: a box that is half removed is
 	// worse than a machine that took a moment longer to stop.
 	removing sync.WaitGroup
+
+	// connMu guards conn and writeMu guards the writes: the state of a
+	// box is reported from the machine's own goroutines, and a
+	// WebSocket allows one writer at a time.
+	connMu  sync.Mutex
+	conn    *websocket.Conn
+	writeMu sync.Mutex
+
+	// idle is how long a box may sit idle before the machine puts it to
+	// sleep. The fleet says: it is the fleet's policy, and every box of
+	// the fleet follows it.
+	idle time.Duration
 }
 
 // Run holds the control connection open, until the context is cancelled.
@@ -146,6 +165,26 @@ func (c *Client) session(ctx context.Context) error {
 		c.Publisher.SetGateway(welcome.Gateway)
 		c.Publisher.SetNodeID(welcome.NodeID)
 	}
+	// The fleet says how big its boxes are: the machine tells the
+	// runtime, so a box of this fleet gets this much of the machine.
+	if c.Sandbox != nil {
+		c.Sandbox.SetLimits(welcome.BoxCPUs, welcome.BoxMemoryMiB)
+	}
+
+	// The fleet says how long its boxes may sit idle. The machine puts
+	// a box to sleep when nobody has used it for that long.
+	c.idle = time.Duration(welcome.IdleSeconds) * time.Second
+	if c.idle > 0 {
+		c.logf("the boxes of fleet %s sleep after %d idle minutes", welcome.Fleet, int(c.idle.Minutes()))
+	} else {
+		c.logf("the boxes of fleet %s never sleep", welcome.Fleet)
+	}
+
+	// The connection is remembered: the machine reports what state its
+	// boxes are in, and that happens from its own goroutines.
+	c.connMu.Lock()
+	c.conn = conn
+	c.connMu.Unlock()
 	c.logf("connected fleet=%s host=%s node=%s", c.Fleet, c.Host, welcome.NodeID)
 
 	for {
@@ -193,6 +232,18 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 
 	// The box is named by its id: a name is unique per account, and two
 	// accounts may each own a box called "web".
+	// The fleet says how long this box may sit idle: the machine puts
+	// it to sleep when nobody has used it for that long. The publish
+	// carries the fresh answer; the welcome carried the one the machine
+	// started with.
+	idle := c.idle
+	if msg.IdleSeconds > 0 {
+		idle = time.Duration(msg.IdleSeconds) * time.Second
+	}
+	if c.Idle != nil {
+		c.Idle.Timeout(msg.BoxID, idle)
+	}
+
 	resolver := func(ctx context.Context, refresh bool) (string, error) {
 		if refresh {
 			c.Sandbox.Refresh(msg.BoxID)
@@ -206,7 +257,11 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 		return
 	}
 
-	if err := c.Publisher.Publish(ctx, msg.ID, msg.Port, resolver); err != nil {
+	// The box is running: the platform is told, so it knows the box
+	// is awake.
+	c.ReportState(msg.BoxID, BoxStateReady)
+
+	if err := c.Publisher.Publish(ctx, msg.ID, msg.BoxID, msg.Port, resolver); err != nil {
 		c.logf("could not publish %s:%d: %v", msg.Box, msg.Port, err)
 		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
 		return
@@ -255,6 +310,45 @@ func (c *Client) removeBox(msg Message) {
 		}
 		c.logf("removed the box %s", name)
 	}()
+}
+
+// The states a box is in.
+//
+// The machine says them, and the platform keeps them: a box that
+// nobody is using is asleep, and a sleeping box has to be woken before
+// it can be reached.
+const (
+	// BoxStateReady means the box is running.
+	BoxStateReady = "ready"
+	// BoxStateStopped means the box is asleep: its container is
+	// stopped, its files are kept, and the next connection wakes it.
+	BoxStateStopped = "stopped"
+)
+
+// ReportState tells the platform what state a box is in.
+//
+// The machine knows: it is the one running the box, and the one that
+// puts it to sleep.
+func (c *Client) ReportState(box, state string) {
+	if strings.TrimSpace(box) == "" || strings.TrimSpace(state) == "" {
+		return
+	}
+
+	c.connMu.Lock()
+	conn := c.conn
+	c.connMu.Unlock()
+	if conn == nil {
+		return
+	}
+
+	raw, err := Encode(Message{Type: TypeState, BoxID: box, State: state})
+	if err != nil {
+		return
+	}
+
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	conn.WriteMessage(websocket.TextMessage, raw)
 }
 
 // reply sends one frame back to the platform.

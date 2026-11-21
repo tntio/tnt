@@ -35,6 +35,20 @@ type Fleet struct {
 	Seq int `json:"seq"`
 	// CreatedAt is when the fleet was created.
 	CreatedAt string `json:"created_at"`
+
+	// IdleMinutes is how long a box of this fleet may sit with nobody
+	// connected to it before the machine puts it to sleep.
+	//
+	// A sleeping box is stopped, not gone: its files stay, and the next
+	// connection starts it again. Zero means the boxes of this fleet
+	// never sleep — they run until they are deleted.
+	IdleMinutes int `json:"idle_minutes"`
+	// CPUs is how many CPUs each box of this fleet gets. Zero leaves it
+	// to the container runtime.
+	CPUs int `json:"cpus"`
+	// MemoryMiB is how much memory each box of this fleet gets, in
+	// MiB. Zero leaves it to the container runtime.
+	MemoryMiB int `json:"memory_mib"`
 }
 
 // Node is a machine that serves a fleet.
@@ -49,6 +63,12 @@ type Node struct {
 	State string `json:"state"`
 	// LastSeen is when the node last checked in.
 	LastSeen string `json:"last_seen"`
+	// CPUs is how many CPUs the machine said it has. Zero means it has
+	// not said, and the platform measures it as if it had the default.
+	CPUs int `json:"cpus"`
+	// MemoryMiB is how much memory the machine said it has, in MiB.
+	// Zero means it has not said.
+	MemoryMiB int `json:"memory_mib"`
 }
 
 // Node states.
@@ -61,6 +81,25 @@ const (
 	NodeStateReady = "ready"
 	// NodeStateLost means the node is not connected.
 	NodeStateLost = "lost"
+)
+
+// The assumed size of things nobody has measured.
+//
+// A machine that has not said how big it is is measured as if it were
+// this big, and a box whose fleet has not said how big it is is sized
+// like this. The numbers are the ones the fleet layer has always used;
+// what matters is that they are the same everywhere, so a load means
+// the same thing on every machine.
+const (
+	// defaultNodeCPUs is the CPU count of a machine that has not said.
+	defaultNodeCPUs = 4
+	// defaultNodeMemoryMiB is the memory of a machine that has not said.
+	defaultNodeMemoryMiB = 8192
+	// defaultBoxCPUs is the CPU count of a box whose fleet has not said.
+	defaultBoxCPUs = 4
+	// defaultBoxMemoryMiB is the memory of a box whose fleet has not
+	// said, in MiB.
+	defaultBoxMemoryMiB = 8192
 )
 
 // requireAdmin refuses the operation when the account is not an
@@ -82,7 +121,7 @@ func (s *Store) requireAdmin(user User) error {
 }
 
 // CreateFleet creates a fleet owned by the current account.
-func (b *Backend) CreateFleet(ctx context.Context, name string) (*api.Fleet, error) {
+func (b *Backend) CreateFleet(ctx context.Context, name string, settings api.FleetSettings) (*api.Fleet, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -117,13 +156,29 @@ func (b *Backend) CreateFleet(ctx context.Context, name string) (*api.Fleet, err
 		}
 	}
 
+	if settings.IdleMinutes < 0 {
+		return nil, api.NewFault(400, "bad_request",
+			"the idle time cannot be negative — it is a number of minutes")
+	}
+	if settings.CPUs < 0 {
+		return nil, api.NewFault(400, "bad_request",
+			"the CPUs of a box cannot be negative")
+	}
+	if settings.MemoryMiB < 0 {
+		return nil, api.NewFault(400, "bad_request",
+			"the memory of a box cannot be negative")
+	}
+
 	fleet := Fleet{
-		ID:        id,
-		Name:      name,
-		Public:    false,
-		Members:   []string{},
-		Seq:       seq + 1,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		ID:          id,
+		Name:        name,
+		Public:      false,
+		Members:     []string{},
+		Seq:         seq + 1,
+		IdleMinutes: settings.IdleMinutes,
+		CPUs:        settings.CPUs,
+		MemoryMiB:   settings.MemoryMiB,
+		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
 	}
 	b.store.data.Fleets = append(b.store.data.Fleets, fleet)
 
@@ -448,7 +503,7 @@ func (b *Backend) RegisterNode(ctx context.Context, fleetName, host string) (*ap
 		return nil, err
 	}
 
-	node, err := b.store.registerNodeLocked(caller, fleetName, host)
+	node, err := b.store.registerNodeLocked(caller, fleetName, host, 0, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +516,7 @@ func (b *Backend) RegisterNode(ctx context.Context, fleetName, host string) (*ap
 // The account id is all the node channel has: it learns who is calling from
 // the client certificate, and the certificate carries nothing but the
 // account.
-func (s *Store) RegisterNodeFor(accountID, fleetName, host string) (Node, error) {
+func (s *Store) RegisterNodeFor(accountID, fleetName, host string, cpus, memoryMiB int) (Node, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadLocked()
@@ -470,13 +525,13 @@ func (s *Store) RegisterNodeFor(accountID, fleetName, host string) (Node, error)
 	if !ok {
 		return Node{}, api.NewFault(401, "invalid_token", "the account is unknown")
 	}
-	return s.registerNodeLocked(user, fleetName, host)
+	return s.registerNodeLocked(user, fleetName, host, cpus, memoryMiB)
 }
 
 // registerNodeLocked does the work of registering a node.
 //
 // The caller holds the lock.
-func (s *Store) registerNodeLocked(user User, fleetName, host string) (Node, error) {
+func (s *Store) registerNodeLocked(user User, fleetName, host string, cpus, memoryMiB int) (Node, error) {
 	if err := s.requireAdmin(user); err != nil {
 		return Node{}, err
 	}
@@ -502,6 +557,15 @@ func (s *Store) registerNodeLocked(user User, fleetName, host string) (Node, err
 		}
 		s.data.Nodes[i].LastSeen = now
 		s.data.Nodes[i].State = NodeStateReady
+		// The machine says how big it is, so the platform can tell
+		// how loaded it is. A machine that says nothing is measured
+		// as if it were the default size.
+		if cpus > 0 {
+			s.data.Nodes[i].CPUs = cpus
+		}
+		if memoryMiB > 0 {
+			s.data.Nodes[i].MemoryMiB = memoryMiB
+		}
 		if err := s.save(); err != nil {
 			return Node{}, err
 		}
@@ -513,11 +577,13 @@ func (s *Store) registerNodeLocked(user User, fleetName, host string) (Node, err
 		return Node{}, err
 	}
 	node := Node{
-		ID:       id,
-		Fleet:    fleet.ID,
-		Host:     host,
-		State:    NodeStateReady,
-		LastSeen: now,
+		ID:        id,
+		Fleet:     fleet.ID,
+		Host:      host,
+		State:     NodeStateReady,
+		LastSeen:  now,
+		CPUs:      cpus,
+		MemoryMiB: memoryMiB,
 	}
 	s.data.Nodes = append(s.data.Nodes, node)
 
@@ -684,25 +750,19 @@ func (s *Store) pickFleet(user User) (Fleet, error) {
 //
 // The caller must hold the lock.
 func (s *Store) pickNode(user User, fleet Fleet) (Node, error) {
-	best := Node{}
-	bestBoxes := 0
-	found := false
+	nodes := s.nodesOfFleet(fleet)
 
-	for _, node := range s.data.Nodes {
-		if node.Fleet != fleet.ID || node.State != NodeStateReady {
-			continue
-		}
-		boxes := s.boxesOnNode(node.ID)
-		switch {
-		case !found:
-		case boxes < bestBoxes:
-		case boxes == bestBoxes && node.Host < best.Host:
-		default:
+	// Only a machine that is connected can take a new box: a box on a
+	// machine that is not there is a box that does not run.
+	best := Node{}
+	found := false
+	for _, node := range nodes {
+		if node.State != NodeStateReady {
 			continue
 		}
 		best = node
-		bestBoxes = boxes
 		found = true
+		break
 	}
 
 	if !found {
@@ -717,6 +777,103 @@ func (s *Store) pickNode(user User, fleet Fleet) (Node, error) {
 			"no machine is available to run the box — ask an administrator for access")
 	}
 	return best, nil
+}
+
+// nodesOfFleet returns the fleet's machines, ordered by load.
+//
+// The order is the placement order: the least loaded machine first, and
+// a machine that is connected before one that is not.
+//
+// The caller must hold the lock.
+func (s *Store) nodesOfFleet(fleet Fleet) []Node {
+	nodes := []Node{}
+	for _, node := range s.data.Nodes {
+		if node.Fleet != fleet.ID {
+			continue
+		}
+		nodes = append(nodes, node)
+	}
+
+	sort.SliceStable(nodes, func(i, j int) bool {
+		left, right := s.nodeLoad(nodes[i], fleet), s.nodeLoad(nodes[j], fleet)
+		if left != right {
+			return left < right
+		}
+		leftReady := nodes[i].State == NodeStateReady
+		rightReady := nodes[j].State == NodeStateReady
+		if leftReady != rightReady {
+			return leftReady
+		}
+		return nodes[i].Host < nodes[j].Host
+	})
+	return nodes
+}
+
+// nodeLoad is how loaded a machine is, as a fraction of what it can do.
+//
+// It is the larger of the two: the CPUs the boxes ask for against the
+// CPUs the machine has, and the memory against the memory. A machine
+// that is out of memory is as full as one that is out of CPU.
+//
+// Every box of a fleet is the same size, so the boxes on the machine are
+// counted and multiplied by that size.
+//
+// The caller must hold the lock.
+func (s *Store) nodeLoad(node Node, fleet Fleet) float64 {
+	return nodeLoad(s.boxesOnNode(node.ID), node.CPUs, node.MemoryMiB, fleet.CPUs, fleet.MemoryMiB)
+}
+
+// nodeLoad is how loaded a machine is, as a fraction of what it can do.
+//
+// Zeroes mean "nobody said": a machine that has not reported its size
+// is measured against the default, and a box whose fleet has not said
+// how big it is is sized like the default box.
+func nodeLoad(boxes, nodeCPUs, nodeMemoryMiB, boxCPUs, boxMemoryMiB int) float64 {
+	if nodeCPUs <= 0 {
+		nodeCPUs = defaultNodeCPUs
+	}
+	if nodeMemoryMiB <= 0 {
+		nodeMemoryMiB = defaultNodeMemoryMiB
+	}
+	if boxCPUs <= 0 {
+		boxCPUs = defaultBoxCPUs
+	}
+	if boxMemoryMiB <= 0 {
+		boxMemoryMiB = defaultBoxMemoryMiB
+	}
+	if boxes <= 0 {
+		return 0
+	}
+
+	cpu := float64(boxes*boxCPUs) / float64(nodeCPUs)
+	memory := float64(boxes*boxMemoryMiB) / float64(nodeMemoryMiB)
+	if memory > cpu {
+		return memory
+	}
+	return cpu
+}
+
+// placeBox picks the machine a box that is not running should run on.
+//
+// It is the wake-up path: the machine that carried the box is gone, so
+// the box is put on the fleet's least loaded machine.
+//
+// A machine that is not connected is picked only when no connected
+// machine is left: the caller waits for it to come back, and a box that
+// is waiting is better than a box that is nowhere.
+//
+// The caller must hold the lock.
+func (s *Store) placeBox(fleet Fleet) (Node, bool) {
+	nodes := s.nodesOfFleet(fleet)
+	if len(nodes) == 0 {
+		return Node{}, false
+	}
+	for _, node := range nodes {
+		if node.State == NodeStateReady {
+			return node, true
+		}
+	}
+	return nodes[0], true
 }
 
 // boxesOnNode counts the boxes running on a machine.
@@ -742,6 +899,117 @@ func (s *Store) nodeByID(id string) (Node, bool) {
 		}
 	}
 	return Node{}, false
+}
+
+// The states a box is in.
+//
+// A box is a machine: it is either awake and running, or asleep with
+// its files kept. The machine says which, and the platform keeps the
+// answer, because a sleeping box has to be woken before it can be
+// reached.
+const (
+	// BoxStateReady means the box is running.
+	BoxStateReady = "ready"
+	// BoxStateStopped means the box is asleep: its container is
+	// stopped, its files are kept, and the next connection wakes it.
+	BoxStateStopped = "stopped"
+)
+
+// PlaceBox puts a box on a machine of its fleet.
+//
+// It is the wake-up path. The machine that carried the box is kept when
+// it is connected; when it is not, the box goes to the fleet's least
+// loaded machine — the one with the most room left — and the caller
+// waits for that machine to connect.
+//
+// The box and the machine are returned: the box because its machine may
+// have changed, the machine because the caller has to talk to it.
+func (s *Store) PlaceBox(boxID string) (Box, Node, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	var box Box
+	found := false
+	for _, candidate := range s.data.Boxes {
+		if candidate.ID == boxID {
+			box = candidate
+			found = true
+			break
+		}
+	}
+	if !found {
+		return Box{}, Node{}, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
+	}
+
+	fleet, ok := s.fleetByID(box.Fleet)
+	if !ok {
+		return Box{}, Node{}, api.NewFault(404, api.CodeFleetNotFound,
+			"the fleet of the box %q does not exist", box.Name)
+	}
+
+	// The machine that already carries the box keeps it: the box's
+	// files are on that machine, and a box that comes back somewhere
+	// else comes back without them.
+	if node, ok := s.nodeByID(box.Node); ok && node.State == NodeStateReady {
+		return box, node, nil
+	}
+
+	node, ok := s.placeBox(fleet)
+	if !ok {
+		return Box{}, Node{}, api.NewFault(409, api.CodeNoNode,
+			"no machine is serving fleet %q — connect one with `tnt fleet connect`", fleet.Name)
+	}
+
+	box.Node = node.ID
+	for i := range s.data.Boxes {
+		if s.data.Boxes[i].ID == boxID {
+			s.data.Boxes[i].Node = node.ID
+		}
+	}
+	if err := s.save(); err != nil {
+		return Box{}, Node{}, err
+	}
+	return box, node, nil
+}
+
+// SetBoxState records what state a box is in.
+//
+// The machine says: a box that nobody is using is put to sleep, and the
+// platform has to know, because a sleeping box is woken when somebody
+// comes back.
+func (s *Store) SetBoxState(boxID, state string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	state = strings.TrimSpace(state)
+	if state == "" {
+		return nil
+	}
+
+	for i := range s.data.Boxes {
+		if s.data.Boxes[i].ID != boxID {
+			continue
+		}
+		if s.data.Boxes[i].State == state {
+			return nil
+		}
+		s.data.Boxes[i].State = state
+		return s.save()
+	}
+	return nil
+}
+
+// FleetByID returns a fleet by its id.
+//
+// The node channel needs it: the fleet says how big its boxes are and
+// how long they may sleep, and the machine is told.
+func (s *Store) FleetByID(id string) (Fleet, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+	return s.fleetByID(id)
 }
 
 // boxView projects a box for the API.
@@ -843,14 +1111,17 @@ func (s *Store) fleetView(fleet Fleet, user User) (*api.Fleet, bool) {
 	}
 
 	view := &api.Fleet{
-		ID:        fleet.ID,
-		Name:      fleet.Name,
-		Access:    access,
-		Public:    fleet.Public,
-		Members:   len(fleet.Members),
-		Boxes:     s.countBoxes(fleet.ID),
-		Nodes:     s.countNodes(fleet.ID),
-		CreatedAt: fleet.CreatedAt,
+		ID:          fleet.ID,
+		Name:        fleet.Name,
+		Access:      access,
+		Public:      fleet.Public,
+		Members:     len(fleet.Members),
+		Boxes:       s.countBoxes(fleet.ID),
+		Nodes:       s.countNodes(fleet.ID),
+		CreatedAt:   fleet.CreatedAt,
+		IdleMinutes: fleet.IdleMinutes,
+		CPUs:        fleet.CPUs,
+		MemoryMiB:   fleet.MemoryMiB,
 	}
 	return view, true
 }

@@ -3,7 +3,10 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
 	"runtime"
+	"strconv"
+	"strings"
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/node"
@@ -163,6 +166,10 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	// The fleet is whatever `tnt fleet connect` decided, and it is in the
 	// node file. Naming it again here would let the two disagree.
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
+		return ExitUsage
+	}
 	if err := rejectFleetFlag(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
 		return ExitUsage
@@ -218,6 +225,8 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 	// one it was opened with.
 	certificate := newCertificateSource(conn.client)
 
+	logf := func(format string, args ...any) { fmt.Fprintf(env.Stderr, format+"\n", args...) }
+
 	client := &node.Client{
 		URL:           url,
 		Token:         token,
@@ -229,9 +238,21 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 		OS:            runtime.GOOS,
 		DaemonVersion: Version,
 		CPUs:          runtime.NumCPU(),
-		Logf:          func(format string, args ...any) { fmt.Fprintf(env.Stderr, format+"\n", args...) },
+		MemoryMiB:     machineMemoryMiB(),
+		Logf:          logf,
 	}
 	defer client.Close()
+
+	// The keeper puts the boxes nobody is using to sleep: the fleet
+	// says how long a box of it may sit idle, and the machine stops
+	// the container when nobody has been in it for that long.
+	keeper := node.NewIdleKeeper(
+		func(ctx context.Context, box string) error { return boxes.Stop(ctx, box) },
+		logf,
+		func(box string) { client.ReportState(box, node.BoxStateStopped) },
+	)
+	client.Idle = keeper
+	client.Publisher.Idle = keeper
 
 	fmt.Fprintf(env.Stdout, "node %s serving fleet %s, control %s\n",
 		cfg.Host, cfg.Fleet, url)
@@ -242,6 +263,33 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitError
 	}
 	return ExitOK
+}
+
+// machineMemoryMiB is how much memory this machine has, in MiB.
+//
+// It is read from /proc/meminfo, which only Linux has: a machine that
+// does not say how big it is is measured as if it had the default, and
+// the platform says so in the node's shape.
+func machineMemoryMiB() int {
+	raw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !strings.HasPrefix(line, "MemTotal:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			return 0
+		}
+		kb, err := strconv.Atoi(fields[1])
+		if err != nil || kb <= 0 {
+			return 0
+		}
+		return kb / 1024
+	}
+	return 0
 }
 
 // nodeFleet decides which fleet the node serves.

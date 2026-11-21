@@ -24,6 +24,14 @@ import (
 // awake and short enough that a broken one does not hang the client.
 const publishTimeout = 5 * time.Second
 
+// nodeWaitTimeout is how long the platform waits for a machine to
+// connect.
+//
+// A machine that is on its way back — restarting, or coming up after a
+// reboot — takes a moment. A client that wants to reach a box waits for
+// it, because the alternative is a box that is nowhere.
+const nodeWaitTimeout = 30 * time.Second
+
 // upgrader turns an HTTP request into a WebSocket.
 //
 // The origin check is wide open on purpose: the client is a daemon on a
@@ -49,6 +57,10 @@ type NodeHub struct {
 	mu sync.Mutex
 	// nodes maps a node id to the connection that holds it open.
 	nodes map[string]*nodeConn
+	// arriving holds the callers waiting for a machine to connect, one
+	// channel per node id. The channel is closed when the machine
+	// arrives.
+	arriving map[string]chan struct{}
 	// waiting holds the callers waiting for a publish to be ready,
 	// keyed by the publish id.
 	waiting map[string]chan error
@@ -72,9 +84,10 @@ type nodeConn struct {
 // NewNodeHub returns a hub over the store at hand.
 func NewNodeHub(st *store.Store) *NodeHub {
 	return &NodeHub{
-		store:   st,
-		nodes:   map[string]*nodeConn{},
-		waiting: map[string]chan error{},
+		store:    st,
+		nodes:    map[string]*nodeConn{},
+		arriving: map[string]chan struct{}{},
+		waiting:  map[string]chan error{},
 	}
 }
 
@@ -118,18 +131,20 @@ func (h *NodeHub) Online(nodeID string) bool {
 // The publish is not ready until the machine has opened its tunnel to the
 // gateway, so the caller waits: a client that connected before the tunnel
 // was up would get nothing.
+//
+// The machine may not be there yet: it may be restarting, or coming up
+// after a reboot. The platform waits for it, because a box that is
+// coming back is a box that is coming back.
 func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int) error {
-	h.mu.Lock()
-	conn, ok := h.nodes[nodeID]
-	if !ok {
-		h.mu.Unlock()
-		return api.NewFault(409, api.CodeNoNode,
-			"the machine carrying this box is not connected")
+	conn, err := h.waitForNode(nodeID)
+	if err != nil {
+		return err
 	}
 
 	// One waiter per publish: the second caller for the same publish
 	// gets the same answer.
 	ch := make(chan error, 1)
+	h.mu.Lock()
 	h.waiting[publishID] = ch
 	h.mu.Unlock()
 
@@ -140,11 +155,12 @@ func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int) error {
 	}()
 
 	raw, err := node.Encode(node.Message{
-		Type:  node.TypeAssign,
-		ID:    publishID,
-		BoxID: boxID,
-		Box:   box,
-		Port:  port,
+		Type:        node.TypeAssign,
+		ID:          publishID,
+		BoxID:       boxID,
+		Box:         box,
+		Port:        port,
+		IdleSeconds: h.idleSeconds(boxID),
 	})
 	if err != nil {
 		return err
@@ -160,6 +176,60 @@ func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int) error {
 		return api.NewFault(504, "publish_timeout",
 			"the machine did not answer in time — it may be busy or gone")
 	}
+}
+
+// waitForNode returns the machine's connection, waiting for it if the
+// machine is on its way.
+//
+// A machine that is not connected yet may be restarting: the platform
+// waits for it, because the caller wants to reach a box and the box is
+// on that machine.
+func (h *NodeHub) waitForNode(nodeID string) (*nodeConn, error) {
+	h.mu.Lock()
+	conn, ok := h.nodes[nodeID]
+	if ok {
+		h.mu.Unlock()
+		return conn, nil
+	}
+	arriving, ok := h.arriving[nodeID]
+	if !ok {
+		arriving = make(chan struct{})
+		h.arriving[nodeID] = arriving
+	}
+	h.mu.Unlock()
+
+	select {
+	case <-arriving:
+	case <-time.After(nodeWaitTimeout):
+		return nil, api.NewFault(504, "node_timeout",
+			"the machine carrying this box did not connect in time — it may be busy or gone")
+	}
+
+	h.mu.Lock()
+	conn, ok = h.nodes[nodeID]
+	h.mu.Unlock()
+	if !ok {
+		return nil, api.NewFault(409, api.CodeNoNode,
+			"the machine carrying this box is not connected")
+	}
+	return conn, nil
+}
+
+// idleSeconds is how long the box may sit idle before the machine puts
+// it to sleep.
+//
+// It is the fleet's answer: the fleet says how long its boxes may sleep,
+// and the machine is told.
+func (h *NodeHub) idleSeconds(boxID string) int {
+	box, ok := h.store.BoxByID(boxID)
+	if !ok {
+		return 0
+	}
+	fleet, ok := h.store.FleetByID(box.Fleet)
+	if !ok {
+		return 0
+	}
+	return fleet.IdleMinutes * 60
 }
 
 // Unassign tells a machine to stop publishing.
@@ -245,7 +315,7 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	registered, err := h.store.RegisterNodeFor(user.ID, hello.Fleet, hello.Host)
+	registered, err := h.store.RegisterNodeFor(user.ID, hello.Fleet, hello.Host, hello.CPUs, hello.MemoryMiB)
 	if err != nil {
 		h.logf("refused account=%s fleet=%s host=%s: %v", user.Login, hello.Fleet, hello.Host, err)
 		conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","error":"refused"}`))
@@ -256,6 +326,12 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	h.mu.Lock()
 	h.nodes[registered.ID] = nc
+	// Somebody may be waiting for this machine: the box they want is
+	// on it.
+	if arriving, ok := h.arriving[registered.ID]; ok {
+		delete(h.arriving, registered.ID)
+		close(arriving)
+	}
 	h.mu.Unlock()
 
 	defer func() {
@@ -272,12 +348,18 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// The welcome frame says who the platform thinks this machine is,
-	// and where the gateway is.
+	// where the gateway is, and how big the fleet's boxes are: the
+	// machine tells the runtime, so a box of this fleet gets this much
+	// of the machine.
+	fleet, _ := h.store.FleetByID(registered.Fleet)
 	welcome, err := node.Encode(node.Message{
-		Type:    node.TypeWelcome,
-		NodeID:  registered.ID,
-		Fleet:   hello.Fleet,
-		Gateway: h.gateway(),
+		Type:         node.TypeWelcome,
+		NodeID:       registered.ID,
+		Fleet:        hello.Fleet,
+		Gateway:      h.gateway(),
+		BoxCPUs:      fleet.CPUs,
+		BoxMemoryMiB: fleet.MemoryMiB,
+		IdleSeconds:  fleet.IdleMinutes * 60,
 	})
 	if err != nil {
 		return
@@ -316,6 +398,16 @@ func (h *NodeHub) serve(conn *websocket.Conn, nc *nodeConn) {
 				ch <- fmt.Errorf("the machine could not publish: %s", msg.Error)
 			} else {
 				ch <- nil
+			}
+		case node.TypeState:
+			// The machine says what state a box is in: a box that
+			// nobody is using is asleep, and the platform has to
+			// know, because a sleeping box has to be woken.
+			if msg.BoxID == "" {
+				continue
+			}
+			if err := h.store.SetBoxState(msg.BoxID, msg.State); err != nil {
+				h.logf("could not record the state of the box %s: %v", msg.BoxID, err)
 			}
 		case node.TypePong:
 			// The machine is alive. Nothing to do.

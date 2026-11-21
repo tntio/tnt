@@ -1,0 +1,238 @@
+package platform
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"tnthub.com/tnt/internal/api"
+	"tnthub.com/tnt/internal/node"
+	"tnthub.com/tnt/internal/store"
+)
+
+// storeBackend returns a backend on the state file.
+func storeBackend(t *testing.T, statePath, token string) *store.Backend {
+	t.Helper()
+	return store.NewBackend(store.NewStore(statePath), token)
+}
+
+// postPublish asks the platform for a way into a box, the way a client
+// does.
+//
+// It answers with the status and the body: the platform's own words are
+// what the test reads.
+func postPublish(t *testing.T, ts *httptest.Server, token, box string, port int) (int, string) {
+	t.Helper()
+
+	body, err := json.Marshal(map[string]int{"port": port})
+	if err != nil {
+		t.Fatalf("encode the request: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/boxes/"+box+"/publishes", strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatalf("build the request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("the request failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	raw := make([]byte, 4096)
+	n, _ := resp.Body.Read(raw)
+	return resp.StatusCode, string(raw[:n])
+}
+
+// TestPublish_机器没了箱子换个机器 is the wake-up path.
+//
+// The machine that carried the box is gone. A client asks for a way into
+// the box, and the platform puts the box on the machine that is there.
+//
+// The publish itself cannot succeed here — there is no gateway for the
+// machine to publish to — and that is fine: what the test watches is
+// where the box went.
+func TestPublish_机器没了箱子换个机器(t *testing.T) {
+	srv, ts, statePath := startHub(t)
+
+	// Two machines in the fleet.
+	gone, _ := startMachine(t, ts, "tok_abc", "team", "gone-01", nil)
+	startMachine(t, ts, "tok_abc", "team", "here-01", nil)
+	waitNodeState(t, statePath, "team", "gone-01", store.NodeStateReady)
+	waitNodeState(t, statePath, "team", "here-01", store.NodeStateReady)
+
+	backend := storeBackend(t, statePath, "tok_abc")
+	box, err := backend.CreateBox(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+
+	// The machine that carried the box goes away.
+	gone()
+	waitNodeState(t, statePath, "team", "gone-01", store.NodeStateLost)
+
+	// The client asks for a way in.
+	_, body := postPublish(t, ts, "tok_abc", "web", 80)
+	if strings.Contains(body, "did not connect") {
+		t.Fatalf("the platform did not find the machine that is there: %s", body)
+	}
+
+	// The box is on the machine that is there.
+	placed, ok := srv.store.BoxByID(box.ID)
+	if !ok {
+		t.Fatal("the box is not there")
+	}
+	machine, ok := srv.store.NodeByID(placed.Node)
+	if !ok {
+		t.Fatal("the box has no machine")
+	}
+	if machine.Host != "here-01" {
+		t.Errorf("the box is on %q, want the machine that is there (%q)", machine.Host, "here-01")
+	}
+}
+
+// TestPublish_机器还没连上就等着 is the other half.
+//
+// The machine that carries the box is on its way back: the platform
+// waits for it, because a box that is coming back is a box that is
+// coming back.
+func TestPublish_机器还没连上就等着(t *testing.T) {
+	_, ts, statePath := startHub(t)
+
+	// One machine, connected.
+	cancel, _ := startMachine(t, ts, "tok_abc", "team", "web-01", nil)
+	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
+
+	backend := storeBackend(t, statePath, "tok_abc")
+	if _, err := backend.CreateBox(context.Background(), "web"); err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+
+	// The machine goes away.
+	cancel()
+	waitNodeState(t, statePath, "team", "web-01", store.NodeStateLost)
+
+	// The client asks for a way in while the machine is still away.
+	type answer struct {
+		body string
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		_, body := postPublish(t, ts, "tok_abc", "web", 80)
+		answers <- answer{body: body}
+	}()
+
+	// The machine comes back.
+	time.Sleep(300 * time.Millisecond)
+	startMachine(t, ts, "tok_abc", "team", "web-01", nil)
+
+	select {
+	case got := <-answers:
+		if strings.Contains(got.body, "did not connect") {
+			t.Fatalf("the platform did not wait for the machine: %s", got.body)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the platform did not wait for the machine")
+	}
+}
+
+// TestWelcome_机群告诉机器箱子多大 is the fleet's answer.
+//
+// The machine is told how big the fleet's boxes are, so it can tell the
+// runtime.
+func TestWelcome_机群告诉机器箱子多大(t *testing.T) {
+	statePath := t.TempDir() + "/state.json"
+	db := store.NewStore(statePath)
+	if _, err := db.EnsureUserForToken("tok_abc"); err != nil {
+		t.Fatalf("EnsureUserForToken failed: %v", err)
+	}
+	backend := storeBackend(t, statePath, "tok_abc")
+	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{
+		IdleMinutes: 5,
+		CPUs:        2,
+		MemoryMiB:   1024,
+	}); err != nil {
+		t.Fatalf("CreateFleet failed: %v", err)
+	}
+
+	srv := NewLocalServer(statePath)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	url, err := node.ControlURL(ts.URL)
+	if err != nil {
+		t.Fatalf("the control URL: %v", err)
+	}
+
+	// The stand-in sandbox records what it was told.
+	stand := &recordingSandbox{}
+
+	client := &node.Client{
+		URL:       url,
+		Token:     "tok_abc",
+		Publisher: node.NewPublisher(nil),
+		Sandbox:   stand,
+		Fleet:     "team",
+		Host:      "web-01",
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		client.Run(ctx)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cpus, memory := stand.limits(); cpus == 2 && memory == 1024 {
+			cancel()
+			client.Close()
+			<-done
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	client.Close()
+	<-done
+
+	cpus, memory := stand.limits()
+	t.Fatalf("the machine was told %d CPUs and %d MiB, want 2 and 1024", cpus, memory)
+}
+
+// recordingSandbox is a stand-in that remembers what it was told.
+type recordingSandbox struct {
+	mu     sync.Mutex
+	cpus   int
+	memory int
+}
+
+func (s *recordingSandbox) limits() (int, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cpus, s.memory
+}
+
+func (s *recordingSandbox) Ensure(context.Context, string, int) (string, error) {
+	return "127.0.0.1:1", nil
+}
+
+func (s *recordingSandbox) Refresh(string) {}
+
+func (s *recordingSandbox) Remove(context.Context, string) error { return nil }
+
+func (s *recordingSandbox) Stop(context.Context, string) error { return nil }
+
+func (s *recordingSandbox) SetLimits(cpus, memoryMiB int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cpus = cpus
+	s.memory = memoryMiB
+}

@@ -73,6 +73,10 @@ func serviceInstall(ctx context.Context, g *globals, args []string, env *Env, gr
 		fmt.Fprintf(env.Stderr, "tnt %s service install: expected no arguments\n", group)
 		return ExitUsage
 	}
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt %s service: %v\n", group, err)
+		return ExitUsage
+	}
 	if err := rejectFleetFlag(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt %s service install: %v\n", group, err)
 		return ExitUsage
@@ -111,6 +115,10 @@ func serviceStart(ctx context.Context, g *globals, args []string, env *Env, grou
 		fmt.Fprintf(env.Stderr, "tnt %s service start: expected no arguments\n", group)
 		return ExitUsage
 	}
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt %s service: %v\n", group, err)
+		return ExitUsage
+	}
 	if err := rejectFleetFlag(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt %s service start: %v\n", group, err)
 		return ExitUsage
@@ -142,6 +150,10 @@ func serviceStop(ctx context.Context, g *globals, args []string, env *Env, group
 	}
 	if len(args) != 0 {
 		fmt.Fprintf(env.Stderr, "tnt %s service stop: expected no arguments\n", group)
+		return ExitUsage
+	}
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt %s service: %v\n", group, err)
 		return ExitUsage
 	}
 	if err := rejectFleetFlag(g); err != nil {
@@ -178,6 +190,10 @@ func serviceStatus(ctx context.Context, g *globals, args []string, env *Env, gro
 	}
 	if len(args) != 0 {
 		fmt.Fprintf(env.Stderr, "tnt %s service status: expected no arguments\n", group)
+		return ExitUsage
+	}
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt %s service: %v\n", group, err)
 		return ExitUsage
 	}
 	if err := rejectFleetFlag(g); err != nil {

@@ -374,8 +374,24 @@ paths:
                 name:
                   type: string
                   example: team
+                idle_minutes:
+                  type: integer
+                  description: |
+                    How long a box of this fleet may sit idle before the
+                    machine puts it to sleep. Zero means the boxes never
+                    sleep.
+                cpus:
+                  type: integer
+                  description: How many CPUs each box of this fleet gets.
+                memory_mib:
+                  type: integer
+                  description: |
+                    How much memory each box of this fleet gets, in MiB.
             example:
               name: team
+              idle_minutes: 5
+              cpus: 2
+              memory_mib: 1024
       responses:
         "201":
           description: The fleet.
@@ -1062,6 +1078,22 @@ components:
         nodes:
           type: integer
           description: How many machines serve the fleet.
+        idle_minutes:
+          type: integer
+          description: |
+            How long a box of this fleet may sit with nobody connected to
+            it before the machine puts it to sleep. Zero means the boxes
+            never sleep: they run until they are deleted.
+        cpus:
+          type: integer
+          description: |
+            How many CPUs each box of this fleet gets. Zero leaves it to
+            the container runtime.
+        memory_mib:
+          type: integer
+          description: |
+            How much memory each box of this fleet gets, in MiB. Zero
+            leaves it to the container runtime.
         created_at:
           type: string
           format: date-time
@@ -1221,16 +1253,26 @@ x-tnt-node-control:
     - direction: machine -> platform
       frame: '{"type":"hello","fleet":"team","host":"web-01","hostname":"web-01","os":"darwin","daemon_version":"0.1.0","cpus":8}'
     - direction: platform -> machine
-      frame: '{"type":"welcome","node_id":"nod_x","fleet":"team","gateway":"127.0.0.1:8443"}'
+      frame: '{"type":"welcome","node_id":"nod_x","fleet":"team","gateway":"127.0.0.1:8443","box_cpus":2,"box_memory_mib":1024,"idle_seconds":300}'
     - direction: platform -> machine
-      frame: '{"type":"assign","id":"pub-x","box":"web","port":80}'
+      frame: '{"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80,"idle_seconds":300}'
     - direction: machine -> platform
       frame: '{"type":"published","id":"pub-x"}'
     - direction: platform -> machine
       frame: '{"type":"unassign","id":"pub-x"}'
+    - direction: platform -> machine
+      frame: '{"type":"remove","box_id":"box_y","box":"web"}'
+    - direction: machine -> platform
+      frame: '{"type":"state","box_id":"box_y","state":"stopped"}'
   notes: |
     The welcome frame is how a machine learns where the gateway is: it is
-    told the address of nothing but the API it is already talking to.
+    told the address of nothing but the API it is already talking to. It
+    also carries the fleet's rule — how big its boxes are and how long
+    they may sit idle.
+
+    The state frame is the machine saying that a box fell asleep: the
+    platform keeps it, because a sleeping box has to be woken before it
+    can be reached.
 
 x-tnt-gateway:
   description: |

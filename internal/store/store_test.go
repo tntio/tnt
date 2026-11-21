@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"tnthub.com/tnt/internal/api"
 )
 
 func newTestBackend(t *testing.T) (*Store, *Backend) {
@@ -15,7 +17,7 @@ func newTestBackend(t *testing.T) (*Store, *Backend) {
 	// Every box lives in a fleet and runs on a machine in it, so the test
 	// account needs a pool with a machine in it before it can create
 	// anything.
-	if _, err := backend.CreateFleet(context.Background(), "test"); err != nil {
+	if _, err := backend.CreateFleet(context.Background(), "test", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
 	if _, err := backend.RegisterNode(context.Background(), "test", "web-01"); err != nil {
@@ -162,7 +164,7 @@ func TestBoxByOwner_别的账号看不到(t *testing.T) {
 	// The other account has a fleet of its own — a box cannot be created
 	// without one, and a fleet is an administrator's business.
 	other := secondAdmin(t, store, "tok_other")
-	if _, err := other.CreateFleet(context.Background(), "theirs"); err != nil {
+	if _, err := other.CreateFleet(context.Background(), "theirs", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
 	if _, err := other.RegisterNode(context.Background(), "theirs", "web-02"); err != nil {
@@ -227,7 +229,7 @@ func TestListBoxes_只列自己的(t *testing.T) {
 	}
 
 	other := secondAdmin(t, store, "tok_other")
-	if _, err := other.CreateFleet(context.Background(), "theirs"); err != nil {
+	if _, err := other.CreateFleet(context.Background(), "theirs", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
 	if _, err := other.RegisterNode(context.Background(), "theirs", "web-02"); err != nil {

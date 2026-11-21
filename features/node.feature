@@ -30,6 +30,14 @@
     那么 退出码应该是 1
     并且 错误输出应该包含 does not exist
 
+  场景: 节点知道机群的规矩
+    假如 我已经登录了 token tok_abc
+    并且 我执行 "tnt fleet create team --idle-minutes 5"
+    并且 我把机器接入机群 team
+    当 我启动 "tnt fleet node --sandbox stub"
+    那么 错误输出最终应该包含 "sleep after 5 idle minutes"
+    当 我停止它
+
   场景: 节点连上平台就是就绪的
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team

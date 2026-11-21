@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"tnthub.com/tnt/internal/api"
@@ -137,6 +138,15 @@ type globals struct {
 	sandbox string
 	// fleetDir is where a machine keeps the rootfs and the boxes.
 	fleetDir string
+	// idleMinutes is how long a box of a new fleet may sit idle
+	// before the machine puts it to sleep.
+	idleMinutes int
+	// cpus and memoryMiB are how big the boxes of a new fleet are.
+	cpus      int
+	memoryMiB int
+	// fleetSettingsSet records whether any of the fleet's settings was
+	// given, so that they can be refused where they mean nothing.
+	fleetSettingsSet bool
 
 	rest    []string
 	unknown []string
@@ -250,6 +260,39 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 				return nil, err
 			}
 			g.fleetDir = v
+		case "--idle-minutes":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("--idle-minutes must be a number of minutes")
+			}
+			g.idleMinutes = n
+			g.fleetSettingsSet = true
+		case "--cpus":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("--cpus must be a number of CPUs")
+			}
+			g.cpus = n
+			g.fleetSettingsSet = true
+		case "--memory-mib":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("--memory-mib must be a number of MiB")
+			}
+			g.memoryMiB = n
+			g.fleetSettingsSet = true
 		default:
 			g.unknown = append(g.unknown, arg)
 		}
@@ -353,6 +396,18 @@ func rejectServerFlags(g *globals) error {
 	}
 	if g.quietSet {
 		return fmt.Errorf("--quiet belongs to `tnt server` and `tnt gateway`")
+	}
+	return nil
+}
+
+// rejectFleetSettings reports the fleet's settings used where they mean
+// nothing.
+//
+// They say what a fleet's boxes are like, and only `tnt fleet create`
+// makes a fleet.
+func rejectFleetSettings(g *globals) error {
+	if g.fleetSettingsSet {
+		return fmt.Errorf("--idle-minutes, --cpus and --memory-mib belong to `tnt fleet create`")
 	}
 	return nil
 }

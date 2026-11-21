@@ -52,6 +52,21 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 		return
 	}
 
+	// The box has to be on a machine that can carry it. A box whose
+	// machine is gone — it is down, or it was taken out of the fleet —
+	// is put on the fleet's least loaded machine, and the platform
+	// waits for that machine to connect.
+	box, found := s.store.BoxByOwner(user.ID, boxName)
+	if !found {
+		writeError(r, w, http.StatusNotFound, "box_not_found",
+			fmt.Sprintf("box %q does not exist", boxName))
+		return
+	}
+	if _, _, err := s.store.PlaceBox(box.ID); err != nil {
+		writeFault(r, w, err)
+		return
+	}
+
 	backend := store.NewBackend(s.store, token)
 	publish, err := backend.CreatePublish(r.Context(), boxName, body.Port)
 	if err != nil {
@@ -62,6 +77,9 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 	// Tell the machine to publish it, and wait for it to say it has. A
 	// name that leads nowhere is worse than no name at all, so the
 	// publish is only handed out once the tunnel is open.
+	//
+	// The machine may not be there yet: it is waited for. A box that
+	// is coming back is a box that is coming back.
 	if err := s.hub.Assign(publish.Node, publish.ID, publish.Box, boxName, publish.Port); err != nil {
 		backend.DeletePublish(r.Context(), publish.ID)
 		writeFault(r, w, err)

@@ -14,7 +14,7 @@ func setupPublish(t *testing.T) *Backend {
 
 	db := NewStore(t.TempDir() + "/state.json")
 	backend := NewBackend(db, "tok_abc")
-	if _, err := backend.CreateFleet(context.Background(), "team"); err != nil {
+	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
 	if _, err := backend.RegisterNode(context.Background(), "team", "web-01"); err != nil {

@@ -102,7 +102,12 @@ func fleetCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	defer conn.close()
 
-	fleet, err := conn.client.CreateFleet(ctx, name)
+	settings := api.FleetSettings{
+		IdleMinutes: g.idleMinutes,
+		CPUs:        g.cpus,
+		MemoryMiB:   g.memoryMiB,
+	}
+	fleet, err := conn.client.CreateFleet(ctx, name, settings)
 	if err != nil {
 		reportAPIError(env, "tnt fleet create", err)
 		return ExitError
@@ -112,12 +117,22 @@ func fleetCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 		return reportJSON(env, fleet)
 	}
 	fmt.Fprintf(env.Stdout, "Fleet %s created (id=%s)\n", fleet.Name, fleet.ID)
+	if fleet.IdleMinutes > 0 {
+		fmt.Fprintf(env.Stdout, "boxes sleep after %d idle minutes\n", fleet.IdleMinutes)
+	}
+	if fleet.CPUs > 0 || fleet.MemoryMiB > 0 {
+		fmt.Fprintf(env.Stdout, "each box gets %d CPUs and %d MiB\n", fleet.CPUs, fleet.MemoryMiB)
+	}
 	return ExitOK
 }
 
 // fleetList lists the fleets the current account can use.
 func fleetList(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt fleet list: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetSettings(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet list: %v\n", err)
 		return ExitUsage
 	}
@@ -186,6 +201,10 @@ func fleetDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 		fmt.Fprintf(env.Stderr, "tnt fleet delete: %v\n", err)
 		return ExitUsage
 	}
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt fleet delete: %v\n", err)
+		return ExitUsage
+	}
 	if err := rejectFleetFlag(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet delete: %v\n", err)
 		return ExitUsage
@@ -223,6 +242,10 @@ func fleetDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 // fleetJoin joins the current account to a fleet.
 func fleetJoin(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt fleet join: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetSettings(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet join: %v\n", err)
 		return ExitUsage
 	}

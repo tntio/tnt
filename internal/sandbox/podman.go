@@ -26,10 +26,12 @@ const livenessTTL = 2 * time.Second
 // stopGrace is how long a box is given to stop before it is killed.
 //
 // A box is a machine, and a machine is asked to stop before it is
-// killed. Two seconds is enough for an init to shut its services down,
-// and short enough that the machine is not held up by a box that is
-// going away.
-const stopGrace = "2"
+// killed: the init gets the signal, its services stop, and the machine
+// shuts down. That takes a few seconds — an OpenRC shutdown stops the
+// services one by one — so the grace is generous. A box that does not
+// stop in time is killed: it is going away, and it is not worth holding
+// the machine still for.
+const stopGrace = "10"
 
 // Options configures the podman sandbox.
 type Options struct {
@@ -59,6 +61,11 @@ type Manager struct {
 
 	mu    sync.Mutex
 	boxes map[string]*box
+
+	// limitsMu guards the limits: the fleet says how big its boxes are
+	// when the machine connects, and a box may be made at any time
+	// after that.
+	limitsMu sync.Mutex
 }
 
 // box is what the machine knows about one box.
@@ -198,6 +205,53 @@ func (m *Manager) Remove(ctx context.Context, name string) error {
 	return nil
 }
 
+// Stop puts the box to sleep.
+//
+// The container stops and stays: the box's files are where they are, and
+// the next Ensure starts the container again.
+//
+// A box that is not there is already asleep.
+func (m *Manager) Stop(ctx context.Context, name string) error {
+	b := m.boxFor(name)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	out, err := m.podman(ctx, "stop", "--time", stopGrace, b.name)
+	if err != nil {
+		if strings.Contains(string(out), "no such container") {
+			return nil
+		}
+		return fmt.Errorf("stop the box %q: %w: %s", name, err, strings.TrimSpace(string(out)))
+	}
+
+	m.logf("stopped the box %s", b.name)
+	b.running = false
+	b.ip = ""
+	b.seen = time.Time{}
+	return nil
+}
+
+// SetLimits says how much of the machine each box may use.
+//
+// The fleet says how big its boxes are, and the machine tells the
+// runtime. Zero leaves it to the runtime.
+func (m *Manager) SetLimits(cpus, memoryMiB int) {
+	m.limitsMu.Lock()
+	defer m.limitsMu.Unlock()
+
+	m.opts.CPUs = cpus
+	m.opts.MemoryMiB = memoryMiB
+}
+
+// limits returns how much of the machine each box may use.
+func (m *Manager) limits() (int, int) {
+	m.limitsMu.Lock()
+	defer m.limitsMu.Unlock()
+
+	return m.opts.CPUs, m.opts.MemoryMiB
+}
+
 // boxFor returns what the machine knows about a box, making it up if the
 // box is new.
 func (m *Manager) boxFor(name string) *box {
@@ -240,7 +294,8 @@ func (m *Manager) ensureContainer(ctx context.Context, b *box) error {
 		m.logf("started the box %s again", b.name)
 	} else {
 		// It is not there: make it.
-		if out, err := m.podman(ctx, runArgv(b.name, b.rootfs, m.opts.CPUs, m.opts.MemoryMiB)...); err != nil {
+		cpus, memoryMiB := m.limits()
+		if out, err := m.podman(ctx, runArgv(b.name, b.rootfs, cpus, memoryMiB)...); err != nil {
 			return fmt.Errorf("start the box %q: %w: %s", b.name, err, strings.TrimSpace(string(out)))
 		}
 		m.logf("started the box %s", b.name)
@@ -260,15 +315,19 @@ func (m *Manager) ensureContainer(ctx context.Context, b *box) error {
 // found is false when there is no such container, or when the runtime
 // could not be asked at all.
 func (m *Manager) inspect(ctx context.Context, name string) (running bool, ip string, found bool) {
-	out, err := m.podman(ctx, "inspect", name, "--format", "{{.State.Running}} {{.NetworkSettings.IPAddress}}")
+	// The two facts are separated by a bar, not by a space: a container
+	// that is stopped has no address, and a space would leave one field
+	// where two were expected — the container would look like it was
+	// never there, and the machine would try to make it again.
+	out, err := m.podman(ctx, "inspect", name, "--format", "{{.State.Running}}|{{.NetworkSettings.IPAddress}}")
 	if err != nil {
 		return false, "", false
 	}
-	fields := strings.Fields(strings.TrimSpace(string(out)))
-	if len(fields) < 2 {
+	parts := strings.SplitN(strings.TrimSpace(string(out)), "|", 2)
+	if len(parts) < 2 {
 		return false, "", false
 	}
-	return fields[0] == "true", fields[1], true
+	return parts[0] == "true", parts[1], true
 }
 
 // removeContainer takes a container away.

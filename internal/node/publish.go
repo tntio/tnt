@@ -78,6 +78,23 @@ type Publisher struct {
 	// published maps a publish id to what it publishes, so a connection
 	// that drops can be opened again.
 	published map[string]publishedPort
+
+	// Idle is told when a connection into a box opens and closes.
+	//
+	// The machine puts a box to sleep when nobody is using it, and the
+	// keeper is what knows.
+	Idle IdleTracker
+}
+
+// IdleTracker is told when a connection into a box opens and closes.
+//
+// The machine uses it to put a box to sleep when nobody has been in it
+// for a while.
+type IdleTracker interface {
+	// Connected says a connection into the box has arrived.
+	Connected(box string)
+	// Disconnected says a connection into the box has gone.
+	Disconnected(box string)
 }
 
 // LocalResolver gives the address to dial for a published port.
@@ -92,6 +109,8 @@ type LocalResolver func(ctx context.Context, refresh bool) (string, error)
 // it reaches.
 type publishedPort struct {
 	port int
+	// box is the box this publish reaches, by id.
+	box string
 	// local gives the address to dial, right now.
 	local LocalResolver
 }
@@ -151,9 +170,9 @@ func (p *Publisher) machineID() string {
 // The local endpoint is not a fixed string but a resolver: the box's
 // address can move — the box was restarted — and the machine is asked
 // again when that happens.
-func (p *Publisher) Publish(ctx context.Context, id string, port int, local LocalResolver) error {
+func (p *Publisher) Publish(ctx context.Context, id, box string, port int, local LocalResolver) error {
 	p.mu.Lock()
-	p.published[id] = publishedPort{port: port, local: local}
+	p.published[id] = publishedPort{port: port, box: box, local: local}
 	p.mu.Unlock()
 
 	return p.register(ctx, id, port)
@@ -195,12 +214,14 @@ func (p *Publisher) register(ctx context.Context, id string, port int) error {
 	}
 	p.controls[id] = control
 	local := LocalResolver(nil)
-	if p, ok := p.published[id]; ok {
-		local = p.local
+	box := ""
+	if entry, ok := p.published[id]; ok {
+		local = entry.local
+		box = entry.box
 	}
 	p.mu.Unlock()
 
-	go p.serve(ctx, control, id, local)
+	go p.serve(ctx, control, id, box, local)
 	return nil
 }
 
@@ -235,7 +256,7 @@ func (p *Publisher) Close() {
 //
 // A control connection that drops is opened again: a published port that
 // stops being published is a port that quietly stops working.
-func (p *Publisher) serve(ctx context.Context, control *controlConn, id string, local LocalResolver) {
+func (p *Publisher) serve(ctx context.Context, control *controlConn, id, box string, local LocalResolver) {
 	for {
 		line, err := control.br.ReadString('\n')
 		if err != nil {
@@ -247,7 +268,7 @@ func (p *Publisher) serve(ctx context.Context, control *controlConn, id string, 
 			continue
 		}
 
-		go p.openWork(ctx, id, workID, local)
+		go p.openWork(ctx, id, workID, box, local)
 	}
 
 	// The connection is gone. Open it again, unless the publish was
@@ -276,7 +297,7 @@ func (p *Publisher) serve(ctx context.Context, control *controlConn, id string, 
 //
 // The gateway is waiting for it: it asked over the control connection and
 // will not answer the client until this arrives.
-func (p *Publisher) openWork(ctx context.Context, publishID, workID string, local LocalResolver) {
+func (p *Publisher) openWork(ctx context.Context, publishID, workID, box string, local LocalResolver) {
 	addr := p.gatewayAddress()
 	if addr == "" {
 		return
@@ -300,6 +321,13 @@ func (p *Publisher) openWork(ctx context.Context, publishID, workID string, loca
 	if !strings.Contains(reply, " 200 ") {
 		conn.Close()
 		return
+	}
+
+	// The client's link is live from here on: the box is in use, and it
+	// does not fall asleep while somebody is in it.
+	if p.Idle != nil && box != "" {
+		p.Idle.Connected(box)
+		defer p.Idle.Disconnected(box)
 	}
 
 	dialLocal := p.Local

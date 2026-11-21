@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/node"
 	"tnthub.com/tnt/internal/pki"
 	"tnthub.com/tnt/internal/sandbox"
@@ -43,7 +44,7 @@ func startTestGateway(t *testing.T) *testGateway {
 	db := store.NewStore(statePath)
 
 	backend := store.NewBackend(db, "tok_abc")
-	if _, err := backend.CreateFleet(ctx, "team"); err != nil {
+	if _, err := backend.CreateFleet(ctx, "team", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
 	// The box runs on a machine in the pool.
@@ -105,7 +106,7 @@ func startTestGateway(t *testing.T) *testGateway {
 	resolver := func(ctx context.Context, refresh bool) (string, error) {
 		return stand.Ensure(ctx, "web", publish.Port)
 	}
-	if err := publisher.Publish(ctx, publish.ID, publish.Port, resolver); err != nil {
+	if err := publisher.Publish(ctx, publish.ID, publish.Box, publish.Port, resolver); err != nil {
 		t.Fatalf("publisher.Publish failed: %v", err)
 	}
 	t.Cleanup(publisher.Close)

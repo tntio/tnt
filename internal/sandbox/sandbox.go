@@ -51,6 +51,18 @@ type Sandbox interface {
 
 	// Remove stops the box and takes its files away.
 	Remove(ctx context.Context, box string) error
+
+	// Stop puts the box to sleep.
+	//
+	// The container stops and the box's files stay: the box is asleep,
+	// not gone. The next Ensure starts it again.
+	Stop(ctx context.Context, box string) error
+
+	// SetLimits says how much of the machine each box may use.
+	//
+	// The fleet says how big its boxes are, and the machine tells the
+	// runtime. Zero leaves it to the runtime.
+	SetLimits(cpus, memoryMiB int)
 }
 
 // initBinary is the container's PID 1: the rootfs's own init.

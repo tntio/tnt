@@ -231,7 +231,10 @@ tnt box list                       List the sandboxes you own.
 tnt box delete <box>               Delete a sandbox.
 tnt box port-forward <box> [L:]R   Forward a local port to a port inside the box.
 tnt box ssh-proxy <box> [port]     Proxy SSH into the box (for an sshd ProxyCommand).
-tnt fleet create <name>            Create a fleet.
+tnt fleet create <name>            Create a fleet. --idle-minutes <n> says
+                                    how long its boxes may sit idle;
+                                    --cpus and --memory-mib say how big
+                                    they are.
 tnt fleet list                     List the fleets you can use.
 tnt fleet join <name>              Put yourself on a fleet's member list.
 tnt fleet delete <name>            Delete a fleet you own.
@@ -547,7 +550,10 @@ a fleet belongs to the platform, and every administrator manages it.
   "name": "team",
   "public": true,
   "members": ["u_6f54e07c"],
-  "seq": 3
+  "seq": 3,
+  "idle_minutes": 5,
+  "cpus": 2,
+  "memory_mib": 1024
 }
 ```
 
@@ -558,6 +564,11 @@ a fleet belongs to the platform, and every administrator manages it.
   fleet an account may use, and `seq` is what "newest" means: no guessing
   from the clock, no ties. A fleet added to the file by hand has no `seq`,
   which makes it the oldest — the platform did not create it.
+- `idle_minutes` — how long a box of the fleet may sit with nobody
+  connected to it before the machine puts it to sleep. Zero, or absent,
+  means the boxes never sleep.
+- `cpus` and `memory_mib` — how much of the machine each box of the
+  fleet gets. Zero, or absent, means the container runtime's own default.
 
 Administrators may use every fleet whether they are on the list or not,
 so the list is about ordinary accounts.
@@ -706,6 +717,76 @@ tnt fleet node: the rootfs /srv/tnt/fleet/rootfs is built for amd64, and this ma
 port 22 echoes, and any other port answers with a small HTTP response
 that says it is a simulation. It is what the tests use, and it is a
 development tool — not a box.
+
+### A box that nobody is using falls asleep
+
+A fleet says how long its boxes may sit idle. After that, the machine
+that carries a box puts it to sleep: the container stops, and the box's
+files stay where they are.
+
+```
+$ tnt fleet create team --idle-minutes 5
+Fleet team created (id=flt_b314ea189aa6)
+boxes sleep after 5 idle minutes
+```
+
+The clock starts when the **last connection** into the box goes away. A
+connection that arrives before the clock runs out cancels it: a box
+somebody is using does not sleep.
+
+A sleeping box is asleep, not gone. The next connection starts it again
+— the container is there, stopped, and starting it is quicker than
+making one. The platform is told, so `tnt box list` says `stopped`
+rather than pretending the box is running.
+
+```
+$ tnt box list
+NAME  ID                STATE    FLEET  NODE
+web   box_1e0d89508cfb  stopped  team   192.168.127.2
+```
+
+A fleet that says nothing about idleness has boxes that never sleep:
+they run until they are deleted.
+
+**The fleet also says how big its boxes are.**
+
+```
+$ tnt fleet create team --cpus 2 --memory-mib 1024
+each box gets 2 CPUs and 1024 MiB
+```
+
+The machine tells the runtime, so a box of that fleet really is limited
+to that much of the machine. Zero means the runtime's own default.
+
+### A box that is not running comes back
+
+When a client asks for a way into a box, the platform makes sure the box
+is somewhere it can run:
+
+- **The machine that carries it is there.** The box is started if it is
+  asleep, and the client waits for the tunnel to open.
+- **The machine that carries it is gone.** The box goes to the fleet's
+  **least loaded machine** — the one with the most room left — and the
+  platform waits for that machine to connect. A machine that is on its
+  way back (restarting, or coming up after a reboot) is waited for: a
+  box that is coming back is a box that is coming back.
+
+The load of a machine is the bigger of its two shares: the CPUs the
+boxes ask for against the CPUs the machine has, and the memory against
+the memory.
+
+```
+load = max(boxes × box CPUs ÷ machine CPUs, boxes × box memory ÷ machine memory)
+```
+
+Every box of a fleet is the same size, so the boxes on the machine are
+counted and multiplied by that size. A machine that has not said how big
+it is is measured as if it were 4 CPUs and 8 GiB, and a fleet that has
+not said how big its boxes are has boxes of that size too.
+
+The machine tells the platform how big it is when it connects, and the
+platform keeps that: it is what makes one machine's load comparable with
+another's.
 
 ### Publishing a port: the machine's half of the gateway
 
@@ -972,11 +1053,18 @@ then the bytes of that one client
 
 ```
 {"type":"hello","fleet":"team","host":"web-01",…}
-{"type":"welcome","node_id":"nod_x","gateway":"127.0.0.1:8443"}
-{"type":"assign","id":"pub-x","box":"web","port":80}
+{"type":"welcome","node_id":"nod_x","gateway":"127.0.0.1:8443","box_cpus":2,"box_memory_mib":1024,"idle_seconds":300}
+{"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80,"idle_seconds":300}
 {"type":"published","id":"pub-x"}
 {"type":"unassign","id":"pub-x"}
+{"type":"remove","box_id":"box_y","box":"web"}
+{"type":"state","box_id":"box_y","state":"stopped"}
 ```
+
+The welcome frame carries the fleet's rule: how big its boxes are and how
+long they may sit idle. The assign frame repeats the idle time, because
+that is the rule right now. The state frame is the machine saying that a
+box fell asleep.
 
 **The token is on none of those lines.** It used to be, and that was the
 wrong shape: the token would sit on every tunnel, in every gateway log, for
@@ -1021,6 +1109,9 @@ lingua franca.
 | `--fleet <fleet>` | The fleet this machine joins (`tnt fleet connect`) |
 | `--fleet-dir <dir>` | Where a machine keeps the rootfs and the boxes (default `$TNT_FLEET_DIR`) |
 | `--sandbox <auto\|podman\|stub>` | How a machine runs its boxes: containers, or the stand-in (default `auto`) |
+| `--idle-minutes <n>` | How long a new fleet's boxes may sit idle before they sleep (`tnt fleet create`) |
+| `--cpus <n>` | How many CPUs each box of a new fleet gets (`tnt fleet create`) |
+| `--memory-mib <n>` | How much memory each box of a new fleet gets (`tnt fleet create`) |
 
 There is no `--local` / `--remote` switch any more: the client always talks
 to a server, and the flags say *which* one. Without them it starts the

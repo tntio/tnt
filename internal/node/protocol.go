@@ -14,10 +14,11 @@
 //
 //	node -> platform:  {"type":"hello","fleet":"team","host":"web-01",…}
 //	platform -> node:  {"type":"welcome","node_id":"nod_x","fleet":"team","gateway":"host:port"}
-//	platform -> node:  {"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80}
+//	platform -> node:  {"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80,"idle_seconds":300}
 //	node -> platform:  {"type":"published","id":"pub-x"}
 //	platform -> node:  {"type":"unassign","id":"pub-x"}
 //	platform -> node:  {"type":"remove","box_id":"box_y","box":"web"}
+//	node -> platform:  {"type":"state","box_id":"box_y","state":"stopped"}
 //	platform -> node:  {"type":"ping"}
 //	node -> platform:  {"type":"pong"}
 //
@@ -53,6 +54,12 @@ const (
 	TypeUnassign = "unassign"
 	// TypeRemove tells the node to take a box away.
 	TypeRemove = "remove"
+	// TypeState says what state a box is in.
+	//
+	// A box that nobody is using is put to sleep, and the platform is
+	// told: a box that is asleep is a box that has to be woken before
+	// it can be reached.
+	TypeState = "state"
 	// TypePing and TypePong keep the connection honest.
 	TypePing = "ping"
 	TypePong = "pong"
@@ -88,6 +95,18 @@ type Message struct {
 	NodeID  string `json:"node_id,omitempty"`
 	Gateway string `json:"gateway,omitempty"`
 
+	// welcome: how big the fleet's boxes are. The machine tells the
+	// runtime, so a box of this fleet gets this much of the machine.
+	BoxCPUs      int `json:"box_cpus,omitempty"`
+	BoxMemoryMiB int `json:"box_memory_mib,omitempty"`
+
+	// welcome and assign: how long a box of this fleet may sit idle
+	// before the machine puts it to sleep. Zero means it never sleeps.
+	//
+	// The welcome says what the fleet's rule is; the assign says what
+	// the rule is right now, for this box.
+	IdleSeconds int `json:"idle_seconds,omitempty"`
+
 	// assign, unassign, published and remove: which publish this is
 	// about.
 	ID string `json:"id,omitempty"`
@@ -99,6 +118,9 @@ type Message struct {
 	// Box is the box's name, for display.
 	Box  string `json:"box,omitempty"`
 	Port int    `json:"port,omitempty"`
+
+	// state: what state the box is in.
+	State string `json:"state,omitempty"`
 
 	// published: what went wrong, if anything.
 	Error string `json:"error,omitempty"`

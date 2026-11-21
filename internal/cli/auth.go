@@ -30,6 +30,10 @@ func runAuth(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt auth %s: %v\n", sub, err)
+		return ExitUsage
+	}
 	if err := rejectFleetFlag(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt auth %s: %v\n", sub, err)
 		return ExitUsage

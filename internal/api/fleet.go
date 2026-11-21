@@ -33,6 +33,31 @@ type Fleet struct {
 	Nodes int `json:"nodes"`
 	// CreatedAt is when the fleet was created.
 	CreatedAt string `json:"created_at,omitempty"`
+	// IdleMinutes is how long a box of this fleet may sit idle before
+	// the machine puts it to sleep. Zero means it never sleeps.
+	IdleMinutes int `json:"idle_minutes,omitempty"`
+	// CPUs is how many CPUs each box of this fleet gets. Zero leaves
+	// it to the runtime.
+	CPUs int `json:"cpus,omitempty"`
+	// MemoryMiB is how much memory each box of this fleet gets, in
+	// MiB. Zero leaves it to the runtime.
+	MemoryMiB int `json:"memory_mib,omitempty"`
+}
+
+// FleetSettings are the parts of a fleet an administrator chooses.
+//
+// They say what the fleet's boxes are like: how big they are, and how
+// long they may sit unused before the machine puts them to sleep.
+type FleetSettings struct {
+	// IdleMinutes is how long a box of the fleet may sit idle before
+	// the machine puts it to sleep. Zero means the boxes never sleep.
+	IdleMinutes int `json:"idle_minutes,omitempty"`
+	// CPUs is how many CPUs each box of the fleet gets. Zero leaves it
+	// to the runtime.
+	CPUs int `json:"cpus,omitempty"`
+	// MemoryMiB is how much memory each box of the fleet gets, in MiB.
+	// Zero leaves it to the runtime.
+	MemoryMiB int `json:"memory_mib,omitempty"`
 }
 
 // Member is an account on a fleet's member list.
@@ -71,8 +96,11 @@ const (
 )
 
 // CreateFleet creates a fleet owned by the current account.
-func (c *Client) CreateFleet(ctx context.Context, name string) (*Fleet, error) {
-	body, err := json.Marshal(map[string]string{"name": name})
+func (c *Client) CreateFleet(ctx context.Context, name string, settings FleetSettings) (*Fleet, error) {
+	body, err := json.Marshal(struct {
+		Name string `json:"name"`
+		FleetSettings
+	}{Name: name, FleetSettings: settings})
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}

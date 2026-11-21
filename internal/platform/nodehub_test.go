@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/node"
 	"tnthub.com/tnt/internal/store"
 )
@@ -41,7 +42,7 @@ func startHub(t *testing.T) (*Server, *httptest.Server, string) {
 		t.Fatalf("EnsureUserForToken failed: %v", err)
 	}
 	backend := store.NewBackend(db, "tok_abc")
-	if _, err := backend.CreateFleet(context.Background(), "team"); err != nil {
+	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
 
@@ -70,11 +71,19 @@ func startMachine(t *testing.T, ts *httptest.Server, token, fleet, host string, 
 		Host:      host,
 		Logf:      logf,
 	}
-	go client.Run(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		client.Run(ctx)
+	}()
 
 	t.Cleanup(func() {
 		cancel()
 		client.Close()
+		// The machine is waited for: it writes to the state file, and
+		// a test that ends while it is still writing leaves the
+		// temporary directory dirty.
+		<-done
 	})
 	return cancel, client
 }
@@ -165,8 +174,17 @@ func TestNodeHub_欢迎帧说清楚是谁(t *testing.T) {
 	if len(lines) == 0 {
 		t.Fatal("the machine did not say it connected")
 	}
-	if !strings.Contains(lines[0], "node=nod_") {
-		t.Errorf("the machine did not learn its node id: %q", lines[0])
+	// The machine says more than one thing when it connects — the
+	// fleet's rule among them — so the node id is looked for in all of
+	// it.
+	said := false
+	for _, line := range lines {
+		if strings.Contains(line, "node=nod_") {
+			said = true
+		}
+	}
+	if !said {
+		t.Errorf("the machine did not learn its node id: %q", lines)
 	}
 }
 
