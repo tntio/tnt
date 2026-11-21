@@ -688,7 +688,7 @@ useless — so the machine says so instead of letting it be found out
 through a tunnel that takes seconds to open:
 
 ```
-tnt fleet node: the rootfs /srv/tnt/fleet/rootfs is built for x86_64, and this machine is arm64 — make a rootfs for this architecture
+tnt fleet node: the rootfs /srv/tnt/fleet/rootfs is built for amd64, and this machine is arm64 — make a rootfs for this architecture
 ```
 
 **The stand-in.** `--sandbox stub` runs a stand-in instead of containers:
