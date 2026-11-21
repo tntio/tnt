@@ -153,7 +153,7 @@ func (m *Manager) Ensure(ctx context.Context, name string, port int) (string, er
 	defer b.mu.Unlock()
 
 	// The box's files: the fleet's rootfs, made once and kept.
-	if err := materialize(m.opts.RootFS, b.rootfs); err != nil {
+	if err := materialize(m.opts.RootFS, b.rootfs, m.logf); err != nil {
 		return "", fmt.Errorf("make the rootfs for the box %q: %w", name, err)
 	}
 

@@ -62,9 +62,24 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 			fmt.Sprintf("box %q does not exist", boxName))
 		return
 	}
-	if _, _, err := s.store.PlaceBox(box.ID); err != nil {
+	placed, machine, err := s.store.PlaceBox(box.ID)
+	if err != nil {
 		writeFault(r, w, err)
 		return
+	}
+
+	// The machine that carried the box before still has the box's
+	// container. It has to let the box go: the files are the same
+	// files — the fleet directory is shared — and two containers
+	// writing to one box would ruin it.
+	//
+	// A machine that is not there is told when it comes back.
+	if placed.Release != "" && placed.Release != machine.ID {
+		if s.hub.Release(placed.Release, placed.ID, placed.Name) {
+			if err := s.store.ClearRelease(placed.ID); err != nil {
+				s.hub.logf("could not record that the machine let the box %s go: %v", placed.ID, err)
+			}
+		}
 	}
 
 	backend := store.NewBackend(s.store, token)

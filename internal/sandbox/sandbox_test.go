@@ -76,7 +76,7 @@ func TestMaterialize_只拷一次(t *testing.T) {
 	boxes := t.TempDir()
 	dest := filepath.Join(boxes, "web", "rootfs")
 
-	if err := materialize(template, dest); err != nil {
+	if err := materialize(template, dest, nil); err != nil {
 		t.Fatalf("materialize failed: %v", err)
 	}
 
@@ -105,7 +105,7 @@ func TestMaterialize_只拷一次(t *testing.T) {
 	if err := os.WriteFile(marker, []byte("hello"), 0o644); err != nil {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
-	if err := materialize(template, dest); err != nil {
+	if err := materialize(template, dest, nil); err != nil {
 		t.Fatalf("the second materialize failed: %v", err)
 	}
 	if _, err := os.Stat(marker); err != nil {
@@ -123,7 +123,7 @@ func TestMaterialize_拷贝是完整的(t *testing.T) {
 	}
 
 	dest := filepath.Join(t.TempDir(), "rootfs")
-	if err := materialize(template, dest); err != nil {
+	if err := materialize(template, dest, nil); err != nil {
 		t.Fatalf("materialize failed: %v", err)
 	}
 

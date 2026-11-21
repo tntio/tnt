@@ -68,6 +68,14 @@ const (
 	CodeFleetExists = "fleet_exists"
 	// CodeFleetNotEmpty means the fleet still holds boxes.
 	CodeFleetNotEmpty = "fleet_not_empty"
+	// CodeFleetMachineConflict means the fleet may not have another
+	// machine.
+	//
+	// A box cannot be handed over between machines unless every
+	// machine of the fleet keeps its fleet directory on a shared
+	// filesystem, so a fleet has one machine until that is true of
+	// all of them.
+	CodeFleetMachineConflict = "fleet_machine_conflict"
 	// CodeNodeNotFound means the machine is not in the fleet.
 	CodeNodeNotFound = "node_not_found"
 	// CodeAccountNotFound means the account named in a member request does

@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,13 @@ import (
 //
 // A moment, so a platform that is down does not turn into a spin.
 const reconnectWait = 2 * time.Second
+
+// ErrRefused says the platform would not have this machine.
+//
+// It is not a connection that dropped: the platform read the machine's
+// hello and said no. Dialing again would not help — the machine has to
+// change something first — so the machine stops and says why.
+var ErrRefused = errors.New("the platform refused this machine")
 
 // removeTimeout is how long a box that is being taken away may take.
 //
@@ -61,6 +69,15 @@ type Client struct {
 	CPUs          int
 	MemoryMiB     int
 
+	// SharedFS says the machine's fleet directory is on a shared
+	// filesystem — JuiceFS — where another machine of the same fleet
+	// sees the same files.
+	//
+	// It is what lets a fleet have more than one machine: a box that
+	// moves from one machine to the other keeps its files only when
+	// the two machines share the directory they are in.
+	SharedFS bool
+
 	// Dial opens the WebSocket. nil means the default dialer.
 	Dial func(ctx context.Context, url string, header http.Header) (*websocket.Conn, *http.Response, error)
 
@@ -96,6 +113,13 @@ func (c *Client) Run(ctx context.Context) error {
 			return nil
 		}
 		if err != nil {
+			// A refusal is not a dropped connection: the platform
+			// read the machine's hello and said no. Dialing again
+			// would say no again, so the machine stops and says
+			// what the platform said.
+			if errors.Is(err, ErrRefused) {
+				return err
+			}
 			c.logf("the control connection ended: %v", err)
 		}
 
@@ -139,6 +163,7 @@ func (c *Client) session(ctx context.Context) error {
 		DaemonVersion: c.DaemonVersion,
 		CPUs:          c.CPUs,
 		MemoryMiB:     c.MemoryMiB,
+		SharedFS:      c.SharedFS,
 	})
 	if err != nil {
 		return err
@@ -154,6 +179,13 @@ func (c *Client) session(ctx context.Context) error {
 	welcome, err := Decode(raw)
 	if err != nil {
 		return err
+	}
+	if welcome.Type == TypeError {
+		reason := strings.TrimSpace(welcome.Error)
+		if reason == "" {
+			reason = "the platform gave no reason"
+		}
+		return fmt.Errorf("%w: %s", ErrRefused, reason)
 	}
 	if welcome.Type != TypeWelcome {
 		return fmt.Errorf("the platform did not welcome the machine: %q", welcome.Type)
@@ -205,6 +237,8 @@ func (c *Client) session(ctx context.Context) error {
 			c.unassign(msg)
 		case TypeRemove:
 			c.removeBox(msg)
+		case TypeRelease:
+			c.releaseBox(msg)
 		case TypePing:
 			c.reply(conn, Message{Type: TypePong})
 		default:
@@ -309,6 +343,45 @@ func (c *Client) removeBox(msg Message) {
 			return
 		}
 		c.logf("removed the box %s", name)
+	}()
+}
+
+// releaseBox lets a box go.
+//
+// The box has moved to another machine of the fleet. The files are the
+// same files — the fleet directory is on a shared filesystem — so this
+// machine's container has to stop: two containers writing to one box's
+// files would ruin the box.
+//
+// The files stay where they are. The box is asleep here, and the
+// machine that carries it now has them.
+func (c *Client) releaseBox(msg Message) {
+	if c.Sandbox == nil {
+		return
+	}
+
+	name := msg.Box
+	box := msg.BoxID
+
+	// The box is not this machine's business any more: it must not
+	// fall asleep on this machine later, and nobody is watching it
+	// here.
+	if c.Idle != nil {
+		c.Idle.Forget(box)
+	}
+
+	c.removing.Add(1)
+	go func() {
+		defer c.removing.Done()
+
+		ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+		defer cancel()
+
+		if err := c.Sandbox.Stop(ctx, box); err != nil {
+			c.logf("could not let the box %s go: %v", name, err)
+			return
+		}
+		c.logf("let the box %s go — it runs on another machine now", name)
 	}()
 }
 

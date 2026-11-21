@@ -27,6 +27,12 @@ type Config struct {
 	Host string `json:"host"`
 	// Endpoint is the platform API this machine joined through.
 	Endpoint string `json:"endpoint,omitempty"`
+	// FleetDir is where this machine keeps the rootfs and the boxes.
+	//
+	// It is the machine's own: a box that moves to another machine
+	// keeps its files only when both machines keep the fleet
+	// directory in the same shared place.
+	FleetDir string `json:"fleet_dir,omitempty"`
 }
 
 // DefaultConfigPath returns the node file path.

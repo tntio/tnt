@@ -17,7 +17,7 @@ func setupPublish(t *testing.T) *Backend {
 	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
-	if _, err := backend.RegisterNode(context.Background(), "team", "web-01"); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), "team", "web-01", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 	if _, err := backend.CreateBox(context.Background(), "web"); err != nil {

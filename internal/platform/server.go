@@ -971,6 +971,11 @@ func (s *Server) registerNode(w http.ResponseWriter, r *http.Request, name strin
 
 	var body struct {
 		Host string `json:"host"`
+		// SharedFS says the machine keeps its fleet directory on a
+		// shared filesystem — JuiceFS — where another machine of the
+		// same fleet sees the same files. A box cannot be handed
+		// over between machines unless that is true of all of them.
+		SharedFS bool `json:"shared_fs"`
 	}
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -989,7 +994,7 @@ func (s *Server) registerNode(w http.ResponseWriter, r *http.Request, name strin
 	}
 
 	backend := store.NewBackend(s.store, token)
-	node, err := backend.RegisterNode(r.Context(), name, body.Host)
+	node, err := backend.RegisterNode(r.Context(), name, body.Host, body.SharedFS)
 	if err != nil {
 		writeFault(r, w, err)
 		return

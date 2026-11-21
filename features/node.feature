@@ -30,6 +30,21 @@
     那么 退出码应该是 1
     并且 错误输出应该包含 does not exist
 
+  场景: 机器说得出箱子放在哪
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    当 我执行 "tnt fleet connect --fleet team"
+    那么 退出码应该是 0
+    并且 输出应该包含 The boxes live in
+
+  场景: 机器知道自己的目录是不是共享的
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 我把机器接入机群 team
+    当 我启动 "tnt fleet node --sandbox stub"
+    那么 输出应该包含 this machine's own disk
+    当 我停止它
+
   场景: 节点知道机群的规矩
     假如 我已经登录了 token tok_abc
     并且 我执行 "tnt fleet create team --idle-minutes 5"

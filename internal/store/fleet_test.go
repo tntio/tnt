@@ -37,7 +37,7 @@ func createFleet(t *testing.T, b *Backend, name string) *api.Fleet {
 // addMachine puts a connected machine into a fleet.
 func addMachine(t *testing.T, b *Backend, fleet string) {
 	t.Helper()
-	if _, err := b.RegisterNode(context.Background(), fleet, "web-01"); err != nil {
+	if _, err := b.RegisterNode(context.Background(), fleet, "web-01", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 }
@@ -145,7 +145,7 @@ func Test机群命令只有管理员能执行(t *testing.T) {
 			return err
 		}},
 		{"RegisterNode", func() error {
-			_, err := other.RegisterNode(context.Background(), "team", "host-1")
+			_, err := other.RegisterNode(context.Background(), "team", "host-1", true)
 			return err
 		}},
 		{"ListNodes", func() error {
@@ -558,11 +558,11 @@ func TestRegisterNode_同一台机器只登记一次(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 
-	first, err := b.RegisterNode(context.Background(), "team", "host-1")
+	first, err := b.RegisterNode(context.Background(), "team", "host-1", true)
 	if err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
-	second, err := b.RegisterNode(context.Background(), "team", "host-1")
+	second, err := b.RegisterNode(context.Background(), "team", "host-1", true)
 	if err != nil {
 		t.Fatalf("the second RegisterNode failed: %v", err)
 	}
@@ -656,11 +656,11 @@ func TestRemoveNode_按id删(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 
-	first, err := b.RegisterNode(context.Background(), "team", "host-1")
+	first, err := b.RegisterNode(context.Background(), "team", "host-1", true)
 	if err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
-	second, err := b.RegisterNode(context.Background(), "team", "host-2")
+	second, err := b.RegisterNode(context.Background(), "team", "host-2", true)
 	if err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}

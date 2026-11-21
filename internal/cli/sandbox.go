@@ -28,11 +28,7 @@ import (
 //
 //	<dir>/rootfs            the template
 //	<dir>/boxes/<box>       the boxes' own copies
-func nodeSandbox(ctx context.Context, g *globals, env *Env) (sandbox.Sandbox, error) {
-	dir := strings.TrimSpace(g.fleetDir)
-	if dir == "" {
-		dir = defaultFleetDir()
-	}
+func nodeSandbox(ctx context.Context, g *globals, dir string, env *Env) (sandbox.Sandbox, error) {
 	rootfs := filepath.Join(dir, "rootfs")
 	boxes := filepath.Join(dir, "boxes")
 
@@ -62,6 +58,18 @@ func newPodmanSandbox(ctx context.Context, g *globals, rootfs, boxes string, env
 		BoxesDir: boxes,
 		Logf:     func(format string, args ...any) { fmt.Fprintf(env.Stderr, format+"\n", args...) },
 	})
+}
+
+// fleetDir is where this machine keeps the rootfs and the boxes.
+//
+// The flag wins, then the environment, then the usual place. The
+// directory is the machine's own: it is where its boxes live, and
+// where they are when another machine takes them over.
+func fleetDir(g *globals) string {
+	if dir := strings.TrimSpace(g.fleetDir); dir != "" {
+		return dir
+	}
+	return defaultFleetDir()
 }
 
 // defaultFleetDir is where a machine keeps the rootfs and the boxes.

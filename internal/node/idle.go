@@ -125,6 +125,29 @@ func (k *IdleKeeper) Disconnected(box string) {
 	}
 }
 
+// Forget says the box is no longer this machine's business.
+//
+// The box has moved to another machine of the fleet: it must not fall
+// asleep here, and nobody is watching it here any more.
+func (k *IdleKeeper) Forget(box string) {
+	if k == nil || box == "" {
+		return
+	}
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	b, ok := k.boxes[box]
+	if !ok {
+		return
+	}
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	delete(k.boxes, box)
+}
+
 // boxFor returns what the keeper knows about a box, making it up if the
 // box is new.
 //

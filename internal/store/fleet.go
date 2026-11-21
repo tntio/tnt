@@ -69,6 +69,14 @@ type Node struct {
 	// MemoryMiB is how much memory the machine said it has, in MiB.
 	// Zero means it has not said.
 	MemoryMiB int `json:"memory_mib"`
+	// SharedFS says the machine keeps its fleet directory on a shared
+	// filesystem — JuiceFS — where another machine of the same fleet
+	// sees the same files.
+	//
+	// It is what lets a fleet have more than one machine: a box that
+	// moves from one machine to the other keeps its files only when
+	// the two share the directory they are in.
+	SharedFS bool `json:"shared_fs"`
 }
 
 // Node states.
@@ -493,7 +501,7 @@ func (s *Store) memberFor(caller User, account string) (User, error) {
 //
 // Registering again is how a node checks in: the same host on the same
 // fleet keeps its identity and gets a fresh last-seen time.
-func (b *Backend) RegisterNode(ctx context.Context, fleetName, host string) (*api.Node, error) {
+func (b *Backend) RegisterNode(ctx context.Context, fleetName, host string, sharedFS bool) (*api.Node, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -503,7 +511,7 @@ func (b *Backend) RegisterNode(ctx context.Context, fleetName, host string) (*ap
 		return nil, err
 	}
 
-	node, err := b.store.registerNodeLocked(caller, fleetName, host, 0, 0)
+	node, err := b.store.registerNodeLocked(caller, fleetName, host, 0, 0, sharedFS)
 	if err != nil {
 		return nil, err
 	}
@@ -516,7 +524,7 @@ func (b *Backend) RegisterNode(ctx context.Context, fleetName, host string) (*ap
 // The account id is all the node channel has: it learns who is calling from
 // the client certificate, and the certificate carries nothing but the
 // account.
-func (s *Store) RegisterNodeFor(accountID, fleetName, host string, cpus, memoryMiB int) (Node, error) {
+func (s *Store) RegisterNodeFor(accountID, fleetName, host string, cpus, memoryMiB int, sharedFS bool) (Node, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadLocked()
@@ -525,13 +533,13 @@ func (s *Store) RegisterNodeFor(accountID, fleetName, host string, cpus, memoryM
 	if !ok {
 		return Node{}, api.NewFault(401, "invalid_token", "the account is unknown")
 	}
-	return s.registerNodeLocked(user, fleetName, host, cpus, memoryMiB)
+	return s.registerNodeLocked(user, fleetName, host, cpus, memoryMiB, sharedFS)
 }
 
 // registerNodeLocked does the work of registering a node.
 //
 // The caller holds the lock.
-func (s *Store) registerNodeLocked(user User, fleetName, host string, cpus, memoryMiB int) (Node, error) {
+func (s *Store) registerNodeLocked(user User, fleetName, host string, cpus, memoryMiB int, sharedFS bool) (Node, error) {
 	if err := s.requireAdmin(user); err != nil {
 		return Node{}, err
 	}
@@ -550,6 +558,12 @@ func (s *Store) registerNodeLocked(user User, fleetName, host string, cpus, memo
 		return Node{}, api.NewFault(400, "bad_request", "the node host is required")
 	}
 
+	// The fleet's rule about machines: one machine, unless every
+	// machine keeps its fleet directory on a shared filesystem.
+	if err := s.checkFleetMachines(fleet, host, sharedFS); err != nil {
+		return Node{}, err
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
 	for i, node := range s.data.Nodes {
 		if node.Fleet != fleet.ID || node.Host != host {
@@ -557,6 +571,9 @@ func (s *Store) registerNodeLocked(user User, fleetName, host string, cpus, memo
 		}
 		s.data.Nodes[i].LastSeen = now
 		s.data.Nodes[i].State = NodeStateReady
+		// The machine says where it keeps its boxes: it knows, and
+		// the platform does not.
+		s.data.Nodes[i].SharedFS = sharedFS
 		// The machine says how big it is, so the platform can tell
 		// how loaded it is. A machine that says nothing is measured
 		// as if it were the default size.
@@ -584,6 +601,7 @@ func (s *Store) registerNodeLocked(user User, fleetName, host string, cpus, memo
 		LastSeen:  now,
 		CPUs:      cpus,
 		MemoryMiB: memoryMiB,
+		SharedFS:  sharedFS,
 	}
 	s.data.Nodes = append(s.data.Nodes, node)
 
@@ -591,6 +609,50 @@ func (s *Store) registerNodeLocked(user User, fleetName, host string, cpus, memo
 		return Node{}, err
 	}
 	return node, nil
+}
+
+// checkFleetMachines says whether another machine may join the fleet.
+//
+// A fleet's boxes live in the machine's fleet directory: the rootfs
+// template, and one directory per box with the box's own files in it.
+// Two machines that keep their directories on their own disks cannot
+// hand a box over — the box would come back on the other machine
+// without its files, because the new machine copies the template
+// again.
+//
+// So a fleet has one machine, unless every machine keeps its fleet
+// directory on a shared filesystem — JuiceFS — where the files are the
+// same wherever the box goes.
+//
+// The machine that is joining is not counted against itself: a machine
+// that comes back is the machine that was there.
+//
+// The caller must hold the lock.
+func (s *Store) checkFleetMachines(fleet Fleet, host string, sharedFS bool) error {
+	others := []Node{}
+	for _, node := range s.data.Nodes {
+		if node.Fleet != fleet.ID || node.Host == host {
+			continue
+		}
+		others = append(others, node)
+	}
+	if len(others) == 0 {
+		return nil
+	}
+
+	if !sharedFS {
+		return api.NewFault(409, api.CodeFleetMachineConflict,
+			"the fleet %q already has a machine, and this machine's fleet directory is not on JuiceFS — a box cannot be handed over between machines, so every machine of a fleet has to keep its fleet directory on JuiceFS",
+			fleet.Name)
+	}
+	for _, node := range others {
+		if !node.SharedFS {
+			return api.NewFault(409, api.CodeFleetMachineConflict,
+				"the fleet %q has a machine whose fleet directory is not on JuiceFS — a box cannot be handed over between machines, so every machine of a fleet has to keep its fleet directory on JuiceFS",
+				fleet.Name)
+		}
+	}
+	return nil
 }
 
 // MarkNodeLost records that a node's connection is gone.
@@ -869,6 +931,12 @@ func (s *Store) placeBox(fleet Fleet) (Node, bool) {
 		return Node{}, false
 	}
 	for _, node := range nodes {
+		// A box never crosses a fleet: the machine it goes to is a
+		// machine of the fleet the box was placed in, and of no
+		// other.
+		if node.Fleet != fleet.ID {
+			continue
+		}
 		if node.State == NodeStateReady {
 			return node, true
 		}
@@ -955,6 +1023,10 @@ func (s *Store) PlaceBox(boxID string) (Box, Node, error) {
 		return box, node, nil
 	}
 
+	previous := box.Node
+
+	// The machine is one of the fleet's own: a box never crosses a
+	// fleet, and the fleet is what says where a box may run.
 	node, ok := s.placeBox(fleet)
 	if !ok {
 		return Box{}, Node{}, api.NewFault(409, api.CodeNoNode,
@@ -962,15 +1034,64 @@ func (s *Store) PlaceBox(boxID string) (Box, Node, error) {
 	}
 
 	box.Node = node.ID
+	box.Release = ""
+	if previous != "" && previous != node.ID {
+		// The machine that carried the box before still has the
+		// box's container. It has to let the box go, or two
+		// machines would write to one box's files.
+		box.Release = previous
+	}
 	for i := range s.data.Boxes {
 		if s.data.Boxes[i].ID == boxID {
 			s.data.Boxes[i].Node = node.ID
+			s.data.Boxes[i].Release = box.Release
 		}
 	}
 	if err := s.save(); err != nil {
 		return Box{}, Node{}, err
 	}
 	return box, node, nil
+}
+
+// BoxesToRelease returns the boxes a machine still has to let go.
+//
+// A box that moved to another machine of the fleet leaves a container
+// behind: the machine that carried it has to stop it, or two machines
+// would write to one box's files.
+//
+// The answer is kept until the machine has done it: a machine that was
+// not there when the box moved is told when it comes back.
+func (s *Store) BoxesToRelease(nodeID string) []Box {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	boxes := []Box{}
+	for _, box := range s.data.Boxes {
+		if box.Release == nodeID {
+			boxes = append(boxes, box)
+		}
+	}
+	return boxes
+}
+
+// ClearRelease says the machine has let the box go.
+func (s *Store) ClearRelease(boxID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	for i := range s.data.Boxes {
+		if s.data.Boxes[i].ID != boxID {
+			continue
+		}
+		if s.data.Boxes[i].Release == "" {
+			return nil
+		}
+		s.data.Boxes[i].Release = ""
+		return s.save()
+	}
+	return nil
 }
 
 // SetBoxState records what state a box is in.
@@ -1155,6 +1276,7 @@ func nodeView(node Node) *api.Node {
 		Host:     node.Host,
 		State:    node.State,
 		LastSeen: node.LastSeen,
+		SharedFS: node.SharedFS,
 	}
 }
 

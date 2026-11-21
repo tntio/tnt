@@ -78,6 +78,7 @@ info:
     | `fleet_exists` | 409 | A fleet of that name is already there. |
     | `fleet_not_empty` | 409 | The fleet still holds machines or sandboxes. |
     | `no_node` | 409 | The fleet has no machine to carry the sandbox. Administrators only. |
+    | `fleet_machine_conflict` | 409 | The fleet may not have another machine: a box cannot be handed over unless every machine keeps its fleet directory on JuiceFS. |
     | `no_fleet` | 409 | The account may use no fleet at all. Administrators only. |
     | `publish_not_found` | 404 | No publish with that id. |
     | `publish_timeout` | 504 | The machine did not open the tunnel in time. |
@@ -674,8 +675,18 @@ paths:
                   type: string
                   description: The machine's name.
                   example: web-01
+                shared_fs:
+                  type: boolean
+                  description: |
+                    The machine keeps its fleet directory on a shared
+                    filesystem — JuiceFS — where another machine of the
+                    same fleet sees the same files. A box cannot be
+                    handed over between machines unless that is true of
+                    every machine of the fleet, so a fleet has one
+                    machine until it is.
             example:
               host: web-01
+              shared_fs: true
       responses:
         "201":
           description: The machine.
@@ -691,6 +702,16 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: |
+            The fleet may not have another machine
+            (`fleet_machine_conflict`): a box cannot be handed over
+            between machines unless every machine of the fleet keeps its
+            fleet directory on JuiceFS.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /fleets/{name}/nodes/{id}:
     delete:
@@ -1156,6 +1177,13 @@ components:
           type: string
           format: date-time
           description: When the machine last checked in.
+        shared_fs:
+          type: boolean
+          description: |
+            The machine keeps its fleet directory on a shared filesystem
+            — JuiceFS — where another machine of the same fleet sees the
+            same files. A fleet may have more than one machine only when
+            this is true of all of them.
 
     NodeList:
       type: object
@@ -1251,7 +1279,7 @@ x-tnt-node-control:
   authentication: bearer
   frames:
     - direction: machine -> platform
-      frame: '{"type":"hello","fleet":"team","host":"web-01","hostname":"web-01","os":"darwin","daemon_version":"0.1.0","cpus":8}'
+      frame: '{"type":"hello","fleet":"team","host":"web-01","hostname":"web-01","os":"darwin","daemon_version":"0.1.0","cpus":8,"shared_fs":true}'
     - direction: platform -> machine
       frame: '{"type":"welcome","node_id":"nod_x","fleet":"team","gateway":"127.0.0.1:8443","box_cpus":2,"box_memory_mib":1024,"idle_seconds":300}'
     - direction: platform -> machine
@@ -1262,8 +1290,12 @@ x-tnt-node-control:
       frame: '{"type":"unassign","id":"pub-x"}'
     - direction: platform -> machine
       frame: '{"type":"remove","box_id":"box_y","box":"web"}'
+    - direction: platform -> machine
+      frame: '{"type":"release","box_id":"box_y","box":"web"}'
     - direction: machine -> platform
       frame: '{"type":"state","box_id":"box_y","state":"stopped"}'
+    - direction: platform -> machine
+      frame: '{"type":"error","error":"the fleet \"team\" already has a machine…"}'
   notes: |
     The welcome frame is how a machine learns where the gateway is: it is
     told the address of nothing but the API it is already talking to. It
@@ -1273,6 +1305,19 @@ x-tnt-node-control:
     The state frame is the machine saying that a box fell asleep: the
     platform keeps it, because a sleeping box has to be woken before it
     can be reached.
+
+    The hello frame says where the machine keeps its boxes: `shared_fs`
+    is true when the fleet directory is on JuiceFS. The platform keeps a
+    fleet to one machine unless every machine of it shares its
+    directory, and it refuses the machine that would break the rule.
+
+    The release frame is the machine being told to let a box go: the box
+    has moved to another machine of the fleet, the files are the same
+    files, and the container left behind has to stop.
+
+    The error frame is the last frame on a connection the platform will
+    not have. It says why, and the machine stops instead of dialing
+    again.
 
 x-tnt-gateway:
   description: |

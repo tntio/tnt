@@ -84,6 +84,18 @@ func (e *APIError) Error() string {
 	}
 }
 
+// ErrorCode returns the machine-readable code of an API error.
+//
+// It is empty when the error did not come from the platform: a script
+// that branches on the code has to know when there is none.
+func ErrorCode(err error) string {
+	var e *APIError
+	if !asError(err, &e) {
+		return ""
+	}
+	return e.Code
+}
+
 // IsAuthError reports whether the error is an authentication failure.
 func IsAuthError(err error) bool {
 	var e *APIError

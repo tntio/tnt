@@ -133,7 +133,7 @@ func resolveInRootfs(rootfs, path string) (string, error) {
 // machine wrote carries the label of the machine's filesystem, and the
 // runtime cannot use that: SELinux denies the box's own first process,
 // and the error it gives says nothing about labels at all.
-func materialize(template, dest string) error {
+func materialize(template, dest string, logf func(string, ...any)) error {
 	if _, err := os.Stat(dest); err == nil {
 		return nil
 	}
@@ -154,7 +154,7 @@ func materialize(template, dest string) error {
 		os.RemoveAll(staging)
 		return fmt.Errorf("publish the rootfs: %w", err)
 	}
-	if err := labelForRuntime(dest); err != nil {
+	if err := labelForRuntime(dest, logf); err != nil {
 		// The files are no good to the runtime as they are, so
 		// they go away: the next attempt copies them again and
 		// tries the labels once more.
@@ -177,7 +177,12 @@ const runtimeLabel = "container_file_t"
 //
 // Nothing is done on a machine without SELinux: the files are already as
 // the runtime wants them there.
-func labelForRuntime(dir string) error {
+//
+// A filesystem that cannot hold labels is not a failure. JuiceFS — the
+// shared filesystem a fleet of machines keeps its boxes in — has no
+// place to put them, and the machine says so instead of refusing to
+// make the box.
+func labelForRuntime(dir string, logf func(string, ...any)) error {
 	if !selinuxOn() {
 		return nil
 	}
@@ -189,7 +194,21 @@ func labelForRuntime(dir string) error {
 	if errors.Is(err, exec.ErrNotFound) {
 		return fmt.Errorf("this machine has SELinux, but there is no chcon to label the box's files with — install policycoreutils, or label the fleet directory yourself: chcon -Rt %s %s", runtimeLabel, dir)
 	}
+	if labelsUnsupported(string(out)) {
+		if logf != nil {
+			logf("the filesystem of %s cannot hold SELinux labels — the box's files are left as they are", dir)
+		}
+		return nil
+	}
 	return fmt.Errorf("label the box's files for the container runtime: %w: %s", err, strings.TrimSpace(string(out)))
+}
+
+// labelsUnsupported says whether the failure is "this filesystem cannot
+// hold labels".
+func labelsUnsupported(out string) bool {
+	lower := strings.ToLower(out)
+	return strings.Contains(lower, "operation not supported") ||
+		strings.Contains(lower, "function not implemented")
 }
 
 // selinuxOn says whether this machine has SELinux.

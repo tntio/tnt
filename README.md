@@ -239,6 +239,11 @@ tnt fleet list                     List the fleets you can use.
 tnt fleet join <name>              Put yourself on a fleet's member list.
 tnt fleet delete <name>            Delete a fleet you own.
 tnt fleet connect [--fleet <f>]     Join this machine to a fleet as a node.
+                                    --fleet-dir <dir> says where the
+                                    boxes live; the fleet may have more
+                                    than one machine only when every
+                                    machine keeps that directory on
+                                    JuiceFS.
 tnt fleet disconnect                Take this machine out of the fleet.
 tnt fleet node [--fleet-dir <dir>]  Hold the node connection open.
                                     --sandbox auto|podman|stub says how the
@@ -352,6 +357,68 @@ team  flt_25671f528c0a  administrator  0        1      1
 
 The shape is the one Loop uses: a managed fleet is a pool of nodes, and
 the things that run are placed on a node of that pool.
+
+### One machine per fleet, unless JuiceFS
+
+A fleet's boxes live in the machine's **fleet directory**:
+
+```
+<fleet dir>/rootfs            the template every box is made from
+<fleet dir>/boxes/<box>       the boxes' own copies, one each
+```
+
+A box that moves from one machine to another keeps its files only when
+both machines see the same files. Two machines with their own disks do
+not: the box would come back on the other machine as a fresh copy of the
+template, and whatever it had would be gone.
+
+So **a fleet has one machine** — unless every machine of the fleet keeps
+its fleet directory on **JuiceFS**, the shared filesystem, where the
+files are the same wherever the box goes. The machine says whether its
+directory is shared when it joins, and the platform refuses a second
+machine that would break the rule:
+
+```
+$ tnt fleet connect --fleet team --fleet-dir /mnt/jfs/fleet
+tnt fleet connect: the fleet "team" has a machine whose fleet directory is not on JuiceFS — a box cannot be handed over between machines, so every machine of a fleet has to keep its fleet directory on JuiceFS
+```
+
+All the machines of a fleet must mount the **same JuiceFS volume** and
+keep the fleet directory at the **same path inside it**. The path on the
+machine itself may differ: `/mnt/jfs/fleet` on one machine and
+`/data/fleet` on another are the same files, as long as both are
+`fleet` inside the same volume.
+
+The machine knows whether its directory is shared by asking the kernel:
+it reads `/proc/self/mountinfo` and looks for a JuiceFS mount above the
+directory. A machine that cannot answer — not Linux, or a directory it
+cannot see — is taken to keep its boxes on its own disk, which is the
+answer that cannot lose a box's files.
+
+A shared directory cannot hold **SELinux labels**, so the machine says
+so instead of refusing to make the box:
+
+```
+the filesystem of /mnt/jfs/fleet/boxes/box_1e0d89508cfb-3f21c0aa/rootfs cannot hold SELinux labels — the box's files are left as they are
+```
+
+On a machine with SELinux enforcing, the container runtime may still
+refuse to run the box — the labels are what it wants — so a fleet on
+JuiceFS wants a machine whose SELinux is permissive, or whose runtime
+is told to run the boxes without labels.
+
+`tnt fleet connect` and `tnt fleet node` have to point at the **same**
+directory: the flag wins, and the node file remembers what
+`tnt fleet connect` used.
+
+A box never leaves its fleet either. The machine it runs on is a machine
+of the fleet it was placed in, and of no other.
+
+**A machine that is replaced takes its boxes with it.** The old machine's
+disk died with the machine, so the new machine starts those boxes again
+from the template: they are new boxes with the old names. Put the fleet
+directory on JuiceFS and the files are there for the new machine to pick
+up.
 
 ### The fleet commands are for administrators
 
@@ -573,6 +640,30 @@ a fleet belongs to the platform, and every administrator manages it.
 Administrators may use every fleet whether they are on the list or not,
 so the list is about ordinary accounts.
 
+The **nodes** section says which machines serve the fleet:
+
+```json
+{
+  "id": "nod_b2b2cc831d3d",
+  "fleet": "flt_25671f528c0a",
+  "host": "web-01",
+  "state": "ready",
+  "last_seen": "2026-11-21T09:14:02Z",
+  "cpus": 8,
+  "memory_mib": 16384,
+  "shared_fs": true
+}
+```
+
+- `state` — `ready` while the machine holds its connection, `lost` once
+  that connection is gone. The node itself stays: the next connection is
+  the same node again.
+- `cpus` and `memory_mib` — what the machine said it has. Zero, or
+  absent, means the platform measures it as if it were 4 CPUs and 8 GiB.
+- `shared_fs` — the machine's fleet directory is on JuiceFS, where
+  another machine of the fleet sees the same files. A fleet may have
+  more than one machine only when this is true of all of them.
+
 The platform re-reads the file before every operation, so an edit takes
 effect immediately — nothing has to be restarted.
 
@@ -599,8 +690,9 @@ steps.
 platform and writes down what it joined:
 
 ```
-$ tnt fleet connect --fleet team
+$ tnt fleet connect --fleet team --fleet-dir /srv/tnt/fleet
 Connected to fleet team as node nod_b2b2cc831d3d (host=web-01)
+The boxes live in /srv/tnt/fleet
 Run `tnt fleet node` to hold the connection open.
 ```
 
@@ -617,7 +709,8 @@ The record lives next to the credential file:
   "node_id": "nod_b2b2cc831d3d",
   "fleet": "team",
   "host": "web-01",
-  "endpoint": "http://127.0.0.1:8080/api/v1"
+  "endpoint": "http://127.0.0.1:8080/api/v1",
+  "fleet_dir": "/srv/tnt/fleet"
 }
 ```
 
@@ -1052,19 +1145,32 @@ then the bytes of that one client
 **Machine to platform** — JSON frames on a WebSocket:
 
 ```
-{"type":"hello","fleet":"team","host":"web-01",…}
+{"type":"hello","fleet":"team","host":"web-01","shared_fs":true,…}
 {"type":"welcome","node_id":"nod_x","gateway":"127.0.0.1:8443","box_cpus":2,"box_memory_mib":1024,"idle_seconds":300}
 {"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80,"idle_seconds":300}
 {"type":"published","id":"pub-x"}
 {"type":"unassign","id":"pub-x"}
 {"type":"remove","box_id":"box_y","box":"web"}
+{"type":"release","box_id":"box_y","box":"web"}
 {"type":"state","box_id":"box_y","state":"stopped"}
+{"type":"error","error":"the fleet \"team\" already has a machine…"}
 ```
 
 The welcome frame carries the fleet's rule: how big its boxes are and how
 long they may sit idle. The assign frame repeats the idle time, because
 that is the rule right now. The state frame is the machine saying that a
 box fell asleep.
+
+The hello frame says where the machine keeps its boxes: `shared_fs` is
+true when the fleet directory is on JuiceFS. The platform uses it to keep
+a fleet to one machine unless every machine shares its directory.
+
+The release frame is the machine being told to let a box go: the box has
+moved to another machine of the fleet, the files are the same files, and
+the container left behind has to stop.
+
+The error frame is the last frame on a connection the platform will not
+have: it says why, and the machine stops instead of dialing again.
 
 **The token is on none of those lines.** It used to be, and that was the
 wrong shape: the token would sit on every tunnel, in every gateway log, for

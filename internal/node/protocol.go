@@ -19,8 +19,10 @@
 //	platform -> node:  {"type":"unassign","id":"pub-x"}
 //	platform -> node:  {"type":"remove","box_id":"box_y","box":"web"}
 //	node -> platform:  {"type":"state","box_id":"box_y","state":"stopped"}
+//	platform -> node:  {"type":"release","box_id":"box_y","box":"web"}
 //	platform -> node:  {"type":"ping"}
 //	node -> platform:  {"type":"pong"}
+//	platform -> node:  {"type":"error","error":"…"}
 //
 // **Who is asking.** The node presents its account's token in the
 // handshake, the same way every other request does. The token buys a
@@ -60,6 +62,19 @@ const (
 	// told: a box that is asleep is a box that has to be woken before
 	// it can be reached.
 	TypeState = "state"
+	// TypeRelease tells the node to let a box go.
+	//
+	// The box has moved to another machine of the fleet, and the
+	// files are the same files — the fleet directory is shared. The
+	// container on this machine has to stop, or two machines would
+	// write to one box's files.
+	TypeRelease = "release"
+	// TypeError is what the platform says when it will not have the
+	// machine.
+	//
+	// It is the last frame on the connection: there is nothing to say
+	// to a machine the platform does not want.
+	TypeError = "error"
 	// TypePing and TypePong keep the connection honest.
 	TypePing = "ping"
 	TypePong = "pong"
@@ -89,6 +104,15 @@ type Message struct {
 	DaemonVersion string `json:"daemon_version,omitempty"`
 	CPUs          int    `json:"cpus,omitempty"`
 	MemoryMiB     int    `json:"memory_mib,omitempty"`
+
+	// hello: where the machine keeps its boxes.
+	//
+	// SharedFS says the machine's fleet directory is on a shared
+	// filesystem — JuiceFS — where another machine of the same fleet
+	// sees the same files. A box that moves between machines keeps
+	// its files only when that is true, so the platform asks before
+	// it lets a second machine join a fleet.
+	SharedFS bool `json:"shared_fs,omitempty"`
 
 	// welcome: who the platform thinks this node is, and where the
 	// gateway is.

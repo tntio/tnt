@@ -81,6 +81,10 @@ type Node struct {
 	State string `json:"state"`
 	// LastSeen is when the node last checked in.
 	LastSeen string `json:"last_seen,omitempty"`
+	// SharedFS says the machine keeps its fleet directory on a shared
+	// filesystem — JuiceFS — where another machine of the same fleet
+	// sees the same files.
+	SharedFS bool `json:"shared_fs,omitempty"`
 }
 
 // Fleet access levels, as the platform reports them.
@@ -256,8 +260,11 @@ func (c *Client) GetFleet(ctx context.Context, fleet string) (*Fleet, error) {
 //
 // Registering again is how a node checks in, so the platform updates the
 // node's last-seen time instead of making a second one.
-func (c *Client) RegisterNode(ctx context.Context, fleet, host string) (*Node, error) {
-	body, err := json.Marshal(map[string]string{"host": host})
+func (c *Client) RegisterNode(ctx context.Context, fleet, host string, sharedFS bool) (*Node, error) {
+	body, err := json.Marshal(struct {
+		Host     string `json:"host"`
+		SharedFS bool   `json:"shared_fs"`
+	}{Host: host, SharedFS: sharedFS})
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}

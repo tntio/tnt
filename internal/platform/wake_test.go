@@ -63,8 +63,8 @@ func TestPublish_机器没了箱子换个机器(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	// Two machines in the fleet.
-	gone, _ := startMachine(t, ts, "tok_abc", "team", "gone-01", nil)
-	startMachine(t, ts, "tok_abc", "team", "here-01", nil)
+	gone, _ := startMachine(t, srv, ts, "tok_abc", "team", "gone-01", true, nil)
+	startMachine(t, srv, ts, "tok_abc", "team", "here-01", true, nil)
 	waitNodeState(t, statePath, "team", "gone-01", store.NodeStateReady)
 	waitNodeState(t, statePath, "team", "here-01", store.NodeStateReady)
 
@@ -104,10 +104,10 @@ func TestPublish_机器没了箱子换个机器(t *testing.T) {
 // waits for it, because a box that is coming back is a box that is
 // coming back.
 func TestPublish_机器还没连上就等着(t *testing.T) {
-	_, ts, statePath := startHub(t)
+	srv, ts, statePath := startHub(t)
 
 	// One machine, connected.
-	cancel, _ := startMachine(t, ts, "tok_abc", "team", "web-01", nil)
+	cancel, _ := startMachine(t, srv, ts, "tok_abc", "team", "web-01", true, nil)
 	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
 
 	backend := storeBackend(t, statePath, "tok_abc")
@@ -131,7 +131,7 @@ func TestPublish_机器还没连上就等着(t *testing.T) {
 
 	// The machine comes back.
 	time.Sleep(300 * time.Millisecond)
-	startMachine(t, ts, "tok_abc", "team", "web-01", nil)
+	startMachine(t, srv, ts, "tok_abc", "team", "web-01", true, nil)
 
 	select {
 	case got := <-answers:
@@ -195,6 +195,10 @@ func TestWelcome_机群告诉机器箱子多大(t *testing.T) {
 			cancel()
 			client.Close()
 			<-done
+			// The platform writes the machine's state when the
+			// connection goes: the write has to be done before the
+			// temporary directory goes.
+			waitOffline(t, srv, "web-01")
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -202,6 +206,7 @@ func TestWelcome_机群告诉机器箱子多大(t *testing.T) {
 	cancel()
 	client.Close()
 	<-done
+	waitOffline(t, srv, "web-01")
 
 	cpus, memory := stand.limits()
 	t.Fatalf("the machine was told %d CPUs and %d MiB, want 2 and 1024", cpus, memory)

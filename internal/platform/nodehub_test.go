@@ -54,7 +54,11 @@ func startHub(t *testing.T) (*Server, *httptest.Server, string) {
 }
 
 // startMachine connects a node to the platform.
-func startMachine(t *testing.T, ts *httptest.Server, token, fleet, host string, logf func(string, ...any)) (context.CancelFunc, *node.Client) {
+//
+// shared says the machine keeps its fleet directory on a shared
+// filesystem: a fleet may have more than one machine only when that is
+// true of all of them.
+func startMachine(t *testing.T, srv *Server, ts *httptest.Server, token, fleet, host string, shared bool, logf func(string, ...any)) (context.CancelFunc, *node.Client) {
 	t.Helper()
 
 	url, err := node.ControlURL(ts.URL)
@@ -69,6 +73,7 @@ func startMachine(t *testing.T, ts *httptest.Server, token, fleet, host string, 
 		Publisher: node.NewPublisher(nil),
 		Fleet:     fleet,
 		Host:      host,
+		SharedFS:  shared,
 		Logf:      logf,
 	}
 	done := make(chan struct{})
@@ -84,8 +89,30 @@ func startMachine(t *testing.T, ts *httptest.Server, token, fleet, host string, 
 		// a test that ends while it is still writing leaves the
 		// temporary directory dirty.
 		<-done
+		// And the platform is waited for too: it writes the machine's
+		// state when the connection goes, and that write has to be
+		// done before the temporary directory goes.
+		waitOffline(t, srv, host)
 	})
 	return cancel, client
+}
+
+// waitOffline waits for the machine to be gone.
+//
+// The platform writes the machine's state when its connection goes, and
+// it does that before it forgets the machine: so a machine that is not
+// online any more has been written down already.
+func waitOffline(t *testing.T, srv *Server, host string) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if !srv.hub.HostOnline(host) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the machine %q is still online", host)
 }
 
 // waitNodeState waits for the machine's state to become want.
@@ -132,9 +159,9 @@ func nodeStateOf(t *testing.T, statePath, fleet, host string) string {
 }
 
 func TestNodeHub_连上就在线断开就掉线(t *testing.T) {
-	_, ts, statePath := startHub(t)
+	srv, ts, statePath := startHub(t)
 
-	cancel, _ := startMachine(t, ts, "tok_abc", "team", "web-01", nil)
+	cancel, _ := startMachine(t, srv, ts, "tok_abc", "team", "web-01", false, nil)
 	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
 
 	// Cancelling is what a machine going away looks like: the connection
@@ -144,13 +171,13 @@ func TestNodeHub_连上就在线断开就掉线(t *testing.T) {
 }
 
 func TestNodeHub_欢迎帧说清楚是谁(t *testing.T) {
-	_, ts, statePath := startHub(t)
+	srv, ts, statePath := startHub(t)
 
 	var (
 		mu    sync.Mutex
 		lines []string
 	)
-	startMachine(t, ts, "tok_abc", "team", "web-01", func(format string, args ...any) {
+	startMachine(t, srv, ts, "tok_abc", "team", "web-01", false, func(format string, args ...any) {
 		mu.Lock()
 		defer mu.Unlock()
 		lines = append(lines, fmt.Sprintf(format, args...))

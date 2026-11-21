@@ -79,6 +79,14 @@ type Box struct {
 	Fleet string `json:"fleet"`
 	// Node is the id of the machine the box runs on.
 	Node string `json:"node"`
+	// Release is the id of the machine that still has to let the box
+	// go.
+	//
+	// A box that moved to another machine of the fleet leaves a
+	// container behind: the machine that carried it has to stop it,
+	// or two machines would write to one box's files. The id is here
+	// until that machine has done it.
+	Release string `json:"release,omitempty"`
 }
 
 // state is the on-disk shape.

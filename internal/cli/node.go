@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -53,9 +54,21 @@ func fleetConnect(ctx context.Context, g *globals, args []string, env *Env) int 
 	}
 
 	host := node.Host()
-	registered, err := conn.client.RegisterNode(ctx, fleet.Name, host)
+
+	// Where this machine keeps its boxes. The platform needs to know
+	// whether that place is shared: a box can only be handed over to
+	// another machine when both machines see the same files.
+	dir := fleetDir(g)
+	shared := node.SharedDir(dir)
+
+	registered, err := conn.client.RegisterNode(ctx, fleet.Name, host, shared)
 	if err != nil {
 		reportAPIError(env, "tnt fleet connect", err)
+		if api.ErrorCode(err) == api.CodeFleetMachineConflict {
+			// The rule is about the directory, so the directory is
+			// what the operator has to change.
+			fmt.Fprintf(env.Stderr, "tnt fleet connect: the fleet directory used here is %s — point it at the shared one with --fleet-dir\n", dir)
+		}
 		return ExitError
 	}
 
@@ -64,6 +77,7 @@ func fleetConnect(ctx context.Context, g *globals, args []string, env *Env) int 
 		Fleet:    fleet.Name,
 		Host:     host,
 		Endpoint: conn.endpoint,
+		FleetDir: dir,
 	}); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet connect: %v\n", err)
 		return ExitError
@@ -79,6 +93,10 @@ func fleetConnect(ctx context.Context, g *globals, args []string, env *Env) int 
 
 	fmt.Fprintf(env.Stdout, "Connected to fleet %s as node %s (host=%s)\n",
 		fleet.Name, registered.ID, host)
+	fmt.Fprintf(env.Stdout, "The boxes live in %s\n", dir)
+	if shared {
+		fmt.Fprintln(env.Stdout, "That place is shared — a box may run on any machine of the fleet")
+	}
 	fmt.Fprintln(env.Stdout, "Run `tnt fleet node` to hold the connection open.")
 	return ExitOK
 }
@@ -183,20 +201,35 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 
+	// The node file says which fleet this machine serves, and where it
+	// keeps its boxes. It is read first, because it says where the
+	// boxes live — but a machine that has not joined a fleet is only
+	// told so after the sandbox is settled: a machine that cannot run
+	// boxes at all is worth saying first.
+	cfg, cfgErr := node.LoadConfig(env.nodePath())
+
+	// Where this machine keeps its boxes. The flag wins; otherwise
+	// the directory the machine joined the fleet with is used, because
+	// that is the one the platform was told about.
+	dir := fleetDirForNode(g, cfg)
+
 	// The sandbox is the machine's half of a box: it runs them and says
 	// where to reach them. It is settled before anything else, because
 	// a machine that cannot run boxes is no use to anybody — and the
 	// operator should hear about it now, not after a fleet's worth of
 	// setup.
-	boxes, err := nodeSandbox(ctx, g, env)
+	boxes, err := nodeSandbox(ctx, g, dir, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
 		return ExitError
 	}
 
-	cfg, err := node.LoadConfig(env.nodePath())
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
+	// Where the boxes live, and whether that place is shared: a fleet
+	// may have more than one machine only when it is.
+	shared := node.SharedDir(dir)
+
+	if cfgErr != nil {
+		fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", cfgErr)
 		return ExitError
 	}
 
@@ -239,6 +272,7 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 		DaemonVersion: Version,
 		CPUs:          runtime.NumCPU(),
 		MemoryMiB:     machineMemoryMiB(),
+		SharedFS:      shared,
 		Logf:          logf,
 	}
 	defer client.Close()
@@ -257,12 +291,38 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 	fmt.Fprintf(env.Stdout, "node %s serving fleet %s, control %s\n",
 		cfg.Host, cfg.Fleet, url)
 	fmt.Fprintf(env.Stdout, "boxes run in %s\n", sandboxName(boxes))
+	if shared {
+		fmt.Fprintf(env.Stdout, "the boxes live in %s (shared — a box may run on any machine of the fleet)\n", dir)
+	} else {
+		fmt.Fprintf(env.Stdout, "the boxes live in %s (this machine's own disk — the fleet may have no other machine)\n", dir)
+	}
 
 	if err := client.Run(ctx); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
+		if errors.Is(err, node.ErrRefused) {
+			fmt.Fprintf(env.Stderr, "tnt fleet node: the fleet directory used here is %s\n", dir)
+		}
 		return ExitError
 	}
 	return ExitOK
+}
+
+// fleetDirForNode is where the machine keeps its boxes.
+//
+// The flag wins. Otherwise the directory the machine joined the fleet
+// with is used: it is the one the platform was told about, and the two
+// have to agree — a machine that says its boxes are somewhere else is
+// a machine whose boxes are somewhere else.
+func fleetDirForNode(g *globals, cfg *node.Config) string {
+	if dir := strings.TrimSpace(g.fleetDir); dir != "" {
+		return dir
+	}
+	if cfg != nil {
+		if dir := strings.TrimSpace(cfg.FleetDir); dir != "" {
+			return dir
+		}
+	}
+	return defaultFleetDir()
 }
 
 // machineMemoryMiB is how much memory this machine has, in MiB.

@@ -72,6 +72,8 @@ type NodeHub struct {
 type nodeConn struct {
 	// id is the node's id in the store.
 	id string
+	// host is the machine's name.
+	host string
 	// account is the account the machine belongs to.
 	account string
 	// conn is the WebSocket.
@@ -124,6 +126,28 @@ func (h *NodeHub) Online(nodeID string) bool {
 	defer h.mu.Unlock()
 	_, ok := h.nodes[nodeID]
 	return ok
+}
+
+// HostOnline says whether a machine of that name is holding its
+// connection open.
+//
+// The name is what a machine is known by; the id is what the platform
+// calls it. A machine that is gone is not online any more, and its
+// state has been written: the two happen in that order.
+func (h *NodeHub) HostOnline(host string) bool {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return false
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, nc := range h.nodes {
+		if nc.host == host {
+			return true
+		}
+	}
+	return false
 }
 
 // Assign asks a machine to publish a port, and waits for it to say it has.
@@ -270,6 +294,54 @@ func (h *NodeHub) Remove(nodeID, boxID, box string) {
 	conn.write(raw)
 }
 
+// Release tells a machine to let a box go.
+//
+// The box has moved to another machine of the fleet, and the files are
+// the same files — the fleet directory is on a shared filesystem. The
+// container on this machine has to stop, or two machines would write
+// to one box's files.
+//
+// It says whether the machine was there to hear it: a machine that was
+// away is told when it comes back.
+func (h *NodeHub) Release(nodeID, boxID, box string) bool {
+	h.mu.Lock()
+	conn, ok := h.nodes[nodeID]
+	h.mu.Unlock()
+	if !ok {
+		return false
+	}
+
+	raw, err := node.Encode(node.Message{Type: node.TypeRelease, BoxID: boxID, Box: box})
+	if err != nil {
+		return false
+	}
+	if err := conn.write(raw); err != nil {
+		h.logf("could not tell the machine %s to let the box %s go: %v", nodeID, boxID, err)
+		return false
+	}
+	return true
+}
+
+// releasePending tells a machine about the boxes it still has to let go.
+//
+// A box that moved while the machine was away left its container
+// behind. The machine is told as soon as it is back.
+func (h *NodeHub) releasePending(nc *nodeConn, nodeID string) {
+	for _, box := range h.store.BoxesToRelease(nodeID) {
+		raw, err := node.Encode(node.Message{Type: node.TypeRelease, BoxID: box.ID, Box: box.Name})
+		if err != nil {
+			continue
+		}
+		if err := nc.write(raw); err != nil {
+			return
+		}
+		h.logf("the box %s moved away — the machine is letting it go", box.Name)
+		if err := h.store.ClearRelease(box.ID); err != nil {
+			h.logf("could not record that the machine let the box %s go: %v", box.ID, err)
+		}
+	}
+}
+
 // ServeHTTP serves one machine's control connection.
 //
 // The connection is upgraded to a WebSocket, the machine says hello, and
@@ -315,14 +387,21 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	registered, err := h.store.RegisterNodeFor(user.ID, hello.Fleet, hello.Host, hello.CPUs, hello.MemoryMiB)
+	registered, err := h.store.RegisterNodeFor(user.ID, hello.Fleet, hello.Host, hello.CPUs, hello.MemoryMiB, hello.SharedFS)
 	if err != nil {
+		// The machine is told why: the reason is the only thing the
+		// operator can act on. It is the last frame — there is
+		// nothing to say to a machine the platform does not want.
 		h.logf("refused account=%s fleet=%s host=%s: %v", user.Login, hello.Fleet, hello.Host, err)
-		conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","error":"refused"}`))
+		reason, merr := node.Encode(node.Message{Type: node.TypeError, Error: err.Error()})
+		if merr != nil {
+			reason = []byte(`{"type":"error","error":"refused"}`)
+		}
+		conn.WriteMessage(websocket.TextMessage, reason)
 		return
 	}
 
-	nc := &nodeConn{id: registered.ID, account: user.ID, conn: conn}
+	nc := &nodeConn{id: registered.ID, host: registered.Host, account: user.ID, conn: conn}
 
 	h.mu.Lock()
 	h.nodes[registered.ID] = nc
@@ -335,15 +414,29 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 
 	defer func() {
+		// A connection that was replaced by a newer one does not take
+		// the machine offline: the machine is still there, on the
+		// newer connection.
+		h.mu.Lock()
+		current, ok := h.nodes[registered.ID]
+		mine := ok && current == nc
+		h.mu.Unlock()
+
+		if mine {
+			// The machine is marked lost before it is forgotten:
+			// the state file is written first, so whoever waits for
+			// the machine to be gone knows the writing is done.
+			if err := h.store.MarkNodeLost(hello.Fleet, hello.Host); err != nil {
+				h.logf("could not mark the node lost: %v", err)
+			}
+		}
+
 		h.mu.Lock()
 		if current, ok := h.nodes[registered.ID]; ok && current == nc {
 			delete(h.nodes, registered.ID)
 		}
 		h.mu.Unlock()
 
-		if err := h.store.MarkNodeLost(hello.Fleet, hello.Host); err != nil {
-			h.logf("could not mark the node lost: %v", err)
-		}
 		h.logf("disconnected account=%s fleet=%s host=%s", user.Login, hello.Fleet, hello.Host)
 	}()
 
@@ -368,6 +461,11 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.logf("connected account=%s fleet=%s host=%s node=%s", user.Login, hello.Fleet, hello.Host, registered.ID)
+
+	// The boxes this machine still has to let go: they moved to
+	// another machine while it was away, and its containers are still
+	// running on their files.
+	h.releasePending(nc, registered.ID)
 
 	h.serve(conn, nc)
 }
