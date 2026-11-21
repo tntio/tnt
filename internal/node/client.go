@@ -178,11 +178,13 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 		return
 	}
 
+	// The box is named by its id: a name is unique per account, and two
+	// accounts may each own a box called "web".
 	resolver := func(ctx context.Context, refresh bool) (string, error) {
 		if refresh {
-			c.Sandbox.Refresh(msg.Box)
+			c.Sandbox.Refresh(msg.BoxID)
 		}
-		return c.Sandbox.Ensure(ctx, msg.Box, msg.Port)
+		return c.Sandbox.Ensure(ctx, msg.BoxID, msg.Port)
 	}
 
 	if _, err := resolver(ctx, false); err != nil {
@@ -217,7 +219,7 @@ func (c *Client) removeBox(ctx context.Context, msg Message) {
 	if c.Sandbox == nil {
 		return
 	}
-	if err := c.Sandbox.Remove(ctx, msg.Box); err != nil {
+	if err := c.Sandbox.Remove(ctx, msg.BoxID); err != nil {
 		c.logf("could not take the box %s away: %v", msg.Box, err)
 		return
 	}

@@ -118,7 +118,7 @@ func (h *NodeHub) Online(nodeID string) bool {
 // The publish is not ready until the machine has opened its tunnel to the
 // gateway, so the caller waits: a client that connected before the tunnel
 // was up would get nothing.
-func (h *NodeHub) Assign(nodeID, publishID, box string, port int) error {
+func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int) error {
 	h.mu.Lock()
 	conn, ok := h.nodes[nodeID]
 	if !ok {
@@ -140,10 +140,11 @@ func (h *NodeHub) Assign(nodeID, publishID, box string, port int) error {
 	}()
 
 	raw, err := node.Encode(node.Message{
-		Type: node.TypeAssign,
-		ID:   publishID,
-		Box:  box,
-		Port: port,
+		Type:  node.TypeAssign,
+		ID:    publishID,
+		BoxID: boxID,
+		Box:   box,
+		Port:  port,
 	})
 	if err != nil {
 		return err
@@ -181,7 +182,10 @@ func (h *NodeHub) Unassign(nodeID, publishID string) {
 //
 // A deleted box leaves nothing behind on the machine that carried it: the
 // container stops and the box's files go with it.
-func (h *NodeHub) Remove(nodeID, box string) {
+//
+// The box is named by its id: a name is unique per account, and two
+// accounts may each own a box called "web".
+func (h *NodeHub) Remove(nodeID, boxID, box string) {
 	h.mu.Lock()
 	conn, ok := h.nodes[nodeID]
 	h.mu.Unlock()
@@ -189,7 +193,7 @@ func (h *NodeHub) Remove(nodeID, box string) {
 		return
 	}
 
-	raw, err := node.Encode(node.Message{Type: node.TypeRemove, Box: box})
+	raw, err := node.Encode(node.Message{Type: node.TypeRemove, BoxID: boxID, Box: box})
 	if err != nil {
 		return
 	}

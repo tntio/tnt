@@ -62,7 +62,7 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 	// Tell the machine to publish it, and wait for it to say it has. A
 	// name that leads nowhere is worse than no name at all, so the
 	// publish is only handed out once the tunnel is open.
-	if err := s.hub.Assign(publish.Node, publish.ID, boxName, publish.Port); err != nil {
+	if err := s.hub.Assign(publish.Node, publish.ID, publish.Box, boxName, publish.Port); err != nil {
 		backend.DeletePublish(r.Context(), publish.ID)
 		writeFault(r, w, err)
 		return

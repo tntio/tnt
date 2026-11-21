@@ -14,10 +14,10 @@
 //
 //	node -> platform:  {"type":"hello","fleet":"team","host":"web-01",…}
 //	platform -> node:  {"type":"welcome","node_id":"nod_x","fleet":"team","gateway":"host:port"}
-//	platform -> node:  {"type":"assign","id":"pub-x","box":"web","port":80}
+//	platform -> node:  {"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80}
 //	node -> platform:  {"type":"published","id":"pub-x"}
 //	platform -> node:  {"type":"unassign","id":"pub-x"}
-//	platform -> node:  {"type":"remove","box":"web"}
+//	platform -> node:  {"type":"remove","box_id":"box_y","box":"web"}
 //	platform -> node:  {"type":"ping"}
 //	node -> platform:  {"type":"pong"}
 //
@@ -88,8 +88,15 @@ type Message struct {
 	NodeID  string `json:"node_id,omitempty"`
 	Gateway string `json:"gateway,omitempty"`
 
-	// assign, unassign and published: which publish this is about.
-	ID   string `json:"id,omitempty"`
+	// assign, unassign, published and remove: which publish this is
+	// about.
+	ID string `json:"id,omitempty"`
+	// BoxID is the box's identity. A box's name is unique per account,
+	// not across the platform — two accounts may each own a box called
+	// "web" — and the machine has to tell them apart, so it is told the
+	// id.
+	BoxID string `json:"box_id,omitempty"`
+	// Box is the box's name, for display.
 	Box  string `json:"box,omitempty"`
 	Port int    `json:"port,omitempty"`
 

@@ -662,7 +662,7 @@ func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, name string) 
 		s.hub.Unassign(publish.Node, publish.ID)
 	}
 	if box.Node != "" {
-		s.hub.Remove(box.Node, box.Name)
+		s.hub.Remove(box.Node, box.ID, box.Name)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": name})

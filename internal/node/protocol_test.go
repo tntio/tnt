@@ -33,10 +33,11 @@ func TestControlURL_不是HTTP端点(t *testing.T) {
 
 func TestMessage_编码解码(t *testing.T) {
 	raw, err := Encode(Message{
-		Type: TypeAssign,
-		ID:   "pub-1a2b3c",
-		Box:  "web",
-		Port: 22,
+		Type:  TypeAssign,
+		ID:    "pub-1a2b3c",
+		BoxID: "box_9f8e7d6c",
+		Box:   "web",
+		Port:  22,
 	})
 	if err != nil {
 		t.Fatalf("Encode failed: %v", err)
@@ -48,6 +49,12 @@ func TestMessage_编码解码(t *testing.T) {
 	}
 	if msg.Type != TypeAssign || msg.ID != "pub-1a2b3c" || msg.Box != "web" || msg.Port != 22 {
 		t.Errorf("the message did not survive the round trip: %+v", msg)
+	}
+	// The box's id is what the machine tells the boxes apart by: a name
+	// is unique per account, and two accounts may each own a box called
+	// "web".
+	if msg.BoxID != "box_9f8e7d6c" {
+		t.Errorf("BoxID = %q, want %q", msg.BoxID, "box_9f8e7d6c")
 	}
 }
 
