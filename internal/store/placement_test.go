@@ -128,6 +128,54 @@ func TestPlaceBox_机器没了就换个机器(t *testing.T) {
 	}
 }
 
+// TestPlaceBox_箱子换机器不会睡着 is the move itself.
+//
+// A box moves because somebody asked for it, and the machine it moved to
+// is starting it right now. So it is not asleep: it is running, or the
+// machine will say that it is in error. It is never `suspend` because it
+// moved.
+func TestPlaceBox_箱子换机器不会睡着(t *testing.T) {
+	store, backend := newFleetBackend(t, "tok_abc")
+	createFleet(t, backend, "team")
+
+	if _, err := backend.RegisterNode(context.Background(), "team", "web-01", true); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
+	if _, err := backend.RegisterNode(context.Background(), "team", "web-02", true); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
+	box, err := backend.CreateBox(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+
+	// The box is asleep — nobody has used it — and the machine that
+	// carried it goes away.
+	if err := store.ReportState("", box.ID, api.BoxStateSuspend, "the box fell asleep"); err != nil {
+		t.Fatalf("ReportState failed: %v", err)
+	}
+	if err := store.MarkNodeLost("team", "web-01"); err != nil {
+		t.Fatalf("MarkNodeLost failed: %v", err)
+	}
+
+	if _, _, err := store.PlaceBox(box.ID); err != nil {
+		t.Fatalf("PlaceBox failed: %v", err)
+	}
+
+	if got := boxState(t, store, box.ID); got != api.BoxStateRunning {
+		t.Errorf("the box is %q, want %q — a box that moved is being started", got, api.BoxStateRunning)
+	}
+
+	// And the history says where it went.
+	events := store.BoxEvents(box.ID, 10)
+	if len(events) == 0 {
+		t.Fatal("the box has no events")
+	}
+	if events[0].Kind != api.EventMoved {
+		t.Errorf("the newest event is %q, want %q", events[0].Kind, api.EventMoved)
+	}
+}
+
 // TestPlaceBox_机器还在就不动 is the other half.
 //
 // The machine that carried the box is still there: the box stays, because

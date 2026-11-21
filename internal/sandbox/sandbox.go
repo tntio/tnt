@@ -48,6 +48,13 @@ type Sandbox interface {
 	// it has to be cheap once the box is up.
 	Ensure(ctx context.Context, box string, port int) (string, error)
 
+	// Start makes sure the box runs, without asking where it is.
+	//
+	// It is what the platform asks for when a box is made: a new box is
+	// not asleep, it is a machine that has to be booted. No port is
+	// named, because nothing is being published yet.
+	Start(ctx context.Context, box string) error
+
 	// Refresh forgets what the machine knows about a box, so that the next
 	// Ensure looks at the runtime again.
 	//

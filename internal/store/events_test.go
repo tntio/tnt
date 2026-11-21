@@ -7,11 +7,11 @@ import (
 	"tnthub.com/tnt/internal/api"
 )
 
-// TestCreateBox_新箱子是睡着的 is the box that has never run.
+// TestCreateBox_新箱子是跑着的 is the box that was just made.
 //
-// A box is made asleep: nobody has asked it to do anything yet, and the
-// first connection is what wakes it.
-func TestCreateBox_新箱子是睡着的(t *testing.T) {
+// A box is a machine that has to be booted: it is not asleep, and the
+// platform tells a machine to boot it right away.
+func TestCreateBox_新箱子是跑着的(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
 	createFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -21,8 +21,8 @@ func TestCreateBox_新箱子是睡着的(t *testing.T) {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
-	if box.State != api.BoxStateSuspend {
-		t.Errorf("the box is %q, want %q", box.State, api.BoxStateSuspend)
+	if box.State != api.BoxStateRunning {
+		t.Errorf("the box is %q, want %q", box.State, api.BoxStateRunning)
 	}
 }
 
@@ -106,8 +106,8 @@ func TestReportState_不认识的状态不收(t *testing.T) {
 	if err := store.ReportState(box.Node, box.ID, "banana", ""); err == nil {
 		t.Fatal("the platform took a state that is not a state of a box")
 	}
-	if got := boxState(t, store, box.ID); got != api.BoxStateSuspend {
-		t.Errorf("the box is %q, want %q", got, api.BoxStateSuspend)
+	if got := boxState(t, store, box.ID); got != api.BoxStateRunning {
+		t.Errorf("the box is %q, want %q", got, api.BoxStateRunning)
 	}
 }
 
@@ -125,12 +125,12 @@ func TestReportState_别人的箱子不管(t *testing.T) {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
-	if err := store.ReportState("nod_somewhere_else", box.ID, api.BoxStateRunning, "the box came up"); err != nil {
+	if err := store.ReportState("nod_somewhere_else", box.ID, api.BoxStateSuspend, "the box fell asleep"); err != nil {
 		t.Fatalf("ReportState failed: %v", err)
 	}
 
-	if got := boxState(t, store, box.ID); got != api.BoxStateSuspend {
-		t.Errorf("the box is %q, want %q — a machine that does not carry the box does not get to say", got, api.BoxStateSuspend)
+	if got := boxState(t, store, box.ID); got != api.BoxStateRunning {
+		t.Errorf("the box is %q, want %q — a machine that does not carry the box does not get to say", got, api.BoxStateRunning)
 	}
 }
 
@@ -219,9 +219,10 @@ func TestRecordEvent_平台自己写的一行(t *testing.T) {
 		t.Fatalf("RecordEvent failed: %v", err)
 	}
 
-	// The state is the machine's to say: the box is still asleep.
-	if got := boxState(t, store, box.ID); got != api.BoxStateSuspend {
-		t.Errorf("the box is %q, want %q", got, api.BoxStateSuspend)
+	// The state is the machine's to say: the box was made running and
+	// nothing has said otherwise.
+	if got := boxState(t, store, box.ID); got != api.BoxStateRunning {
+		t.Errorf("the box is %q, want %q", got, api.BoxStateRunning)
 	}
 
 	events := store.BoxEvents(box.ID, 10)

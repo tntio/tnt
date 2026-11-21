@@ -35,6 +35,13 @@ var ErrRefused = errors.New("the platform refused this machine")
 // this time is a box the machine reports as still being there.
 const removeTimeout = 30 * time.Second
 
+// startTimeout is how long a box that is being booted may take.
+//
+// The first boot of a box makes its files: the rootfs is copied. That is
+// work, and it must not go on forever — a box that cannot be started in
+// this time is a box the machine reports as being in error.
+const startTimeout = 5 * time.Minute
+
 // Client is a machine's side of the control channel.
 //
 // It holds one WebSocket to the platform, says hello, and then does what
@@ -234,6 +241,8 @@ func (c *Client) session(ctx context.Context) error {
 		switch msg.Type {
 		case TypeAssign:
 			c.assign(ctx, conn, msg)
+		case TypeStart:
+			c.start(conn, msg)
 		case TypeUnassign:
 			c.unassign(msg)
 		case TypeRemove:
@@ -246,6 +255,48 @@ func (c *Client) session(ctx context.Context) error {
 			c.logf("the platform sent %q, which the machine does not know", msg.Type)
 		}
 	}
+}
+
+// start boots a box.
+//
+// The platform says a box is made: the box is not asleep, it is a
+// machine that has to be running. The machine starts it and says where
+// it is — the state frame is the answer, and it carries the reason when
+// the box could not be started.
+//
+// The boot runs on its own. The first boot of a box makes its files —
+// the rootfs is copied — and that takes a moment: the control channel
+// must not be held still while it does.
+func (c *Client) start(conn *websocket.Conn, msg Message) {
+	if c.Sandbox == nil {
+		c.logf("could not start the box %s: this machine has no sandbox to run boxes in", msg.Box)
+		c.ReportState(msg.BoxID, api.BoxStateError, "this machine has no sandbox to run boxes in")
+		return
+	}
+
+	// The fleet says how long this box may sit idle: the machine puts
+	// it to sleep when nothing has happened to it for that long.
+	idle := c.idle
+	if msg.IdleSeconds > 0 {
+		idle = time.Duration(msg.IdleSeconds) * time.Second
+	}
+	if c.Idle != nil {
+		c.Idle.Timeout(msg.BoxID, idle)
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
+		defer cancel()
+
+		if err := c.Sandbox.Start(ctx, msg.BoxID); err != nil {
+			c.logf("could not start the box %s: %v", msg.Box, err)
+			c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
+			return
+		}
+
+		c.logf("started the box %s", msg.Box)
+		c.ReportState(msg.BoxID, api.BoxStateRunning, "the box came up")
+	}()
 }
 
 // assign publishes a port, and says whether it worked.
@@ -336,6 +387,12 @@ func (c *Client) removeBox(msg Message) {
 	name := msg.Box
 	box := msg.BoxID
 
+	// The box is gone: it must not fall asleep on this machine later,
+	// and nobody is watching it here any more.
+	if c.Idle != nil {
+		c.Idle.Forget(box)
+	}
+
 	c.removing.Add(1)
 	go func() {
 		defer c.removing.Done()
@@ -419,8 +476,15 @@ func (c *Client) ReportState(box, state, message string) {
 	}
 
 	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
 	conn.WriteMessage(websocket.TextMessage, raw)
+	c.writeMu.Unlock()
+
+	// The keeper's clock runs from the last thing that happened to the
+	// box: a box that just came up is not a box that has been idle for
+	// an hour.
+	if c.Idle != nil {
+		c.Idle.Event(box)
+	}
 }
 
 // reply sends one frame back to the platform.

@@ -87,6 +87,31 @@
     并且 我创建了机群 team
     当 重复接入机群 team 还是同一台机器
 
+  场景: 新建的沙箱会被机器启动
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 我把机器接入机群 team
+    当 我启动 "tnt fleet node --sandbox stub"
+    并且 机群 team 里的节点状态应该是 ready
+    并且 我执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 输出应该包含 state=running
+    并且 沙箱 web 的状态应该是 running
+    当 我停止它
+
+  场景: 新建的沙箱会记下它起来了
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 我把机器接入机群 team
+    当 我启动 "tnt fleet node --sandbox stub"
+    并且 机群 team 里的节点状态应该是 ready
+    并且 我执行 "tnt box create web"
+    并且 我执行 "tnt box events web"
+    那么 退出码应该是 0
+    并且 输出应该包含 created
+    并且 输出应该包含 running
+    当 我停止它
+
   场景: 离开机群之后可以再接入
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team

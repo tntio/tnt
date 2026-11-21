@@ -183,8 +183,8 @@ func TestListBoxes(t *testing.T) {
 	if box["name"] != "web" {
 		t.Errorf("box = %v, want the name web", box)
 	}
-	if box["state"] != "suspend" {
-		t.Errorf("box = %v, want the state suspend", box)
+	if box["state"] != "running" {
+		t.Errorf("box = %v, want the state running", box)
 	}
 }
 

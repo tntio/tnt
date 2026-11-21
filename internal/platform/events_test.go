@@ -39,10 +39,12 @@ func TestListBoxEvents_由新到旧(t *testing.T) {
 	}
 
 	events, _ := out["events"].([]any)
-	if len(events) != 3 {
-		t.Fatalf("the box has %d events, want 3: %v", len(events), out)
+	if len(events) != 4 {
+		t.Fatalf("the box has %d events, want 4: %v", len(events), out)
 	}
-	want := []string{api.BoxStateSuspend, api.BoxStateRunning, api.EventCreated}
+	// The machine was not there when the box was made, so the platform
+	// wrote a line of its own about it.
+	want := []string{api.BoxStateSuspend, api.BoxStateRunning, api.BoxStateError, api.EventCreated}
 	for i, kind := range want {
 		event, _ := events[i].(map[string]any)
 		if event["kind"] != kind {

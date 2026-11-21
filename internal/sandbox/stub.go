@@ -62,6 +62,14 @@ func (s *Stub) Ensure(_ context.Context, name string, port int) (string, error) 
 	return ln.Addr().String(), nil
 }
 
+// Start says the box is up.
+//
+// The stand-in has nothing to boot: it answers on the ports it is asked
+// for, whenever it is asked. So there is nothing to do here.
+func (s *Stub) Start(_ context.Context, _ string) error {
+	return nil
+}
+
 // Refresh forgets what the machine knows about a box.
 //
 // There is nothing to forget: a stand-in's address does not move.

@@ -206,6 +206,46 @@ func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int) error {
 	}
 }
 
+// Start asks a machine to boot a box.
+//
+// It is what the platform does when a box is made: a new box is not
+// asleep, it is a machine that has to be running. The machine starts it
+// and says so — the state frame is the answer, and it carries the reason
+// when the box could not be started.
+//
+// Nothing is waited for: the client that asked for the box does not
+// have to wait for it to boot, and the machine says what happened when
+// it is done.
+func (h *NodeHub) Start(nodeID, boxID, box string) error {
+	conn, ok := h.connection(nodeID)
+	if !ok {
+		return fmt.Errorf("the machine carrying this box is not connected")
+	}
+
+	raw, err := node.Encode(node.Message{
+		Type:        node.TypeStart,
+		BoxID:       boxID,
+		Box:         box,
+		IdleSeconds: h.idleSeconds(boxID),
+	})
+	if err != nil {
+		return err
+	}
+	if err := conn.write(raw); err != nil {
+		return fmt.Errorf("tell the machine to start the box: %w", err)
+	}
+	return nil
+}
+
+// connection returns the machine's connection, if the machine is holding
+// one.
+func (h *NodeHub) connection(nodeID string) (*nodeConn, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	conn, ok := h.nodes[nodeID]
+	return conn, ok
+}
+
 // waitForNode returns the machine's connection, waiting for it if the
 // machine is on its way.
 //

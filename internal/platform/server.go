@@ -639,6 +639,32 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 		writeFault(r, w, err)
 		return
 	}
+
+	// A new box is not asleep: it is a machine that has to be running.
+	// The machine that carries it is told to boot it, and it says what
+	// happened — running, or the reason it could not come up.
+	//
+	// The client does not wait for the boot: the box is on its way up,
+	// and the state says so.
+	if err := s.hub.Start(box.Node, box.ID, box.Name); err != nil {
+		s.hub.logf("could not start the box %s: %v", box.ID, err)
+		// The machine that should have started it was not there. The
+		// box is not asleep — nobody has put it to sleep — but it is
+		// not up either, and the history says why.
+		if err := s.store.RecordEvent(box.ID, api.BoxStateError,
+			"the box could not be started: "+err.Error()); err != nil {
+			s.hub.logf("could not record the event of the box %s: %v", box.ID, err)
+		}
+	}
+
+	// The state is the machine's to say, and the machine may have
+	// answered already: the box is asked for, and the answer comes
+	// back on the control channel.
+	view, found := s.store.BoxByOwner(user.ID, box.Name)
+	if found {
+		box.State = view.State
+	}
+
 	writeJSON(w, http.StatusCreated, box)
 }
 

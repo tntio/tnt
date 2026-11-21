@@ -1039,12 +1039,12 @@ func (s *Store) PlaceBox(boxID string) (Box, Node, error) {
 			s.data.Boxes[i].Node = node.ID
 			s.data.Boxes[i].Release = box.Release
 			if previous != "" && previous != node.ID {
-				// The box has moved. It is not running where it was,
-				// and it is not running here yet: it is asleep until
-				// the new machine starts it.
-				if s.data.Boxes[i].State == api.BoxStateRunning {
-					s.data.Boxes[i].State = api.BoxStateSuspend
-				}
+				// The box has moved. A move happens because somebody
+				// asked for the box, and the machine it moved to is
+				// starting it right now — so it is not asleep, and it
+				// is not an error either. The machine says which it
+				// is when it is done.
+				s.data.Boxes[i].State = api.BoxStateRunning
 				addEvent(&s.data.Boxes[i], api.EventMoved,
 					fmt.Sprintf("the box moved to the machine %s", node.Host))
 			}
@@ -1106,17 +1106,25 @@ func (s *Store) ClearRelease(boxID string) error {
 // running it, and the one that puts it to sleep. A machine that does not
 // carry the box any more — the box has moved to another machine — is
 // ignored: what it says is about a box that is not there any more.
-//
-// The state is one of the three a box has. A state that is not one of
-// them is refused: the platform does not write down what it does not
-// understand.
-//
-// The change is an event: the box's history says how it got where it is.
 func (s *Store) ReportState(nodeID, boxID, state, message string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadLocked()
 
+	// The box belongs to another machine now. What this one says about
+	// it is about the past.
+	if nodeID != "" && !s.carriesBoxLocked(nodeID, boxID) {
+		return nil
+	}
+
+	return s.setBoxStateLocked(boxID, state, message)
+}
+
+// setBoxStateLocked records the state of a box and the event that goes
+// with it.
+//
+// The caller holds the lock.
+func (s *Store) setBoxStateLocked(boxID, state, message string) error {
 	state = strings.TrimSpace(state)
 	if state == "" {
 		return nil
@@ -1124,7 +1132,7 @@ func (s *Store) ReportState(nodeID, boxID, state, message string) error {
 	switch state {
 	case api.BoxStateRunning, api.BoxStateSuspend, api.BoxStateError:
 	default:
-		return fmt.Errorf("the machine said %q, which is not a state of a box", state)
+		return fmt.Errorf("the state %q is not a state of a box", state)
 	}
 	message = strings.TrimSpace(message)
 
@@ -1132,11 +1140,6 @@ func (s *Store) ReportState(nodeID, boxID, state, message string) error {
 		box := &s.data.Boxes[i]
 		if box.ID != boxID {
 			continue
-		}
-		// The box belongs to another machine now. What this one says
-		// about it is about the past.
-		if nodeID != "" && box.Node != nodeID {
-			return nil
 		}
 
 		if box.State == state {
@@ -1159,6 +1162,18 @@ func (s *Store) ReportState(nodeID, boxID, state, message string) error {
 		return s.save()
 	}
 	return nil
+}
+
+// carriesBoxLocked says whether a machine carries a box.
+//
+// The caller holds the lock.
+func (s *Store) carriesBoxLocked(nodeID, boxID string) bool {
+	for _, box := range s.data.Boxes {
+		if box.ID == boxID {
+			return box.Node == nodeID
+		}
+	}
+	return false
 }
 
 // RecordEvent writes one thing that happened to a box.

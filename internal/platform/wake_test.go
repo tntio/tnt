@@ -229,6 +229,8 @@ func (s *recordingSandbox) Ensure(context.Context, string, int) (string, error) 
 	return "127.0.0.1:1", nil
 }
 
+func (s *recordingSandbox) Start(context.Context, string) error { return nil }
+
 func (s *recordingSandbox) Refresh(string) {}
 
 func (s *recordingSandbox) Remove(context.Context, string) error { return nil }

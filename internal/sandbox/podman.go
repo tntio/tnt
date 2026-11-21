@@ -170,16 +170,37 @@ func (m *Manager) Ensure(ctx context.Context, name string, port int) (string, er
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	// The box's files: the fleet's rootfs, made once and kept.
-	if err := materialize(m.opts.RootFS, b.rootfs, m.logf); err != nil {
-		return "", fmt.Errorf("make the rootfs for the box %q: %w", name, err)
-	}
-
-	if err := m.ensureContainer(ctx, b); err != nil {
+	if err := m.startLocked(ctx, b, name); err != nil {
 		return "", err
 	}
 
 	return net.JoinHostPort(b.ip, strconv.Itoa(port)), nil
+}
+
+// Start makes sure the box runs, without asking where it is.
+//
+// It is what the platform asks for when a box is made: a new box is a
+// machine that has to be booted, not one that is waiting for somebody to
+// come.
+func (m *Manager) Start(ctx context.Context, name string) error {
+	b := m.boxFor(name)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return m.startLocked(ctx, b, name)
+}
+
+// startLocked makes the box's files and its container.
+//
+// The caller holds the box's lock.
+func (m *Manager) startLocked(ctx context.Context, b *box, name string) error {
+	// The box's files: the fleet's rootfs, made once and kept.
+	if err := materialize(m.opts.RootFS, b.rootfs, m.logf); err != nil {
+		return fmt.Errorf("make the rootfs for the box %q: %w", name, err)
+	}
+
+	return m.ensureContainer(ctx, b)
 }
 
 // Refresh forgets what the machine knows about a box, so that the next

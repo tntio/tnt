@@ -3,7 +3,9 @@ package platform
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,11 +13,102 @@ import (
 	"tnthub.com/tnt/internal/store"
 )
 
+// countingSandbox remembers the boxes it was asked to start.
+type countingSandbox struct {
+	mu      sync.Mutex
+	started []string
+}
+
+func (s *countingSandbox) Start(_ context.Context, box string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.started = append(s.started, box)
+	return nil
+}
+
+func (s *countingSandbox) startedBoxes() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string{}, s.started...)
+}
+
+func (s *countingSandbox) Ensure(context.Context, string, int) (string, error) {
+	return "127.0.0.1:1", nil
+}
+
+func (s *countingSandbox) Refresh(string) {}
+
+func (s *countingSandbox) Remove(context.Context, string) error { return nil }
+
+func (s *countingSandbox) Stop(context.Context, string) error { return nil }
+
+func (s *countingSandbox) SetLimits(int, int) {}
+
+// TestCreateBox_新箱子会被机器启动 is a box that was just made.
+//
+// A box is a machine: it is not asleep, it has to be booted. The platform
+// puts it on a machine of its fleet and tells that machine to start it.
+func TestCreateBox_新箱子会被机器启动(t *testing.T) {
+	srv, ts, statePath := startHub(t)
+	stand := &countingSandbox{}
+	startMachineWith(t, srv, ts, "tok_abc", "team", "web-01", false, nil, stand)
+	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
+
+	code, out := do(t, srv, http.MethodPost, "/api/v1/boxes", "tok_abc", `{"name":"web"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create box: status = %d, want 201\nbody: %v", code, out)
+	}
+	box, _ := out["id"].(string)
+	if box == "" {
+		t.Fatalf("the box has no id: %v", out)
+	}
+
+	// The machine was told to start it.
+	deadline := time.Now().Add(3 * time.Second)
+	var started []string
+	for time.Now().Before(deadline) {
+		started = stand.startedBoxes()
+		if len(started) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(started) != 1 || started[0] != box {
+		t.Errorf("the machine was told to start %v, want %q", started, box)
+	}
+
+	// And the machine said what happened, so the platform wrote it down.
+	deadline = time.Now().Add(3 * time.Second)
+	var got boxRecord
+	for time.Now().Before(deadline) {
+		got = boxRecordOf(t, statePath, box)
+		if len(got.Events) > 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got.State != api.BoxStateRunning {
+		t.Errorf("the box is %q, want %q", got.State, api.BoxStateRunning)
+	}
+	if len(got.Events) < 2 {
+		t.Fatalf("the box has %d events, want more: %+v", len(got.Events), got.Events)
+	}
+	newest := got.Events[len(got.Events)-1]
+	if newest.Kind != api.BoxStateRunning || newest.Message != "the box came up" {
+		t.Errorf("the newest event is %+v, want the box coming up", newest)
+	}
+}
+
 // brokenSandbox is a machine whose boxes never come up.
 //
 // It stands in for a rootfs whose init gives up: the box cannot be
 // started, and the machine has to say why.
 type brokenSandbox struct{}
+
+// Start fails: the box does not come up.
+func (brokenSandbox) Start(context.Context, string) error {
+	return fmt.Errorf("the box cannot boot: this init gives up")
+}
 
 // Ensure fails: the box does not come up.
 func (brokenSandbox) Ensure(context.Context, string, int) (string, error) {

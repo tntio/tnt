@@ -293,9 +293,10 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 		return nil, err
 	}
 
-	// A box is made asleep: it has never run, and nothing has asked
-	// it to. The first connection wakes it.
-	box := Box{ID: id, Name: name, State: api.BoxStateSuspend, Owner: owner.ID, Fleet: fleet.ID, Node: node.ID}
+	// A box is made running: it is a machine that has to be booted, and
+	// the platform tells a machine to boot it right away. Nobody has to
+	// come along to wake it up — the first connection finds it awake.
+	box := Box{ID: id, Name: name, State: api.BoxStateRunning, Owner: owner.ID, Fleet: fleet.ID, Node: node.ID}
 	addEvent(&box, api.EventCreated, "the box was created")
 	b.store.data.Boxes = append(b.store.data.Boxes, box)
 

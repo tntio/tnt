@@ -11,8 +11,8 @@ import (
 
 // TestIdleKeeper_没人用了就睡着 is the sleep itself.
 //
-// The last connection into a box goes, the fleet's idle time passes,
-// and the box is put to sleep.
+// The box came up, somebody used it, and the last connection went. The
+// fleet's idle time passes, and the box is put to sleep.
 func TestIdleKeeper_没人用了就睡着(t *testing.T) {
 	slept := make(chan string, 1)
 	keeper := NewIdleKeeper(func(_ context.Context, box string) error {
@@ -21,6 +21,64 @@ func TestIdleKeeper_没人用了就睡着(t *testing.T) {
 	}, nil, nil)
 
 	keeper.Timeout("box_1", 50*time.Millisecond)
+	keeper.Event("box_1")
+	keeper.Connected("box_1")
+	keeper.Disconnected("box_1")
+
+	select {
+	case box := <-slept:
+		if box != "box_1" {
+			t.Errorf("the box %q fell asleep, want box_1", box)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the box did not fall asleep")
+	}
+}
+
+// TestIdleKeeper_钟从最后一件事算起 is the clock itself.
+//
+// The clock does not run from the moment the last client left: it runs
+// from the last thing that happened to the box. A box that came up a
+// minute ago has not been idle for five minutes, whatever the clients
+// did in between.
+func TestIdleKeeper_钟从最后一件事算起(t *testing.T) {
+	slept := make(chan string, 1)
+	keeper := NewIdleKeeper(func(_ context.Context, box string) error {
+		slept <- box
+		return nil
+	}, nil, nil)
+
+	// The box came up. A hundred milliseconds later, somebody used it
+	// and left.
+	keeper.Timeout("box_1", 100*time.Millisecond)
+	keeper.Event("box_1")
+	time.Sleep(60 * time.Millisecond)
+	keeper.Connected("box_1")
+	keeper.Disconnected("box_1")
+
+	// Forty milliseconds are left of the hundred — not a hundred.
+	select {
+	case box := <-slept:
+		if box != "box_1" {
+			t.Errorf("the box %q fell asleep, want box_1", box)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the box did not fall asleep")
+	}
+}
+
+// TestIdleKeeper_机器没听过就睡着了 is the box with no events at all.
+//
+// There is nothing running behind it, so there is nothing to keep
+// awake: it goes to sleep at once.
+func TestIdleKeeper_机器没听过就睡着了(t *testing.T) {
+	slept := make(chan string, 1)
+	keeper := NewIdleKeeper(func(_ context.Context, box string) error {
+		slept <- box
+		return nil
+	}, nil, nil)
+
+	keeper.Timeout("box_1", time.Hour)
 	keeper.Connected("box_1")
 	keeper.Disconnected("box_1")
 
@@ -45,6 +103,7 @@ func TestIdleKeeper_有人来了就不睡(t *testing.T) {
 	}, nil, nil)
 
 	keeper.Timeout("box_1", 150*time.Millisecond)
+	keeper.Event("box_1")
 	keeper.Connected("box_1")
 	keeper.Disconnected("box_1")
 
@@ -70,6 +129,7 @@ func TestIdleKeeper_机群说不睡就不睡(t *testing.T) {
 	}, nil, nil)
 
 	keeper.Timeout("box_1", 0)
+	keeper.Event("box_1")
 	keeper.Connected("box_1")
 	keeper.Disconnected("box_1")
 
@@ -93,6 +153,7 @@ func TestIdleKeeper_睡着了要说一声(t *testing.T) {
 	})
 
 	keeper.Timeout("box_1", 30*time.Millisecond)
+	keeper.Event("box_1")
 	keeper.Connected("box_1")
 	keeper.Disconnected("box_1")
 
@@ -119,6 +180,7 @@ func TestIdleKeeper_停不下来要说清楚(t *testing.T) {
 	}, nil)
 
 	keeper.Timeout("box_1", 20*time.Millisecond)
+	keeper.Event("box_1")
 	keeper.Connected("box_1")
 	keeper.Disconnected("box_1")
 

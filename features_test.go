@@ -1802,6 +1802,24 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, fmt.Errorf("the node of fleet %q is %q, want %q", name, last, want)
 		})
 
+		sc.Step(`^沙箱 (.*) 的状态应该是 (.*)$`, func(ctx context.Context, name, want string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			// The machine says what state a box is in, and the platform
+			// writes it down when the frame arrives: the state is
+			// polled for a little while rather than read once.
+			deadline := time.Now().Add(3 * time.Second)
+			var last string
+			for time.Now().Before(deadline) {
+				last = boxState(st, name)
+				if last == want {
+					return ctx, nil
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			return ctx, fmt.Errorf("the box %q is %q, want %q", name, last, want)
+		})
+
 		sc.Step(`^服务 (.*) 的单元文件应该包含 (.*)$`, func(ctx context.Context, name, want string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			raw, err := os.ReadFile(filepath.Join(st.credDir, "services", name+".service"))
@@ -1837,6 +1855,27 @@ func nodeState(st *scenarioState, fleet string) string {
 			if n.Fleet == f.ID {
 				return n.State
 			}
+		}
+	}
+	return ""
+}
+
+// boxState returns the state of the named box.
+//
+// It reads the state file the way an administrator would: the platform
+// owns it, and the box's state is in there.
+func boxState(st *scenarioState, name string) string {
+	raw, err := os.ReadFile(st.statePath)
+	if err != nil {
+		return ""
+	}
+	var state stateFile
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return ""
+	}
+	for _, b := range state.Boxes {
+		if b.Name == name {
+			return b.State
 		}
 	}
 	return ""

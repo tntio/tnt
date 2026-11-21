@@ -119,11 +119,11 @@ $ tnt auth login --endpoint http://127.0.0.1:8080/api/v1
 Logged in as joshua
 
 $ tnt box create web --endpoint http://127.0.0.1:8080/api/v1
-Box web created (id=box_04bf35178985, state=suspend)
+Box web created (id=box_04bf35178985, state=running)
 
 $ tnt box list --endpoint http://127.0.0.1:8080/api/v1
 NAME  ID                STATE
-web   box_04bf35178985  suspend
+web   box_04bf35178985  running
 ```
 
 The endpoints it serves:
@@ -273,7 +273,7 @@ build does not have. The platform refuses the underlying requests with
 ```
 $ tnt box list
 NAME  ID                STATE  FLEET
-api   box_6dedfb39da73  suspend  team
+api   box_6dedfb39da73  running  team
 db    box_f21fda175cb3  running  team
 web   box_8850a22948ac  error  team
 ```
@@ -301,8 +301,10 @@ The state says where the box is, and there are only three answers:
 | `suspend` | The box is asleep: its container is gone, its files are kept, and the next connection wakes it. |
 | `error` | The box could not be started. It is asleep like a suspended box, and the reason is in its events. |
 
-A new box is `suspend`: it has never run. The first connection wakes it,
-and it becomes `running` — or `error`, if it did not come up.
+A new box is `running`: a box is a machine, and a machine that was just
+built has to be booted. The platform puts it on a machine of its fleet and
+tells that machine to start it — nobody has to come along to wake it up.
+The first connection finds it awake.
 
 `tnt box events` says how the box got there, newest first:
 
@@ -580,7 +582,7 @@ $ tnt box create web --fleet two
 tnt box create: --fleet belongs to `tnt fleet connect` and `tnt fleet service install`
 
 $ tnt box create web
-Box web created (id=box_5d1597e67b3b, state=suspend, fleet=team, node=web-01)
+Box web created (id=box_5d1597e67b3b, state=running, fleet=team, node=web-01)
 ```
 
 An administrator sees where the box landed; an ordinary account is told
@@ -589,24 +591,24 @@ neither the fleet nor the machine:
 ```
 $ tnt box list
 NAME  ID                STATE  FLEET  NODE
-web   box_5d1597e67b3b  suspend  team   web-01
+web   box_5d1597e67b3b  running  team   web-01
 ```
 
 ```
 $ tnt box create web                      # ordinary account
-Box web created (id=box_f2a2e4b464dc, state=suspend)
+Box web created (id=box_f2a2e4b464dc, state=running)
 
 $ tnt box list
 NAME  ID                STATE
-web   box_f2a2e4b464dc  suspend
+web   box_f2a2e4b464dc  running
 
 $ tnt box create web                      # administrator
-Box web created (id=box_5d1597e67b3b, state=suspend, fleet=two)
+Box web created (id=box_5d1597e67b3b, state=running, fleet=two)
 
 $ tnt box list
 NAME  ID                STATE  FLEET
-api   box_1bfcf8fad235  suspend  one
-web   box_5d1597e67b3b  suspend  two
+api   box_1bfcf8fad235  running  one
+web   box_5d1597e67b3b  running  two
 ```
 
 ### The administrator edits the state by hand
@@ -721,9 +723,11 @@ say how it got there:
 ```
 
 - `state` — `running`, `suspend` or `error`. The machine says which, and
-  the platform keeps the answer.
+  the platform keeps the answer. A box that was just made is `running`:
+  it is a machine, and the platform tells a machine to boot it.
 - `events` — the last ten things that happened to the box, oldest first.
-  The platform writes one line whenever the state changes.
+  The platform writes one line whenever the state changes, and one of its
+  own when a client could not be served at all.
 
 ### Joining
 
@@ -891,9 +895,17 @@ Fleet team created (id=flt_b314ea189aa6)
 boxes sleep after 5 idle minutes
 ```
 
-The clock starts when the **last connection** into the box goes away. A
+The clock runs from the **last thing that happened to the box**, not from
+the moment the last client left: a box that came up a minute ago has not
+been idle for five minutes, whatever the clients did in between. A
 connection that arrives before the clock runs out cancels it: a box
 somebody is using does not sleep.
+
+So a box sleeps when **nobody is connected to it and nothing has happened
+to it for as long as the fleet allows**. What counts as "something
+happened" is what the machine knows: the box came up, it could not be
+started, it went to sleep, somebody connected to it. A box the machine
+has never heard of is asleep too — there is nothing running behind it.
 
 A sleeping box is asleep, not gone. The next connection starts it
 again: the box boots again from its own rootfs — the files are where
@@ -920,7 +932,6 @@ WHEN                 KIND     MESSAGE
 2026-11-21T19:58:02Z running  the box came up
 2026-11-21T19:57:40Z created  the box was created
 ```
-
 A fleet that says nothing about idleness has boxes that never sleep:
 they run until they are deleted.
 
@@ -946,6 +957,11 @@ is somewhere it can run:
   platform waits for that machine to connect. A machine that is on its
   way back (restarting, or coming up after a reboot) is waited for: a
   box that is coming back is a box that is coming back.
+
+A box that moves is not asleep: it is being started on the machine it
+moved to, and that machine says whether it came up (`running`) or not
+(`error`). It is never `suspend` because it moved — a move happens
+because somebody asked for the box.
 
 The load of a machine is the bigger of its two shares: the CPUs the
 boxes ask for against the CPUs the machine has, and the memory against
@@ -1231,6 +1247,7 @@ then the bytes of that one client
 {"type":"hello","fleet":"team","host":"web-01","shared_fs":true,…}
 {"type":"welcome","node_id":"nod_x","gateway":"127.0.0.1:8443","box_cpus":2,"box_memory_mib":1024,"idle_seconds":300}
 {"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80,"idle_seconds":300}
+{"type":"start","box_id":"box_y","box":"web","idle_seconds":300}
 {"type":"published","id":"pub-x"}
 {"type":"unassign","id":"pub-x"}
 {"type":"remove","box_id":"box_y","box":"web"}
@@ -1244,6 +1261,10 @@ long they may sit idle. The assign frame repeats the idle time, because
 that is the rule right now. The state frame is the machine saying where
 its box is — `running`, `suspend` or `error` — and why, when there is a
 why.
+
+The start frame is the platform saying that a box was made: a new box is
+not asleep, it is a machine that has to be booted. The machine starts it
+and says what happened in the state frame.
 
 The hello frame says where the machine keeps its boxes: `shared_fs` is
 true when the fleet directory is on JuiceFS. The platform uses it to keep

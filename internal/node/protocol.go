@@ -14,6 +14,7 @@
 //
 //	node -> platform:  {"type":"hello","fleet":"team","host":"web-01",…}
 //	platform -> node:  {"type":"welcome","node_id":"nod_x","fleet":"team","gateway":"host:port"}
+//	platform -> node:  {"type":"start","box_id":"box_y","box":"web"}
 //	platform -> node:  {"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80,"idle_seconds":300}
 //	node -> platform:  {"type":"published","id":"pub-x"}
 //	platform -> node:  {"type":"unassign","id":"pub-x"}
@@ -50,6 +51,12 @@ const (
 	TypeWelcome = "welcome"
 	// TypeAssign asks the node to publish a port.
 	TypeAssign = "assign"
+	// TypeStart asks the node to start a box.
+	//
+	// It is what the platform sends when a box is made: a new box is
+	// not asleep, it is a machine that has to be booted. No port is
+	// named — nothing is being published yet.
+	TypeStart = "start"
 	// TypePublished says the node published it.
 	TypePublished = "published"
 	// TypeUnassign tells the node to stop publishing.

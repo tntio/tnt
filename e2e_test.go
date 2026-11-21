@@ -336,7 +336,7 @@ func (e *e2e) listBoxes() {
 	if code != 0 {
 		e.t.Fatalf("列沙箱失败 (exit=%d)\n%s\n%s", code, out, errOut)
 	}
-	for _, want := range []string{"NAME", "STATE", "FLEET", "NODE", "web", "suspend", "team"} {
+	for _, want := range []string{"NAME", "STATE", "FLEET", "NODE", "web", "running", "team"} {
 		if !strings.Contains(out, want) {
 			e.t.Errorf("沙箱列表里没有 %q:\n%s", want, out)
 		}

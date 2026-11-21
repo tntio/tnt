@@ -10,7 +10,7 @@
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
-    并且 输出应该包含 state=suspend
+    并且 输出应该包含 state=running
 
   场景: 同名沙箱不能重复创建
     假如 我已经登录了 token tok_abc
@@ -29,7 +29,7 @@
     并且 输出应该包含 STATE
     并且 输出应该包含 web
     并且 输出应该包含 api
-    并且 输出应该包含 suspend
+    并且 输出应该包含 running
 
   场景: 没有沙箱时列出空列表
     假如 我已经登录了 token tok_abc
@@ -52,7 +52,7 @@
     当 我执行 "tnt box list --json"
     那么 退出码应该是 0
     并且 输出应该包含 "name": "web"
-    并且 输出应该包含 "state": "suspend"
+    并且 输出应该包含 "state": "running"
 
   场景: 沙箱的事件
     假如 我已经登录了 token tok_abc

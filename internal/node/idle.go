@@ -15,13 +15,17 @@ const stopTimeout = 30 * time.Second
 
 // IdleKeeper puts the boxes nobody is using to sleep.
 //
-// A box that nobody has connected to for a while is stopped: the
-// container goes down, and the box's files stay where they are. The next
-// connection starts it again — the box is asleep, not gone.
+// A box sleeps when **nobody is connected to it and nothing has happened
+// to it for as long as the fleet allows**. The clock runs from the last
+// thing that happened — the box came up, it failed, it went to sleep —
+// not from the moment the last client left: a box that was used a minute
+// ago has not been idle for five minutes.
 //
-// The keeper counts the connections into each box. The last connection
-// to close starts the clock; a connection that arrives before the clock
-// runs out cancels it.
+// A box with no events at all is asleep too. There is nothing running
+// behind it, so there is nothing to keep awake.
+//
+// The keeper counts the connections into each box and is told when
+// something happens to one.
 //
 // The length of the clock is the fleet's answer: the platform says how
 // long a box of that fleet may sleep, and the machine is told.
@@ -45,6 +49,14 @@ type idleBox struct {
 	timeout time.Duration
 	// connections is the number of connections into the box.
 	connections int
+	// lastEvent is when something last happened to the box.
+	//
+	// It is what the clock runs from: a box that was used a minute ago
+	// has not been idle for five minutes.
+	lastEvent time.Time
+	// slept says the keeper has put the box to sleep. It is not news
+	// again until somebody uses the box.
+	slept bool
 	// timer is the clock that stops the box when it falls idle.
 	timer *time.Timer
 }
@@ -66,6 +78,10 @@ func NewIdleKeeper(stop func(ctx context.Context, box string) error, logf func(f
 //
 // It is the fleet's answer, and it arrives with the publish: the
 // platform tells the machine how long the boxes of that fleet may sleep.
+//
+// It does not start the clock. The clock runs from the last thing that
+// happened to the box, and that is not known yet: the machine is about
+// to start the box and to say so.
 func (k *IdleKeeper) Timeout(box string, timeout time.Duration) {
 	if k == nil || box == "" {
 		return
@@ -74,11 +90,32 @@ func (k *IdleKeeper) Timeout(box string, timeout time.Duration) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
-	b := k.boxFor(box)
-	b.timeout = timeout
+	k.boxFor(box).timeout = timeout
+}
 
-	// A box that is being waited for does not fall asleep.
-	if timeout > 0 && b.connections == 0 {
+// Event says that something happened to a box.
+//
+// It is what the machine reports when a box comes up, when it could not
+// be started, and when it goes to sleep. The clock runs from here: a box
+// that just came up is not a box that has been idle for an hour.
+func (k *IdleKeeper) Event(box string) {
+	if k == nil || box == "" {
+		return
+	}
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	b := k.boxFor(box)
+	b.lastEvent = time.Now()
+
+	// A box that is asleep stays asleep until somebody uses it. The
+	// machine saying so again is not news.
+	if b.slept {
+		return
+	}
+
+	if b.connections == 0 {
 		k.arm(b, box)
 	}
 }
@@ -100,6 +137,8 @@ func (k *IdleKeeper) Connected(box string) {
 		b.timer.Stop()
 		b.timer = nil
 	}
+	// The box is awake now, whatever it was before.
+	b.slept = false
 }
 
 // Disconnected says a connection into the box has gone.
@@ -164,13 +203,42 @@ func (k *IdleKeeper) boxFor(box string) *idleBox {
 
 // arm starts the clock on a box that is idle.
 //
+// The clock runs from the last thing that happened to the box: what is
+// left of the fleet's idle time, and no more. A box with no events at
+// all has been idle for as long as anyone knows — there is nothing
+// running behind it — so it goes to sleep at once.
+//
 // The caller holds the lock.
 func (k *IdleKeeper) arm(b *idleBox, box string) {
 	if b.timer != nil {
 		b.timer.Stop()
+		b.timer = nil
 	}
-	timeout := b.timeout
-	b.timer = time.AfterFunc(timeout, func() {
+	if b.timeout <= 0 {
+		// The fleet says these boxes never sleep.
+		return
+	}
+	if b.connections > 0 {
+		// Somebody is in it.
+		return
+	}
+	if b.slept {
+		// It is already asleep. Nothing to do until somebody uses it.
+		return
+	}
+
+	delay := b.timeout
+	if b.lastEvent.IsZero() {
+		// Nothing has happened to this box that the machine knows of.
+		delay = 0
+	} else {
+		delay -= time.Since(b.lastEvent)
+		if delay < 0 {
+			delay = 0
+		}
+	}
+
+	b.timer = time.AfterFunc(delay, func() {
 		k.sleep(box)
 	})
 }
@@ -190,7 +258,12 @@ func (k *IdleKeeper) sleep(box string) {
 		k.mu.Unlock()
 		return
 	}
-	delete(k.boxes, box)
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	// The box is asleep now. It stays that way until somebody uses it.
+	b.slept = true
 	timeout := b.timeout
 	k.mu.Unlock()
 
@@ -199,6 +272,11 @@ func (k *IdleKeeper) sleep(box string) {
 		defer cancel()
 		if err := k.stop(ctx, box); err != nil {
 			k.logf("could not put the box %s to sleep: %v", box, err)
+			// The box is still running: it did not sleep, so it must
+			// not be treated as asleep.
+			k.mu.Lock()
+			b.slept = false
+			k.mu.Unlock()
 			return
 		}
 	}
