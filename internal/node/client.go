@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -16,6 +17,13 @@ import (
 //
 // A moment, so a platform that is down does not turn into a spin.
 const reconnectWait = 2 * time.Second
+
+// removeTimeout is how long a box that is being taken away may take.
+//
+// A box is stopped and its files are removed; that is work, and it is
+// work that must not go on forever. A box that cannot be taken away in
+// this time is a box the machine reports as still being there.
+const removeTimeout = 30 * time.Second
 
 // Client is a machine's side of the control channel.
 //
@@ -51,6 +59,11 @@ type Client struct {
 
 	// Logf writes a line to the log. nil means no logging.
 	Logf func(format string, args ...any)
+
+	// removing counts the boxes that are being taken away. The machine
+	// waits for them before it goes: a box that is half removed is
+	// worse than a machine that took a moment longer to stop.
+	removing sync.WaitGroup
 }
 
 // Run holds the control connection open, until the context is cancelled.
@@ -152,7 +165,7 @@ func (c *Client) session(ctx context.Context) error {
 		case TypeUnassign:
 			c.unassign(msg)
 		case TypeRemove:
-			c.removeBox(ctx, msg)
+			c.removeBox(msg)
 		case TypePing:
 			c.reply(conn, Message{Type: TypePong})
 		default:
@@ -215,15 +228,33 @@ func (c *Client) unassign(msg Message) {
 //
 // The platform says so when a box is deleted: the machine stops the box
 // and takes its files away with it.
-func (c *Client) removeBox(ctx context.Context, msg Message) {
+//
+// The removal runs on its own. A box takes a moment to stop, and the
+// control channel must not be held still while it does: other boxes are
+// still being served. It also runs on the machine's own context, not
+// the connection's: a box that is being deleted is deleted even if the
+// connection drops in the middle of it.
+func (c *Client) removeBox(msg Message) {
 	if c.Sandbox == nil {
 		return
 	}
-	if err := c.Sandbox.Remove(ctx, msg.BoxID); err != nil {
-		c.logf("could not take the box %s away: %v", msg.Box, err)
-		return
-	}
-	c.logf("removed the box %s", msg.Box)
+
+	name := msg.Box
+	box := msg.BoxID
+
+	c.removing.Add(1)
+	go func() {
+		defer c.removing.Done()
+
+		ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+		defer cancel()
+
+		if err := c.Sandbox.Remove(ctx, box); err != nil {
+			c.logf("could not take the box %s away: %v", name, err)
+			return
+		}
+		c.logf("removed the box %s", name)
+	}()
 }
 
 // reply sends one frame back to the platform.
@@ -243,6 +274,10 @@ func (c *Client) Close() {
 	if c.Publisher != nil {
 		c.Publisher.Close()
 	}
+
+	// The boxes that are being taken away are waited for: the machine
+	// does not go while a container is half stopped.
+	c.removing.Wait()
 
 	// A stand-in sandbox holds its listeners in this process, and they
 	// go with it. A podman sandbox has nothing to close: its containers

@@ -149,6 +149,10 @@ func TestRunArgv_一号进程是rootfs自己的init(t *testing.T) {
 	if !strings.Contains(joined, "--network bridge") {
 		t.Errorf("the box is not on the bridge: %s", joined)
 	}
+	// A box is a machine: it is asked to stop before it is killed.
+	if !strings.Contains(joined, "--stop-signal=SIGTERM") {
+		t.Errorf("the box is not asked to stop: %s", joined)
+	}
 	if !strings.Contains(joined, "--cpus=2") || !strings.Contains(joined, "--memory=512m") {
 		t.Errorf("the limits are not in the command: %s", joined)
 	}

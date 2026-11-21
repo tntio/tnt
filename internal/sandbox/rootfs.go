@@ -3,11 +3,14 @@ package sandbox
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 // checkInit refuses a rootfs that has no init.
@@ -125,6 +128,11 @@ func resolveInRootfs(rootfs, path string) (string, error) {
 // changes afterwards does not reach into a box that is already running.
 // The copy is staged and published with a rename, so an interrupted copy
 // never leaves half a rootfs behind.
+//
+// The copy is labeled for the container runtime afterwards. A file the
+// machine wrote carries the label of the machine's filesystem, and the
+// runtime cannot use that: SELinux denies the box's own first process,
+// and the error it gives says nothing about labels at all.
 func materialize(template, dest string) error {
 	if _, err := os.Stat(dest); err == nil {
 		return nil
@@ -146,7 +154,51 @@ func materialize(template, dest string) error {
 		os.RemoveAll(staging)
 		return fmt.Errorf("publish the rootfs: %w", err)
 	}
+	if err := labelForRuntime(dest); err != nil {
+		// The files are no good to the runtime as they are, so
+		// they go away: the next attempt copies them again and
+		// tries the labels once more.
+		os.RemoveAll(dest)
+		return err
+	}
 	return nil
+}
+
+// runtimeLabel is the SELinux type the container runtime wants on a
+// box's files.
+const runtimeLabel = "container_file_t"
+
+// labelForRuntime labels a box's files for the container runtime.
+//
+// A rootfs that an operator untarred carries the labels of the machine
+// it was untarred on — var_lib_t and the like. The runtime cannot use
+// those: with SELinux enforcing, the container's own init is denied, and
+// all the operator is told is "Permission denied".
+//
+// Nothing is done on a machine without SELinux: the files are already as
+// the runtime wants them there.
+func labelForRuntime(dir string) error {
+	if !selinuxOn() {
+		return nil
+	}
+
+	out, err := exec.Command("chcon", "-R", "-t", runtimeLabel, dir).CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return fmt.Errorf("this machine has SELinux, but there is no chcon to label the box's files with — install policycoreutils, or label the fleet directory yourself: chcon -Rt %s %s", runtimeLabel, dir)
+	}
+	return fmt.Errorf("label the box's files for the container runtime: %w: %s", err, strings.TrimSpace(string(out)))
+}
+
+// selinuxOn says whether this machine has SELinux.
+//
+// The kernel's SELinux filesystem is what is asked about, not the
+// distribution: a machine may have the tools and no policy.
+func selinuxOn() bool {
+	_, err := os.Stat("/sys/fs/selinux")
+	return err == nil
 }
 
 // copyTree copies a rootfs.

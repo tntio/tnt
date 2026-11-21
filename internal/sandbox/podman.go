@@ -23,6 +23,14 @@ const DefaultBinary = "podman"
 // not be run for each of them.
 const livenessTTL = 2 * time.Second
 
+// stopGrace is how long a box is given to stop before it is killed.
+//
+// A box is a machine, and a machine is asked to stop before it is
+// killed. Two seconds is enough for an init to shut its services down,
+// and short enough that the machine is not held up by a box that is
+// going away.
+const stopGrace = "2"
+
 // Options configures the podman sandbox.
 type Options struct {
 	// Binary is the podman CLI. Empty means DefaultBinary.
@@ -165,13 +173,19 @@ func (m *Manager) Refresh(name string) {
 }
 
 // Remove stops the box and takes its files away.
+//
+// The container goes first. Its files are the container's rootfs: taking
+// them away while it still runs would leave a machine with no
+// filesystem, and that is worse than a machine that is still there.
 func (m *Manager) Remove(ctx context.Context, name string) error {
 	b := m.boxFor(name)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	m.removeContainer(ctx, b.name)
+	if err := m.removeContainer(ctx, b.name); err != nil {
+		return err
+	}
 
 	// The box's files go with it: a box that is deleted is not a box.
 	if err := os.RemoveAll(b.dir); err != nil {
@@ -259,11 +273,24 @@ func (m *Manager) inspect(ctx context.Context, name string) (running bool, ip st
 
 // removeContainer takes a container away.
 //
-// It is best-effort: a container that is already gone is not an error.
-func (m *Manager) removeContainer(ctx context.Context, name string) {
-	if out, err := m.podman(ctx, "rm", "-f", name); err != nil {
-		m.logf("no container %s to remove: %v: %s", name, err, strings.TrimSpace(string(out)))
+// It waits only a moment before it kills the box: a container whose
+// first process is an init does not stop for a signal it has no
+// handler for, and podman's own patience is ten seconds. A box that is
+// being deleted is not worth ten seconds of the machine's time.
+//
+// A container that is already gone is not an error: the box is gone,
+// which is what was asked for.
+func (m *Manager) removeContainer(ctx context.Context, name string) error {
+	out, err := m.podman(ctx, "rm", "-f", "-t", stopGrace, name)
+	if err == nil {
+		return nil
 	}
+	// The container may already be gone — from an earlier attempt, or
+	// from a machine that was restarted. That is not a failure.
+	if strings.Contains(string(out), "no such container") {
+		return nil
+	}
+	return fmt.Errorf("take the container %s away: %w: %s", name, err, strings.TrimSpace(string(out)))
 }
 
 // rootless says whether the runtime is a rootless one.
@@ -305,6 +332,10 @@ func (b *box) remember(ip string) {
 //   - `--name`: the container's name, derived from the box's.
 //   - `--rootfs`: the box's own copy of the fleet's rootfs. The box has
 //     no image: the rootfs *is* its filesystem.
+//   - `--stop-signal=SIGTERM`: the box is a machine, and a machine is
+//     asked to stop before it is killed. The init is the one that gets
+//     the signal, and it is the one that can shut the box's services
+//     down.
 //   - `/sbin/init`: the container's first process — always the rootfs's
 //     own init.
 //
@@ -323,7 +354,7 @@ func runArgv(name, rootfs string, cpus, memoryMiB int) []string {
 	if memoryMiB > 0 {
 		args = append(args, "--memory="+strconv.Itoa(memoryMiB)+"m")
 	}
-	args = append(args, "--network", "bridge")
+	args = append(args, "--network", "bridge", "--stop-signal=SIGTERM")
 	args = append(args, "--rootfs", rootfs)
 	return append(args, initBinary)
 }

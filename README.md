@@ -668,6 +668,17 @@ does not change when another port of it is wanted.
 of its own, and the machine cannot route into it. Both are checked before
 the node starts, and both say what is wrong.
 
+**On a machine with SELinux.** A rootfs that an operator untarred carries
+the labels of the machine it was untarred on, and the container runtime
+cannot use those: SELinux denies the box's own first process, and all
+the operator is told is `Permission denied`. So the machine labels each
+box's files for the runtime when it copies them. Nothing has to be done
+by hand; a machine without SELinux is left alone.
+
+**Stopping a box.** A box is asked to stop before it is killed: the init
+is sent `SIGTERM` and given a moment to shut its services down. A box
+that is deleted leaves no container and no files behind.
+
 The fleet directory holds the rootfs every box is made from:
 
 ```
