@@ -92,3 +92,38 @@
     并且 错误输出应该包含 401
     并且 错误输出应该包含 err=invalid_token
     当 我停止它
+
+  场景: 安静模式不记请求
+    假如 我启动 "tnt server --addr 127.0.0.1:0 --quiet"
+    那么 平台 API 服务器已就绪
+    当 我清空输出
+    并且 我执行 "tnt auth login"
+    那么 退出码应该是 0
+    并且 错误输出不应该包含 POST /api/v1/auth/tokens
+    当 我停止它
+
+  场景: 节点通道可以换地址
+    假如 我启动 "tnt server --addr 127.0.0.1:0 --node-addr 127.0.0.1:0"
+    那么 平台 API 服务器已就绪
+    并且 输出应该包含 node channel: 127.0.0.1:
+    当 我停止它
+
+  场景: 平台告诉节点通道在哪里
+    假如 我启动 "tnt server --addr 127.0.0.1:0"
+    那么 平台 API 服务器已就绪
+    当 平台报的节点通道地址和服务器说的一样
+    当 我停止它
+
+  场景: token 可以换成客户端证书
+    假如 我已经登录了 token tok_abc
+    当 token 可以换成客户端证书
+
+  场景: 服务器可以指定自己的状态文件
+    假如 我启动 "tnt server --addr 127.0.0.1:0 --state <dir>/other-state.json"
+    那么 平台 API 服务器已就绪
+    并且 输出应该包含 other-state.json
+    当 我清空输出
+    并且 我执行 "tnt auth login"
+    那么 退出码应该是 0
+    并且 状态文件 <dir>/other-state.json 里有账号
+    当 我停止它

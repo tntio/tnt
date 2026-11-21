@@ -58,3 +58,19 @@
     当 我执行 "tnt fleet node"
     那么 退出码应该是 1
     并且 错误输出应该包含 not connected to a fleet
+
+  场景: 重复接入还是同一台机器
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    当 重复接入机群 team 还是同一台机器
+
+  场景: 离开机群之后可以再接入
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 我把机器接入机群 team
+    当 我执行 "tnt fleet disconnect"
+    那么 退出码应该是 0
+    当 我清空输出
+    并且 我执行 "tnt fleet connect --fleet team"
+    那么 退出码应该是 0
+    并且 输出应该包含 Connected to fleet team as node

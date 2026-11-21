@@ -56,6 +56,11 @@
     那么 退出码应该是 2
     并且 错误输出应该包含 unknown flag
 
+  场景: 输出格式只认 text 和 json
+    当 我执行 "tnt box list --output xml"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 --output must be text or json
+
   场景: server 命令的监听地址不合法
     当 我执行 "tnt server --addr not-an-address"
     那么 退出码应该是 1

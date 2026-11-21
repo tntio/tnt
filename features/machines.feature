@@ -60,3 +60,31 @@
     当 我执行 "tnt fleet disconnect"
     那么 退出码应该是 1
     并且 错误输出应该包含 not connected to a fleet
+
+  场景: 沙箱落在最闲的机器上
+    假如 我已经登录了 token tok_abc
+    并且 我创建了空机群 team
+    并且 我给机群 team 加两台机器
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt box create api"
+    那么 退出码应该是 0
+    并且 两台机器上的沙箱数一样
+
+  场景: 掉线的机器不再接活
+    假如 我已经登录了 token tok_abc
+    并且 我创建了空机群 team
+    并且 我给机群 team 加两台机器
+    并且 我把机群 team 里的机器 machine-a 标记为掉线
+    当 我执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 沙箱没有落在掉线的机器上
+
+  场景: 机群里的机器全部掉线就建不了沙箱
+    假如 我已经登录了 token tok_abc
+    并且 我创建了空机群 team
+    并且 我给机群 team 加两台机器
+    并且 我把机群 team 里的机器 machine-a 标记为掉线
+    并且 我把机群 team 里的机器 machine-b 标记为掉线
+    当 我执行 "tnt box create web"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 no machine is serving fleet

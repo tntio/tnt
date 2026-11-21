@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -60,6 +61,54 @@ func TestLoad_半个CA报错(t *testing.T) {
 	}
 	if _, err := Load(dir); err == nil {
 		t.Fatal("half an authority should have been an error")
+	}
+}
+
+// TestLoad_同时创建只有一个权威 is the race that breaks the gateway.
+//
+// The platform server and the gateway share one directory, and both may
+// want an authority at the same moment. Two authorities would not trust
+// each other: the client would be handed one and the gateway would serve
+// a certificate signed by the other.
+func TestLoad_同时创建只有一个权威(t *testing.T) {
+	dir := t.TempDir()
+
+	const workers = 8
+	var wg sync.WaitGroup
+	results := make([]*Authority, workers)
+	errs := make([]error, workers)
+
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			results[i], errs[i] = Load(dir)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i := range results {
+		if errs[i] != nil {
+			t.Fatalf("worker %d failed: %v", i, errs[i])
+		}
+	}
+
+	for i := 1; i < workers; i++ {
+		if !bytes.Equal(results[0].PEM(), results[i].PEM()) {
+			t.Fatalf("worker %d got a different authority than worker 0", i)
+		}
+	}
+
+	// And the files on disk are the ones everybody agreed on.
+	onDisk, err := os.ReadFile(filepath.Join(dir, certFile))
+	if err != nil {
+		t.Fatalf("read the certificate: %v", err)
+	}
+	if !bytes.Equal(results[0].PEM(), onDisk) {
+		t.Error("the authority in memory is not the one on disk")
 	}
 }
 

@@ -709,6 +709,12 @@ Both the platform and the gateway read the authority from the PKI directory
 next to the state file, which is what lets them agree on who is who. The
 gateway also needs the state file, because it looks the box up by owner.
 
+The authority is created **once**: the first process that needs it writes
+`ca.crt` and `ca.key`, and the others read them. The directory is claimed
+with a lock file while that happens, so the platform and the gateway can
+start at the same moment without ending up with two authorities that do not
+trust each other.
+
 Every tunnel gets a line in the gateway's log, and the account in it came
 from the certificate:
 
@@ -861,6 +867,7 @@ tnt/
 │   ├── boxfleet.feature     box and the fleet it lives in
 │   ├── cli.feature          Global conventions
 │   ├── api.feature          The platform API contract (fake API + fake gateway)
+│   ├── gateway.feature      The real gateway: the platform's certificate, the tunnel
 │   ├── fleet.feature        Fleets: create / list / join / delete / access (administrators)
 │   ├── server.feature       tnt server — the platform over real HTTP
 │   ├── machines.feature     The pool: machines, placement, leaving

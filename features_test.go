@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -435,6 +436,14 @@ func ensureFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fake
 // the platform owns that file, and the scenarios that are about the
 // connection itself — node.feature — use the real thing.
 func ensureMachine(st *scenarioState, fleet string) error {
+	// The machine is this host: the platform knows a machine by the fleet
+	// and the host name, so the scenarios that use the real connection
+	// land on the same node.
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = "machine-1"
+	}
+
 	st.mu.Lock()
 	st.nodeSeq++
 	seq := st.nodeSeq
@@ -450,12 +459,36 @@ func ensureMachine(st *scenarioState, fleet string) error {
 					return // the pool already has a machine
 				}
 			}
-			// The machine is this host: the platform knows a machine by
-			// the fleet and the host name, so the scenarios that use the
-			// real connection land on the same node.
-			host, err := os.Hostname()
-			if err != nil || host == "" {
-				host = fmt.Sprintf("machine-%d", seq)
+			state.Nodes = append(state.Nodes, store.Node{
+				ID:       fmt.Sprintf("nod_test-%d", seq),
+				Fleet:    f.ID,
+				Host:     host,
+				State:    "ready",
+				LastSeen: time.Now().UTC().Format(time.RFC3339),
+			})
+		}
+	})
+}
+
+// addMachine puts a machine with the given host into the fleet.
+//
+// It is the operator's move: a pool with two machines is written into the
+// platform's file, the way an administrator would do it.
+func addMachine(st *scenarioState, fleet, host string) error {
+	st.mu.Lock()
+	st.nodeSeq++
+	seq := st.nodeSeq
+	st.mu.Unlock()
+
+	return editState(st.statePath, func(state *stateFile) {
+		for _, f := range state.Fleets {
+			if f.Name != fleet {
+				continue
+			}
+			for _, n := range state.Nodes {
+				if n.Fleet == f.ID && n.Host == host {
+					return // the pool already has this machine
+				}
 			}
 			state.Nodes = append(state.Nodes, store.Node{
 				ID:       fmt.Sprintf("nod_test-%d", seq),
@@ -464,6 +497,25 @@ func ensureMachine(st *scenarioState, fleet string) error {
 				State:    "ready",
 				LastSeen: time.Now().UTC().Format(time.RFC3339),
 			})
+		}
+	})
+}
+
+// markNodeLost takes a machine out of service.
+//
+// The connection is gone — the node keeps its identity, but the platform
+// does not put new work on it.
+func markNodeLost(st *scenarioState, fleet, host string) error {
+	return editState(st.statePath, func(state *stateFile) {
+		for _, f := range state.Fleets {
+			if f.Name != fleet {
+				continue
+			}
+			for i := range state.Nodes {
+				if state.Nodes[i].Fleet == f.ID && state.Nodes[i].Host == host {
+					state.Nodes[i].State = "lost"
+				}
+			}
 		}
 	})
 }
@@ -537,6 +589,16 @@ type scenarioState struct {
 	// fakeGateway makes the CLI open tunnels through the fake gateway,
 	// so the SNI and the request frame can be looked at.
 	fakeGateway bool
+	// gatewayAddr is the address of the **real** gateway the scenario
+	// started. When it is set the CLI talks to that one instead of
+	// starting its own, so the whole path — the platform's certificate,
+	// the mutual handshake, the tunnel — runs for real.
+	gatewayAddr string
+	// stopGateway stops the real gateway. It is separate from stop,
+	// because a scenario may have both a gateway and a command running.
+	stopGateway func()
+	// running says whether the background command is still alive.
+	running bool
 	// discard sends the command output nowhere. Used by setup steps whose
 	// output would otherwise pollute the assertions that follow.
 	discard bool
@@ -737,11 +799,17 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 			st.mu.Lock()
 			st.stop = cancel
+			// The command may print nothing of its own — the buffer can
+			// already hold the banner of something else — so what is
+			// waited for is *new* output, not any output.
+			before := st.stdout.Len()
+			st.running = true
 			st.mu.Unlock()
 
 			go func() {
 				code := runCLI(runCtx, st, cmd, apiURL, gw, gwTLS)
 				st.mu.Lock()
+				st.running = false
 				if !st.done {
 					st.exitCode = code
 					st.done = true
@@ -751,7 +819,11 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 			deadline := time.Now().Add(3 * time.Second)
 			for time.Now().Before(deadline) {
-				if strings.Contains(st.out(), "\n") {
+				st.mu.Lock()
+				grown := st.stdout.Len() > before
+				running := st.running
+				st.mu.Unlock()
+				if grown || !running {
 					break
 				}
 				time.Sleep(10 * time.Millisecond)
@@ -767,6 +839,213 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			st.mu.Unlock()
 			if stop != nil {
 				stop()
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我启动真网关$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// The real gateway, in this process, on a port the
+			// operating system picks. The client will talk to it over
+			// TLS with the certificate the platform issued, so the whole
+			// path runs for real.
+			runCtx, cancel := context.WithCancel(ctx)
+
+			st.mu.Lock()
+			st.stopGateway = cancel
+			st.mu.Unlock()
+
+			go func() {
+				runCLI(runCtx, st, "tnt gateway --addr 127.0.0.1:0", apiURL, gw, gwTLS)
+			}()
+
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				if addr := addressAfter(st.out(), "tnt gateway listening on "); addr != "" {
+					st.mu.Lock()
+					st.gatewayAddr = addr
+					st.mu.Unlock()
+					return ctx, nil
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			return ctx, fmt.Errorf("the gateway did not report its address:\n%s", st.out())
+		})
+
+		sc.Step(`^我停止网关$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			st.mu.Lock()
+			stop := st.stopGateway
+			st.stopGateway = nil
+			st.gatewayAddr = ""
+			st.mu.Unlock()
+			if stop != nil {
+				stop()
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^网关已经报出自己的地址$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			st.mu.Lock()
+			addr := st.gatewayAddr
+			st.mu.Unlock()
+			if addr == "" {
+				return ctx, fmt.Errorf("the gateway did not report its address:\n%s", st.out())
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^没有证书的连接应该被网关拒绝$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			st.mu.Lock()
+			addr := st.gatewayAddr
+			st.mu.Unlock()
+			if addr == "" {
+				return ctx, fmt.Errorf("no gateway is running")
+			}
+
+			// A client with no certificate. The gateway asks for one and
+			// checks it against the platform's authority, so this
+			// connection is not a connection at all.
+			conn, err := tls.Dial("tcp", addr, &tls.Config{
+				InsecureSkipVerify: true,
+				ServerName:         "web.tnthub.app",
+				MinVersion:         tls.VersionTLS12,
+			})
+			if err != nil {
+				return ctx, nil // refused during the handshake
+			}
+			defer conn.Close()
+
+			// TLS 1.3 finishes the client's handshake before the server
+			// has looked at the certificate, so the refusal may only
+			// arrive with the first byte.
+			conn.SetDeadline(time.Now().Add(3 * time.Second))
+			conn.Write([]byte("TNT/1 port=22\n"))
+			buf := make([]byte, 1)
+			if _, err := conn.Read(buf); err != nil {
+				return ctx, nil // refused
+			}
+			return ctx, fmt.Errorf("the gateway accepted a connection without a certificate")
+		})
+
+		sc.Step(`^token 可以换成客户端证书$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			cred, err := (&credential.Store{Path: filepath.Join(st.credDir, "credentials.json")}).Load()
+			if err != nil {
+				return ctx, err
+			}
+
+			st.mu.Lock()
+			endpoint := st.endpoint
+			st.mu.Unlock()
+
+			// The token is traded for a certificate here, once, at the
+			// platform. The certificate is what the gateway sees.
+			req, err := http.NewRequest(http.MethodPost, endpoint+"/auth/certificates", nil)
+			if err != nil {
+				return ctx, err
+			}
+			req.Header.Set("Authorization", "Bearer "+cred.Token)
+
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return ctx, err
+			}
+			defer resp.Body.Close()
+
+			raw, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return ctx, err
+			}
+			if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+				return ctx, fmt.Errorf("the certificate exchange answered %d: %s", resp.StatusCode, raw)
+			}
+
+			var issued struct {
+				Certificate string `json:"certificate"`
+				PrivateKey  string `json:"private_key"`
+				CA          string `json:"ca"`
+			}
+			if err := json.Unmarshal(raw, &issued); err != nil {
+				return ctx, fmt.Errorf("parse the certificate: %v\n%s", err, raw)
+			}
+			if issued.Certificate == "" || issued.PrivateKey == "" || issued.CA == "" {
+				return ctx, fmt.Errorf("the platform did not issue a whole certificate: %s", raw)
+			}
+
+			// The certificate says who the account is: that is what the
+			// gateway reads.
+			block, _ := pem.Decode([]byte(issued.Certificate))
+			if block == nil {
+				return ctx, fmt.Errorf("the certificate is not PEM")
+			}
+			leaf, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				return ctx, err
+			}
+			if leaf.Subject.CommonName == "" {
+				return ctx, fmt.Errorf("the certificate does not say who the account is")
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^状态文件 (.*) 里有账号$`, func(ctx context.Context, path string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			path = strings.ReplaceAll(path, "<dir>", st.credDir)
+			path = strings.ReplaceAll(path, "<state>", st.statePath)
+
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return ctx, fmt.Errorf("read the state file: %v", err)
+			}
+			var state stateFile
+			if err := json.Unmarshal(raw, &state); err != nil {
+				return ctx, fmt.Errorf("parse the state file: %v", err)
+			}
+			if len(state.Users) == 0 {
+				return ctx, fmt.Errorf("the state file holds no account:\n%s", raw)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^平台报的节点通道地址和服务器说的一样$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			st.mu.Lock()
+			endpoint := st.endpoint
+			said := addressAfter(st.stdout.String(), "node channel: ")
+			st.mu.Unlock()
+
+			// The node asks the platform where the channel is. The answer
+			// has to be the address the server is serving.
+			resp, err := http.Get(endpoint + "/nodes/channel")
+			if err != nil {
+				return ctx, err
+			}
+			defer resp.Body.Close()
+
+			raw, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return ctx, err
+			}
+			if resp.StatusCode != http.StatusOK {
+				return ctx, fmt.Errorf("the platform answered %d: %s", resp.StatusCode, raw)
+			}
+			var info struct {
+				Address string `json:"address"`
+			}
+			if err := json.Unmarshal(raw, &info); err != nil {
+				return ctx, fmt.Errorf("parse the answer: %v\n%s", err, raw)
+			}
+			if info.Address == "" {
+				return ctx, fmt.Errorf("the platform did not report a node channel: %s", raw)
+			}
+			if said != "" && info.Address != said {
+				return ctx, fmt.Errorf("the platform says the node channel is %q, the server says %q", info.Address, said)
 			}
 			return ctx, nil
 		})
@@ -1213,6 +1492,36 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
+		sc.Step(`^重复接入机群 (.*) 还是同一台机器$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			// The first join registers the machine.
+			runCLI(ctx, st, "tnt fleet connect --fleet "+name, apiURL, gw, gwTLS)
+			st.mu.Lock()
+			first := st.stdout.String()
+			st.stdout.Reset()
+			st.stderr.Reset()
+			st.mu.Unlock()
+
+			// The second join is the same machine: the platform knows it
+			// by the fleet and the host name, so it is the same node
+			// coming back, not a second one.
+			runCLI(ctx, st, "tnt fleet connect --fleet "+name, apiURL, gw, gwTLS)
+			st.mu.Lock()
+			second := st.stdout.String()
+			st.mu.Unlock()
+
+			firstID := nodeIDFrom(first)
+			secondID := nodeIDFrom(second)
+			if firstID == "" || secondID == "" {
+				return ctx, fmt.Errorf("the join did not report a node id:\n%s\n%s", first, second)
+			}
+			if firstID != secondID {
+				return ctx, fmt.Errorf("the second join made a different node: %q then %q", firstID, secondID)
+			}
+			return ctx, nil
+		})
+
 		sc.Step(`^我给机群 (.*) 加一台机器$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			if err := ensureMachine(st, name); err != nil {
@@ -1226,6 +1535,68 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			// The machine leaves the pool: the platform forgets the node.
 			if err := removeMachine(st, name); err != nil {
 				return ctx, err
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我给机群 (.*) 加两台机器$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// Two machines in the pool, so the platform has to choose.
+			if err := addMachine(st, name, "machine-a"); err != nil {
+				return ctx, err
+			}
+			if err := addMachine(st, name, "machine-b"); err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我把机群 (.*) 里的机器 (.*) 标记为掉线$`, func(ctx context.Context, name, host string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// The connection is gone: the node keeps its identity, but
+			// the platform does not put new work on it.
+			if err := markNodeLost(st, name, host); err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^两台机器上的沙箱数一样$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			counts, err := boxesPerMachine(st)
+			if err != nil {
+				return ctx, err
+			}
+			if len(counts) != 2 {
+				return ctx, fmt.Errorf("the pool has %d machine(s), want 2", len(counts))
+			}
+			if counts[0] != counts[1] {
+				return ctx, fmt.Errorf("the machines carry %d and %d boxes — the work is not spread", counts[0], counts[1])
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^沙箱没有落在掉线的机器上$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			raw, err := os.ReadFile(st.statePath)
+			if err != nil {
+				return ctx, err
+			}
+			var state stateFile
+			if err := json.Unmarshal(raw, &state); err != nil {
+				return ctx, err
+			}
+			for _, n := range state.Nodes {
+				if n.State != "lost" {
+					continue
+				}
+				for _, b := range state.Boxes {
+					if b.Node == n.ID {
+						return ctx, fmt.Errorf("box %q was placed on the lost machine %q", b.Name, n.Host)
+					}
+				}
 			}
 			return ctx, nil
 		})
@@ -1346,6 +1717,12 @@ func runCLIAuto(ctx context.Context, st *scenarioState, cmd string) int {
 
 // runCLIWith is the shared body of the two runners above.
 func runCLIWith(ctx context.Context, st *scenarioState, cmd string, apiURL string, gw *fakeGateway, gwTLS *tls.Config, useEndpoint bool, quiet bool) int {
+	// A scenario may name a file in its own directory: the placeholders
+	// are filled in here, so the feature file does not have to know where
+	// the harness put things.
+	cmd = strings.ReplaceAll(cmd, "<dir>", st.credDir)
+	cmd = strings.ReplaceAll(cmd, "<state>", st.statePath)
+
 	fields := strings.Fields(cmd)
 	if len(fields) > 0 && fields[0] == "tnt" {
 		fields = fields[1:]
@@ -1355,6 +1732,7 @@ func runCLIWith(ctx context.Context, st *scenarioState, cmd string, apiURL strin
 	stdin := st.stdin
 	endpoint := st.endpoint
 	fakeGateway := st.fakeGateway
+	gatewayAddr := st.gatewayAddr
 	st.mu.Unlock()
 
 	if endpoint == "" {
@@ -1389,9 +1767,72 @@ func runCLIWith(ctx context.Context, st *scenarioState, cmd string, apiURL strin
 
 	if fakeGateway {
 		env.Dialer = &gateway.Dialer{Addr: gw.addr, TLSConfig: gwTLS}
+	} else if gatewayAddr != "" {
+		// The scenario started a real gateway, so the tunnel goes
+		// through it — over TLS, with the certificate the platform
+		// issued.
+		env.Gateway = gatewayAddr
 	}
 
 	return cli.Run(ctx, fields, env)
+}
+
+// nodeIDFrom reads the node id out of the join's output.
+func nodeIDFrom(out string) string {
+	const marker = "node "
+	i := strings.Index(out, marker)
+	if i < 0 {
+		return ""
+	}
+	rest := out[i+len(marker):]
+	if j := strings.IndexAny(rest, " \t\r\n"); j >= 0 {
+		rest = rest[:j]
+	}
+	return rest
+}
+
+// addressAfter reads the address a command printed after a marker.
+//
+// The server and the gateway print the address they are listening on, and
+// the port may have been left to the operating system — so it has to be
+// read back rather than assumed.
+func addressAfter(out, marker string) string {
+	i := strings.Index(out, marker)
+	if i < 0 {
+		return ""
+	}
+	addr := out[i+len(marker):]
+	if nl := strings.IndexAny(addr, "\r\n"); nl >= 0 {
+		addr = addr[:nl]
+	}
+	return strings.TrimSpace(addr)
+}
+
+// boxesPerMachine counts the boxes on every machine of the pool.
+func boxesPerMachine(st *scenarioState) ([]int, error) {
+	raw, err := os.ReadFile(st.statePath)
+	if err != nil {
+		return nil, err
+	}
+	var state stateFile
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return nil, err
+	}
+
+	counts := map[string]int{}
+	for _, n := range state.Nodes {
+		counts[n.ID] = 0
+	}
+	for _, b := range state.Boxes {
+		counts[b.Node]++
+	}
+
+	out := make([]int, 0, len(counts))
+	for _, c := range counts {
+		out = append(out, c)
+	}
+	sort.Ints(out)
+	return out, nil
 }
 
 // currentOSUser returns the name of the account running the test — the

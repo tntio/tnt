@@ -27,6 +27,11 @@
     那么 退出码应该是 0
     并且 服务 tnt-fleet 的单元文件应该包含 fleet node
 
+  场景: 平台服务的单元文件跑的是 server
+    当 我执行 "tnt server service install"
+    那么 退出码应该是 0
+    并且 服务 tnt-server 的单元文件应该包含 server --addr 127.0.0.1:8080
+
   场景: 安装网关服务
     当 我执行 "tnt gateway service install"
     那么 退出码应该是 0

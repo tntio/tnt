@@ -62,6 +62,27 @@ const (
 const (
 	certFile = "ca.crt"
 	keyFile  = "ca.key"
+	// lockFile claims the directory while an authority is being created.
+	lockFile = "ca.lock"
+)
+
+// How long a process waits for the authority to settle.
+//
+// The authority is created once, and more than one process may want it at
+// the same moment: the platform server issues the client certificates, the
+// gateway serves its own, and both read the same directory. So the first
+// one in creates it and the others wait for it to appear.
+const (
+	// createAttempts is how many times a process looks before it gives up.
+	createAttempts = 250
+	// createWait is how long a process waits between two looks.
+	createWait = 20 * time.Millisecond
+	// settleAttempts is how many times a process waits for the other half
+	// of an authority that is being written right now.
+	settleAttempts = 50
+	// staleLock is how long a claim on the directory may live before it
+	// is treated as abandoned.
+	staleLock = 30 * time.Second
 )
 
 // DirForState returns the PKI directory that belongs to a state file.
@@ -122,32 +143,81 @@ func ClientConfig(certificatePEM, keyPEM, authorityPEM []byte) (*tls.Config, err
 //
 // Creating it is the bootstrap: the first process that needs a certificate
 // makes the CA, and every process after that reads it. Half a CA — a
-// certificate without its key, or the other way round — is an error rather
-// than a reason to start over, because starting over would silently
-// invalidate every certificate already handed out.
+// certificate without its key, or the other way round — is not a reason to
+// start over, because starting over would silently invalidate every
+// certificate already handed out. It is a reason to wait: the other half is
+// probably being written right now.
 func Load(dir string) (*Authority, error) {
+	half := 0
+	for attempt := 0; attempt < createAttempts; attempt++ {
+		certPEM, keyPEM, err := readPair(dir)
+		switch {
+		case err == nil:
+			return parse(certPEM, keyPEM)
+		case errors.Is(err, errIncomplete):
+			// Somebody is halfway through writing it. Wait for them —
+			// but not forever: a half authority that stays half is broken.
+			half++
+			if half > settleAttempts {
+				return nil, incompleteAuthority(dir)
+			}
+			time.Sleep(createWait)
+			continue
+		case !errors.Is(err, os.ErrNotExist):
+			return nil, err
+		}
+
+		// Nothing there yet. Try to create it — but only one process may.
+		authority, err := create(dir)
+		if err != nil {
+			return nil, err
+		}
+		if authority != nil {
+			return authority, nil
+		}
+		// Somebody else holds the claim: wait for them to finish.
+		time.Sleep(createWait)
+	}
+
+	return nil, fmt.Errorf("the authority in %s did not settle", dir)
+}
+
+// incompleteAuthority says which half of the authority is missing.
+func incompleteAuthority(dir string) error {
 	certPath := filepath.Join(dir, certFile)
 	keyPath := filepath.Join(dir, keyFile)
+	if _, err := os.Stat(certPath); err == nil {
+		return fmt.Errorf("the authority in %s is incomplete — %s is missing", dir, keyPath)
+	}
+	if _, err := os.Stat(keyPath); err == nil {
+		return fmt.Errorf("the authority in %s is incomplete — %s is missing", dir, certPath)
+	}
+	return fmt.Errorf("the authority in %s is incomplete", dir)
+}
 
-	certPEM, certErr := os.ReadFile(certPath)
-	keyPEM, keyErr := os.ReadFile(keyPath)
+// errIncomplete means the directory holds half an authority: one of the
+// two files is there and the other is not.
+var errIncomplete = errors.New("the authority is incomplete")
+
+// readPair reads the certificate and the key out of dir.
+//
+// A missing file is os.ErrNotExist, so the caller can tell "nobody has
+// created it yet" from "it is broken".
+func readPair(dir string) ([]byte, []byte, error) {
+	certPEM, certErr := os.ReadFile(filepath.Join(dir, certFile))
+	keyPEM, keyErr := os.ReadFile(filepath.Join(dir, keyFile))
 
 	switch {
 	case certErr == nil && keyErr == nil:
-		return parse(certPEM, keyPEM)
+		return certPEM, keyPEM, nil
 	case certErr == nil || keyErr == nil:
-		missing := keyPath
-		if keyErr == nil {
-			missing = certPath
-		}
-		return nil, fmt.Errorf("the authority in %s is incomplete — %s is missing", dir, missing)
+		return nil, nil, errIncomplete
 	case !os.IsNotExist(certErr):
-		return nil, fmt.Errorf("read the authority certificate: %w", certErr)
+		return nil, nil, fmt.Errorf("read the authority certificate: %w", certErr)
 	case !os.IsNotExist(keyErr):
-		return nil, fmt.Errorf("read the authority key: %w", keyErr)
+		return nil, nil, fmt.Errorf("read the authority key: %w", keyErr)
 	}
-
-	return create(dir)
+	return nil, nil, os.ErrNotExist
 }
 
 // PEM returns the authority's certificate in PEM form.
@@ -233,7 +303,44 @@ func (a *Authority) issue(tmpl *x509.Certificate, ttl time.Duration) (*Issued, e
 }
 
 // create makes a new authority and writes it to dir.
+//
+// Creating it is a race, and a lost race is a broken system: the platform
+// hands the client one authority while the gateway serves a certificate
+// signed by the other, and the client stops trusting the gateway. So the
+// directory is claimed with a lock file — the first process in creates the
+// authority, the others wait for it and read it. Nobody writes over
+// anybody.
+//
+// A nil authority without an error means the claim was taken: the caller
+// looks again.
 func create(dir string) (*Authority, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create the pki directory: %w", err)
+	}
+
+	lockPath := filepath.Join(dir, lockFile)
+	lock, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if !os.IsExist(err) {
+			return nil, fmt.Errorf("claim the authority directory: %w", err)
+		}
+		// Somebody holds the claim. If they died holding it, the lock
+		// file is old — take it over, or nobody would ever get an
+		// authority again.
+		if info, statErr := os.Stat(lockPath); statErr == nil && time.Since(info.ModTime()) > staleLock {
+			os.Remove(lockPath)
+		}
+		return nil, nil
+	}
+	lock.Close()
+	defer os.Remove(lockPath)
+
+	// The claim is ours. Somebody may have finished while we were taking
+	// it, so look before making a new one.
+	if certPEM, keyPEM, err := readPair(dir); err == nil {
+		return parse(certPEM, keyPEM)
+	}
+
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generate the authority key: %w", err)
@@ -266,20 +373,35 @@ func create(dir string) (*Authority, error) {
 		return nil, fmt.Errorf("encode the authority key: %w", err)
 	}
 
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("create the pki directory: %w", err)
-	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 
-	if err := os.WriteFile(filepath.Join(dir, certFile), certPEM, 0o644); err != nil {
-		return nil, fmt.Errorf("write the authority certificate: %w", err)
+	// The files are written to a temporary name and moved into place, so
+	// a reader never sees a half-written certificate.
+	if err := writeAtomic(filepath.Join(dir, certFile), certPEM, 0o644); err != nil {
+		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, keyFile), keyPEM, 0o600); err != nil {
-		return nil, fmt.Errorf("write the authority key: %w", err)
+	if err := writeAtomic(filepath.Join(dir, keyFile), keyPEM, 0o600); err != nil {
+		return nil, err
 	}
 
 	return &Authority{cert: cert, key: key, pem: certPEM}, nil
+}
+
+// writeAtomic writes a file through a temporary name and a rename.
+//
+// The rename is atomic, so a reader sees either the old file or the whole
+// new one — never half of it.
+func writeAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp := fmt.Sprintf("%s.tmp%d", path, os.Getpid())
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+	}
+	return nil
 }
 
 // parse reads an authority out of its PEM files.
