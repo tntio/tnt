@@ -71,7 +71,7 @@
     并且 我已经登录了 token tok_abc
     当 我执行 "tnt box ssh-proxy mybox"
     那么 退出码应该是 0
-    并且 网关收到的 SNI 应该是 mybox.tnthub.app
+    并且 网关收到的 SNI 应该是 pub-test.tnthub.app
 
   场景: 网关收到正确的请求帧
     假如 平台 API 由假服务应答

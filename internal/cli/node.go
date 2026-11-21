@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
-	"io"
-	"os"
+	"runtime"
+	"sync"
 	"time"
 
 	"tnthub.com/tnt/internal/api"
@@ -138,12 +138,17 @@ func fleetDisconnect(ctx context.Context, g *globals, args []string, env *Env) i
 	return ExitOK
 }
 
-// fleetNode is the long-running half: it holds the connection to the
-// platform open.
+// fleetNode is the long-running half: it holds the control connection to
+// the platform open.
 //
 // While the connection is there the node is online; when it drops the
 // platform marks the node lost and this reconnects. There is no heartbeat
 // to send and no timer to tune — the connection is the heartbeat.
+//
+// The control channel is a WebSocket to the same server the API is on:
+// there is no second listener and no address to look up. The platform
+// says where the gateway is when the machine connects, and from then on
+// the machine publishes the ports the platform asks for.
 //
 // The node proves who it is with a certificate, the same way a tunnel
 // does: it trades the token for a certificate at the platform and presents
@@ -187,30 +192,27 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	defer conn.close()
 
-	channel, err := conn.client.NodeChannel(ctx)
+	url, err := node.ControlURL(conn.endpoint)
 	if err != nil {
-		reportAPIError(env, "tnt fleet node", err)
+		fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
 		return ExitError
 	}
 
-	fmt.Fprintf(env.Stdout, "node %s serving fleet %s, channel %s\n",
-		cfg.Host, cfg.Fleet, channel.Address)
-
 	// The certificate is short-lived, so it is fetched again before it
-	// expires rather than letting the connection die on a schedule.
-	var tlsCfg *tls.Config
-	var expires time.Time
-
-	for {
-		if ctx.Err() != nil {
-			return ExitOK
-		}
+	// expires rather than letting a tunnel die on a schedule.
+	var (
+		mu      sync.Mutex
+		tlsCfg  *tls.Config
+		expires time.Time
+	)
+	certificate := func(ctx context.Context) (*tls.Config, error) {
+		mu.Lock()
+		defer mu.Unlock()
 
 		if tlsCfg == nil || time.Until(expires) < time.Hour {
 			issued, err := conn.client.IssueCertificate(ctx)
 			if err != nil {
-				reportAPIError(env, "tnt fleet node", err)
-				return ExitError
+				return nil, err
 			}
 			expires, err = time.Parse(time.RFC3339, issued.ExpiresAt)
 			if err != nil {
@@ -222,60 +224,34 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 				[]byte(issued.CA),
 			)
 			if err != nil {
-				fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
-				return ExitError
+				return nil, err
 			}
 		}
-
-		if err := holdNode(ctx, channel.Address, cfg, tlsCfg); err != nil {
-			fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
-		}
-
-		// A moment before trying again, so a platform that is down
-		// does not turn into a spin.
-		select {
-		case <-ctx.Done():
-			return ExitOK
-		case <-time.After(2 * time.Second):
-		}
-	}
-}
-
-// holdNode opens the connection to the node channel and keeps it open.
-//
-// It returns when the connection drops; the caller reconnects.
-func holdNode(ctx context.Context, address string, cfg *node.Config, tlsCfg *tls.Config) error {
-	dialer := &node.Dialer{Addr: address, TLSConfig: tlsCfg}
-
-	conn, err := dialer.Dial(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-
-	// The read below blocks until something happens, so the context has
-	// to be able to interrupt it: closing the connection is what makes
-	// the read return and the daemon exit.
-	go func() {
-		<-ctx.Done()
-		conn.Close()
-	}()
-
-	fmt.Fprintf(os.Stderr, "DEBUG daemon connected fleet=%s host=%s\n", cfg.Fleet, cfg.Host)
-	br, reply, err := node.Handshake(conn, node.Request{Fleet: cfg.Fleet, Host: cfg.Host})
-	if err != nil {
-		return err
-	}
-	if err := reply.Err(); err != nil {
-		return err
+		return tlsCfg, nil
 	}
 
-	// The platform holds the connection open and says nothing until
-	// something happens. Reading is how we find out that it ended.
-	if _, err := io.Copy(io.Discard, br); err != nil {
-		return fmt.Errorf("the node channel closed: %w", err)
+	client := &node.Client{
+		URL:           url,
+		Token:         token,
+		Publisher:     node.NewPublisher(certificate),
+		Fleet:         cfg.Fleet,
+		Host:          cfg.Host,
+		Hostname:      cfg.Host,
+		OS:            runtime.GOOS,
+		DaemonVersion: Version,
+		CPUs:          runtime.NumCPU(),
+		Logf:          func(format string, args ...any) { fmt.Fprintf(env.Stderr, format+"\n", args...) },
 	}
-	return nil
+	defer client.Close()
+
+	fmt.Fprintf(env.Stdout, "node %s serving fleet %s, control %s\n",
+		cfg.Host, cfg.Fleet, url)
+
+	if err := client.Run(ctx); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
+		return ExitError
+	}
+	return ExitOK
 }
 
 // nodeFleet decides which fleet the node serves.

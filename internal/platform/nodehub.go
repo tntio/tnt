@@ -1,0 +1,331 @@
+package platform
+
+import (
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"tnthub.com/tnt/internal/api"
+	"tnthub.com/tnt/internal/node"
+	"tnthub.com/tnt/internal/store"
+)
+
+// publishTimeout is how long the platform waits for a machine to say it
+// is publishing a port.
+//
+// The machine is a separate process on another machine, so the answer has
+// to cross a network. Five seconds is long enough for a machine that is
+// awake and short enough that a broken one does not hang the client.
+const publishTimeout = 5 * time.Second
+
+// upgrader turns an HTTP request into a WebSocket.
+//
+// The origin check is wide open on purpose: the client is a daemon on a
+// machine, not a browser, and there is no cookie or session to protect.
+var upgrader = websocket.Upgrader{
+	CheckOrigin: func(r *http.Request) bool { return true },
+}
+
+// NodeHub keeps the node control connections.
+//
+// A node holds one WebSocket to the platform and keeps it open: while it
+// is there the machine is online, and when it drops the platform marks
+// the node lost. There is no heartbeat timer to tune and no check-in to
+// miss — the connection *is* the heartbeat.
+//
+// The hub is also how the platform tells a machine what to publish: the
+// client asks for a way into a box, and the machine that carries the box
+// is told to publish that port to the gateway.
+type NodeHub struct {
+	store  *store.Store
+	logger *log.Logger
+
+	mu sync.Mutex
+	// nodes maps a node id to the connection that holds it open.
+	nodes map[string]*nodeConn
+	// waiting holds the callers waiting for a publish to be ready,
+	// keyed by the publish id.
+	waiting map[string]chan error
+	// gatewayAddr is where the machines should publish their ports.
+	gatewayAddr string
+}
+
+// nodeConn is one machine's control connection.
+type nodeConn struct {
+	// id is the node's id in the store.
+	id string
+	// account is the account the machine belongs to.
+	account string
+	// conn is the WebSocket.
+	conn *websocket.Conn
+	// writeMu serialises the writes: a WebSocket allows one writer at
+	// a time.
+	writeMu sync.Mutex
+}
+
+// NewNodeHub returns a hub over the store at hand.
+func NewNodeHub(st *store.Store) *NodeHub {
+	return &NodeHub{
+		store:   st,
+		nodes:   map[string]*nodeConn{},
+		waiting: map[string]chan error{},
+	}
+}
+
+// SetLogger sends the hub's log to w. Passing nil turns it off.
+func (h *NodeHub) SetLogger(w io.Writer) {
+	if w == nil {
+		h.logger = nil
+		return
+	}
+	h.logger = log.New(w, "", log.LstdFlags|log.Lmicroseconds)
+}
+
+// SetGatewayAddr records where the gateway listens.
+//
+// The machines are told: the platform knows where its data plane is, and
+// a machine does not have to be told the address of the API it is already
+// talking to.
+func (h *NodeHub) SetGatewayAddr(addr string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.gatewayAddr = strings.TrimSpace(addr)
+}
+
+// gateway returns where the machines should publish.
+func (h *NodeHub) gateway() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.gatewayAddr
+}
+
+// Online says whether a machine is holding its connection open.
+func (h *NodeHub) Online(nodeID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, ok := h.nodes[nodeID]
+	return ok
+}
+
+// Assign asks a machine to publish a port, and waits for it to say it has.
+//
+// The publish is not ready until the machine has opened its tunnel to the
+// gateway, so the caller waits: a client that connected before the tunnel
+// was up would get nothing.
+func (h *NodeHub) Assign(nodeID, publishID, box string, port int) error {
+	h.mu.Lock()
+	conn, ok := h.nodes[nodeID]
+	if !ok {
+		h.mu.Unlock()
+		return api.NewFault(409, api.CodeNoNode,
+			"the machine carrying this box is not connected")
+	}
+
+	// One waiter per publish: the second caller for the same publish
+	// gets the same answer.
+	ch := make(chan error, 1)
+	h.waiting[publishID] = ch
+	h.mu.Unlock()
+
+	defer func() {
+		h.mu.Lock()
+		delete(h.waiting, publishID)
+		h.mu.Unlock()
+	}()
+
+	raw, err := node.Encode(node.Message{
+		Type: node.TypeAssign,
+		ID:   publishID,
+		Box:  box,
+		Port: port,
+	})
+	if err != nil {
+		return err
+	}
+	if err := conn.write(raw); err != nil {
+		return fmt.Errorf("tell the machine to publish: %w", err)
+	}
+
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(publishTimeout):
+		return api.NewFault(504, "publish_timeout",
+			"the machine did not answer in time — it may be busy or gone")
+	}
+}
+
+// Unassign tells a machine to stop publishing.
+func (h *NodeHub) Unassign(nodeID, publishID string) {
+	h.mu.Lock()
+	conn, ok := h.nodes[nodeID]
+	h.mu.Unlock()
+	if !ok {
+		return
+	}
+
+	raw, err := node.Encode(node.Message{Type: node.TypeUnassign, ID: publishID})
+	if err != nil {
+		return
+	}
+	conn.write(raw)
+}
+
+// ServeHTTP serves one machine's control connection.
+//
+// The connection is upgraded to a WebSocket, the machine says hello, and
+// from then on the platform pushes work down it.
+func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	token, ok := bearerToken(r)
+	if !ok {
+		writeError(r, w, http.StatusUnauthorized, "unauthenticated", "a bearer token is required")
+		return
+	}
+
+	user, found := h.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	// The fleet is an administrator's business, and a machine belongs to
+	// one — so only an administrator may hold a control connection.
+	if !user.Admin {
+		writeError(r, w, http.StatusForbidden, api.CodeAdminRequired,
+			"the fleet commands are for administrators")
+		return
+	}
+
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		// The upgrader has already answered.
+		return
+	}
+	defer conn.Close()
+
+	// The machine says who it is.
+	_, raw, err := conn.ReadMessage()
+	if err != nil {
+		h.logf("the machine said nothing: %v", err)
+		return
+	}
+	hello, err := node.Decode(raw)
+	if err != nil || hello.Type != node.TypeHello {
+		h.logf("the machine did not say hello: %q", strings.TrimSpace(string(raw)))
+		return
+	}
+
+	registered, err := h.store.RegisterNodeFor(user.ID, hello.Fleet, hello.Host)
+	if err != nil {
+		h.logf("refused account=%s fleet=%s host=%s: %v", user.Login, hello.Fleet, hello.Host, err)
+		conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","error":"refused"}`))
+		return
+	}
+
+	nc := &nodeConn{id: registered.ID, account: user.ID, conn: conn}
+
+	h.mu.Lock()
+	h.nodes[registered.ID] = nc
+	h.mu.Unlock()
+
+	defer func() {
+		h.mu.Lock()
+		if current, ok := h.nodes[registered.ID]; ok && current == nc {
+			delete(h.nodes, registered.ID)
+		}
+		h.mu.Unlock()
+
+		if err := h.store.MarkNodeLost(hello.Fleet, hello.Host); err != nil {
+			h.logf("could not mark the node lost: %v", err)
+		}
+		h.logf("disconnected account=%s fleet=%s host=%s", user.Login, hello.Fleet, hello.Host)
+	}()
+
+	// The welcome frame says who the platform thinks this machine is,
+	// and where the gateway is.
+	welcome, err := node.Encode(node.Message{
+		Type:    node.TypeWelcome,
+		NodeID:  registered.ID,
+		Fleet:   hello.Fleet,
+		Gateway: h.gateway(),
+	})
+	if err != nil {
+		return
+	}
+	if err := nc.write(welcome); err != nil {
+		return
+	}
+	h.logf("connected account=%s fleet=%s host=%s node=%s", user.Login, hello.Fleet, hello.Host, registered.ID)
+
+	h.serve(conn, nc)
+}
+
+// serve reads the machine's messages until it goes away.
+func (h *NodeHub) serve(conn *websocket.Conn, nc *nodeConn) {
+	for {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+
+		msg, err := node.Decode(raw)
+		if err != nil {
+			h.logf("the machine sent nonsense: %v", err)
+			continue
+		}
+
+		switch msg.Type {
+		case node.TypePublished:
+			h.mu.Lock()
+			ch, ok := h.waiting[msg.ID]
+			h.mu.Unlock()
+			if !ok {
+				continue
+			}
+			if msg.Error != "" {
+				ch <- fmt.Errorf("the machine could not publish: %s", msg.Error)
+			} else {
+				ch <- nil
+			}
+		case node.TypePong:
+			// The machine is alive. Nothing to do.
+		default:
+			h.logf("the machine sent %q, which the platform does not know", msg.Type)
+		}
+	}
+}
+
+// write sends one frame.
+func (c *nodeConn) write(raw []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.conn.WriteMessage(websocket.TextMessage, raw)
+}
+
+// logf writes one log line, if logging is on.
+func (h *NodeHub) logf(format string, args ...any) {
+	if h.logger != nil {
+		h.logger.Printf(format, args...)
+	}
+}
+
+// bearerToken pulls the token out of the Authorization header.
+func bearerToken(r *http.Request) (string, bool) {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	const prefix = "Bearer "
+	if !strings.HasPrefix(auth, prefix) {
+		return "", false
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(auth, prefix))
+	if token == "" {
+		return "", false
+	}
+	return token, true
+}

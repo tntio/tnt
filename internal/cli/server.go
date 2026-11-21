@@ -61,26 +61,18 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 		srv.SetLogger(env.Stderr)
 	}
 
-	// The node channel is a second listener: the API is plain HTTP, the
-	// channel is TLS because a node presents a certificate.
-	nodeAddr := g.nodeAddr
-	if nodeAddr == "" {
-		nodeAddr = DefaultNodeAddr
+	// The node channel is the platform's control plane for machines: nodes
+	// connect to it and hold the connection open. It is TLS, because a node
+	// presents a certificate.
+	//
+	// The gateway's address is what the machines are told to publish to,
+	// and what the clients are told to dial: the platform knows where its
+	// own data plane is.
+	gatewayAddr := g.gateway
+	if gatewayAddr == "" {
+		gatewayAddr = DefaultGatewayAddr
 	}
-	channel, err := platform.NewNodeChannel(statePath)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt server: %v\n", err)
-		return ExitError
-	}
-	if !g.quiet {
-		channel.SetLogger(env.Stderr)
-	}
-	nodeLn, err := channel.Listen(nodeAddr)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt server: %v\n", err)
-		return ExitError
-	}
-	srv.SetNodeChannelAddr(nodeLn.Addr().String())
+	srv.SetGatewayAddr(gatewayAddr)
 
 	// The listener is opened before anything is printed, so the address
 	// that goes out is the one that is really being served — including
@@ -94,12 +86,10 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 	listenAddr := ln.Addr().String()
 	fmt.Fprintf(env.Stdout, "tnt server listening on %s\n", listenAddr)
 	fmt.Fprintf(env.Stdout, "platform API base URL: http://%s%s\n", listenAddr, platform.APIPrefix)
-	fmt.Fprintf(env.Stdout, "node channel: %s\n", nodeLn.Addr().String())
+	fmt.Fprintf(env.Stdout, "gateway: %s\n", gatewayAddr)
 	fmt.Fprintf(env.Stdout, "state file: %s\n", statePath)
 
 	// The channel is served next to the API: both go away together.
-	go channel.Serve(ctx, nodeLn)
-
 	if err := srv.Serve(ctx, ln); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt server: %v\n", err)
 		return ExitError

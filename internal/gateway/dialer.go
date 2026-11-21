@@ -1,12 +1,15 @@
 // Package gateway talks to the TNTHub gateway.
 //
 // The gateway is the way in to a box. The trick that makes it work is TLS
-// SNI: the connection is made to a single gateway address, and the box is
-// identified by the server name presented in the TLS handshake.
+// SNI: the connection is made to a single gateway address, and the
+// **publish** is identified by the server name presented in the TLS
+// handshake.
 //
-//	SNI = <box-name>.tnthub.app
+//	SNI = <publish-id>.tnthub.app
 //
-// So the gateway sees which box you want before a single byte of
+// A publish is one client's way into one port of one box: the client asks
+// the platform for it, and the platform answers with a name. So the
+// gateway sees which tunnel the client wants before a single byte of
 // application data is exchanged, and it can route the connection without
 // needing a session, a cookie, or a second round trip.
 //
@@ -24,17 +27,26 @@ import (
 	"strings"
 )
 
-// SNISuffix is the domain suffix used for box server names.
+// SNISuffix is the domain suffix used for published server names.
 const SNISuffix = ".tnthub.app"
 
 // DefaultAddr is the gateway address.
 const DefaultAddr = "tnthub.app:443"
 
-// BoxSNI returns the TLS server name that identifies a box to the gateway.
+// PublishHost returns the TLS server name that identifies a publish.
 //
-// This is the whole routing scheme: one DNS name per box, presented as SNI.
-func BoxSNI(boxName string) string {
-	return boxName + SNISuffix
+// This is the whole routing scheme: one DNS name per publish, presented
+// as SNI.
+func PublishHost(publishID string) string {
+	return publishID + SNISuffix
+}
+
+// ValidatePublishID checks that a publish id can be used in a server name.
+//
+// The id goes straight into SNI, so it has to be a plain DNS label —
+// lowercase letters, digits and hyphens.
+func ValidatePublishID(id string) error {
+	return ValidateName("publish", id)
 }
 
 // ValidateBoxName checks that a box name can be used in a server name.
@@ -95,12 +107,12 @@ func NewDialer() *Dialer {
 	return &Dialer{Addr: DefaultAddr}
 }
 
-// Dial opens a TLS connection to the gateway for the given box.
+// Dial opens a TLS connection to the gateway for the given publish.
 //
 // The returned connection has completed its handshake, so the caller can
 // write the request frame immediately.
-func (d *Dialer) Dial(ctx context.Context, boxName string) (net.Conn, error) {
-	if err := ValidateBoxName(boxName); err != nil {
+func (d *Dialer) Dial(ctx context.Context, publishID string) (net.Conn, error) {
+	if err := ValidatePublishID(publishID); err != nil {
 		return nil, err
 	}
 
@@ -123,9 +135,9 @@ func (d *Dialer) Dial(ctx context.Context, boxName string) (net.Conn, error) {
 	if d.TLSConfig != nil {
 		cfg = d.TLSConfig.Clone()
 	}
-	// This is the routing: the gateway reads the server name to know which
-	// box the client wants.
-	cfg.ServerName = BoxSNI(boxName)
+	// This is the routing: the gateway reads the server name to know
+	// which publish the client wants.
+	cfg.ServerName = PublishHost(publishID)
 
 	conn := tls.Client(raw, cfg)
 	if err := conn.HandshakeContext(ctx); err != nil {
@@ -135,18 +147,18 @@ func (d *Dialer) Dial(ctx context.Context, boxName string) (net.Conn, error) {
 	return conn, nil
 }
 
-// BoxNameFromSNI extracts the box name from a TLS server name.
+// PublishIDFromSNI extracts the publish id from a TLS server name.
 //
-// It is the inverse of BoxSNI. The gateway uses it to work out which box a
-// connection is for; the CLI uses it in tests and when reporting what it is
-// connected to.
-func BoxNameFromSNI(sni string) (string, error) {
+// It is the inverse of PublishHost. The gateway uses it to work out which
+// publish a connection is for; the CLI uses it in tests and when reporting
+// what it is connected to.
+func PublishIDFromSNI(sni string) (string, error) {
 	if !strings.HasSuffix(sni, SNISuffix) {
-		return "", fmt.Errorf("server name %q is not a box name", sni)
+		return "", fmt.Errorf("server name %q is not a publish name", sni)
 	}
-	name := strings.TrimSuffix(sni, SNISuffix)
-	if err := ValidateBoxName(name); err != nil {
+	id := strings.TrimSuffix(sni, SNISuffix)
+	if err := ValidatePublishID(id); err != nil {
 		return "", err
 	}
-	return name, nil
+	return id, nil
 }

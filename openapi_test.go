@@ -17,6 +17,8 @@ package main_test
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -26,9 +28,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
+	"tnthub.com/tnt/internal/api"
+	"tnthub.com/tnt/internal/node"
+	"tnthub.com/tnt/internal/pki"
 	"tnthub.com/tnt/internal/platform"
 )
 
@@ -89,14 +95,18 @@ var serverRoutes = []string{
 	"GET /fleets/{name}/nodes",
 	"POST /fleets/{name}/nodes",
 	"DELETE /fleets/{name}/nodes/{host}",
-	"GET /nodes/channel",
+	"POST /publishes",
+	"DELETE /publishes/{id}",
+	"GET /nodes/connect",
 }
 
 // op is one operation to exercise.
 type op struct {
 	method string
 	path   string
-	// want is the status the spec promises.
+	// want is the status the spec promises. Zero means "only check that
+	// the route exists" — a WebSocket upgrade cannot be checked with a
+	// plain GET.
 	want int
 	// run makes the request.
 	run func(t *testing.T, base, token string) (int, []byte)
@@ -107,13 +117,32 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 
 	// The platform, running for real, over real HTTP, out of a local
 	// state file.
-	srv := platform.NewLocalServer(filepath.Join(t.TempDir(), "state.json"))
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	srv := platform.NewLocalServer(statePath)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 	base := ts.URL + platform.APIPrefix
 
+	// The gateway: the machines publish their ports there, and the
+	// platform tells them where it is.
+	gw, err := platform.NewGatewayAt(statePath)
+	if err != nil {
+		t.Fatalf("NewGatewayAt failed: %v", err)
+	}
+	gwLn, err := gw.Listen(platform.LoopbackAddr)
+	if err != nil {
+		t.Fatalf("the gateway does not listen: %v", err)
+	}
+	defer gwLn.Close()
+	gwCtx, stopGateway := context.WithCancel(context.Background())
+	defer stopGateway()
+	go gw.Serve(gwCtx, gwLn)
+	srv.SetGatewayAddr(gwLn.Addr().String())
+
 	// The token the platform hands out, used by everything after it.
 	token := ""
+	// The publish the platform opened, used by the delete below.
+	publishID := ""
 
 	ops := []op{
 		{
@@ -161,7 +190,14 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 		{
 			method: "POST", path: "/fleets/{name}/nodes", want: 201,
 			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodPost, base+"/fleets/team/nodes", token, map[string]string{"host": "web-01"})
+				status, body := request(t, http.MethodPost, base+"/fleets/team/nodes", token, map[string]string{"host": "web-01"})
+				if status == http.StatusCreated {
+					// The record is not the machine: the machine is
+					// the connection. Start the real one, so the
+					// publish below has somewhere to go.
+					startNode(t, base, token, "team", "web-01")
+				}
+				return status, body
 			},
 		},
 		{
@@ -182,10 +218,36 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 				return request(t, http.MethodGet, base+"/boxes", token, nil)
 			},
 		},
+
 		{
-			method: "GET", path: "/nodes/channel", want: 200,
+			// The control channel is a WebSocket upgrade: a plain GET
+			// is not a handshake, so only the route is checked here.
+			method: "GET", path: "/nodes/connect", want: 0,
 			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodGet, base+"/nodes/channel", token, nil)
+				return request(t, http.MethodGet, base+"/nodes/connect", token, nil)
+			},
+		},
+		{
+			method: "POST", path: "/publishes", want: 201,
+			run: func(t *testing.T, base, token string) (int, []byte) {
+				// The machine's connection is a moment behind the
+				// record, so the publish is retried while it settles.
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					status, body := request(t, http.MethodPost, base+"/publishes", token, map[string]any{
+						"box": "web", "port": 22,
+					})
+					if status != http.StatusConflict || time.Now().After(deadline) {
+						return status, body
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			},
+		},
+		{
+			method: "DELETE", path: "/publishes/{id}", want: 200,
+			run: func(t *testing.T, base, token string) (int, []byte) {
+				return request(t, http.MethodDelete, base+"/publishes/"+publishID, token, nil)
 			},
 		},
 		{
@@ -220,14 +282,38 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 		if sop.Summary == "" {
 			t.Errorf("spec 里的 %s %s 没有 summary", o.method, o.path)
 		}
-		if _, ok := sop.Responses[strconv.Itoa(o.want)]; !ok {
-			t.Errorf("spec 里的 %s %s 没有写 %d 的回答", o.method, o.path, o.want)
+		if o.want != 0 {
+			if _, ok := sop.Responses[strconv.Itoa(o.want)]; !ok {
+				t.Errorf("spec 里的 %s %s 没有写 %d 的回答", o.method, o.path, o.want)
+			}
 		}
 
 		status, body := o.run(t, base, token)
+		if o.want == 0 {
+			// Only the route: a WebSocket upgrade is not a plain GET.
+			if isNoSuchEndpoint(body) {
+				t.Errorf("%s %s 没有这个路由：%s", o.method, o.path, body)
+			}
+			continue
+		}
 		if status != o.want {
 			t.Errorf("%s %s 回答了 %d，spec 说 %d：%s", o.method, o.path, status, o.want, body)
 			continue
+		}
+
+		// The publish the platform just opened — the delete below needs
+		// its id.
+		if o.path == "/publishes" {
+			var opened struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(body, &opened); err != nil {
+				t.Fatalf("解析 publish 失败: %v\n%s", err, body)
+			}
+			publishID = opened.ID
+			if publishID == "" {
+				t.Fatal("平台没有给出 publish 的 id")
+			}
 		}
 
 		// The token the platform just issued — everything after it
@@ -271,6 +357,50 @@ func (d specDoc) op(method, path string) (specOp, bool) {
 	}
 	sop, ok := byMethod[strings.ToLower(method)]
 	return sop, ok
+}
+
+// startNode starts a real machine on the control channel, so the publish
+// operations have something to publish.
+func startNode(t *testing.T, base, token, fleet, host string) {
+	t.Helper()
+
+	url, err := node.ControlURL(base)
+	if err != nil {
+		t.Fatalf("the control URL: %v", err)
+	}
+
+	platformClient := &api.Client{Endpoint: base, Token: token}
+
+	publisher := node.NewPublisher(func(ctx context.Context) (*tls.Config, error) {
+		issued, err := platformClient.IssueCertificate(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return pki.ClientConfig(
+			[]byte(issued.Certificate),
+			[]byte(issued.PrivateKey),
+			[]byte(issued.CA),
+		)
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	client := &node.Client{
+		URL:       url,
+		Token:     token,
+		Publisher: publisher,
+		Fleet:     fleet,
+		Host:      host,
+	}
+	t.Cleanup(client.Close)
+	go client.Run(ctx)
+}
+
+// isNoSuchEndpoint reports whether the platform said the route does not
+// exist.
+func isNoSuchEndpoint(body []byte) bool {
+	return strings.Contains(string(body), "no such endpoint")
 }
 
 // loadSpec reads api/openapi.yaml.

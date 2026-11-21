@@ -82,6 +82,9 @@ type state struct {
 	Boxes  []Box   `json:"boxes"`
 	Fleets []Fleet `json:"fleets"`
 	Nodes  []Node  `json:"nodes"`
+	// Publishes are the open ways into the boxes. A publish is a name
+	// the gateway resolves back to a box and a port.
+	Publishes []Publish `json:"publishes"`
 }
 
 // Store is the local state.
@@ -141,6 +144,9 @@ func (s *Store) save() error {
 	}
 	if s.data.Nodes == nil {
 		s.data.Nodes = []Node{}
+	}
+	if s.data.Publishes == nil {
+		s.data.Publishes = []Publish{}
 	}
 
 	raw, err := json.MarshalIndent(s.data, "", "  ")

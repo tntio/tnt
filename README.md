@@ -19,22 +19,35 @@ behaves the way it is supposed to:
 ```bash
 tnt auth login              # asks the platform for a token, stores it locally
 tnt box create demo         # records a sandbox
-tnt box port-forward demo 8080:80
 ```
 
 Nothing leaves the machine. The client starts the platform inside its own
 process and talks to it over a loopback socket — real HTTP, real TLS, the
 same code path the production platform will take.
 
+**A tunnel is the exception**, because it takes three parties: the client
+asks the platform for a publish, the machine publishes the port to the
+gateway, and the client connects to the gateway. All three have to be
+running, so a tunnel is what you start once:
+
+```bash
+tnt server  --addr 127.0.0.1:8080 --gateway 127.0.0.1:8443
+tnt gateway --addr 127.0.0.1:8443
+tnt fleet connect --fleet team && tnt fleet node   # the machine
+
+tnt box port-forward demo 8080:80                  # in another terminal
+```
+
 **The client never opens the platform's state file.** `state.json` belongs
 to the server; the client only knows the path so it can tell the server
 where to keep its data.
 
 ```
-internal/cli ──HTTP──▶ internal/platform ──▶ internal/store ──▶ state.json
-           ──mTLS───▶ internal/platform (gateway) ──▶ internal/store
-           ──mTLS───▶ internal/platform (node channel) ──▶ internal/store
-           ─────────▶ internal/service (long-running daemons)
+internal/cli ──HTTP────▶ internal/platform ──▶ internal/store ──▶ state.json
+              ──mTLS──▶ internal/platform (gateway)   (routes by publish name)
+internal/node ──WS─────▶ internal/platform (control channel)
+              ──mTLS──▶ internal/platform (gateway)   (publishes, one per client)
+internal/cli  ────────▶ internal/service (long-running daemons)
 ```
 
 The rules mirror the platform's, so switching to the real API later does
@@ -95,6 +108,7 @@ real HTTP instead of against a hand-written fake:
 $ tnt server
 tnt server listening on 127.0.0.1:8080
 platform API base URL: http://127.0.0.1:8080/api/v1
+gateway: 127.0.0.1:8443
 state file: /Users/joshua/.config/tnt/state.json
 ```
 
@@ -129,7 +143,9 @@ The endpoints it serves:
 | `GET` | `/api/v1/fleets/<name>/nodes` | The machines serving the fleet |
 | `POST` | `/api/v1/fleets/<name>/nodes` | Register this machine as a node |
 | `DELETE` | `/api/v1/fleets/<name>/nodes/<host>` | Take a machine out of the fleet |
-| `GET` | `/api/v1/nodes/channel` | Where the node channel listens |
+| `POST` | `/api/v1/publishes` | Open a way into a port of a box |
+| `DELETE` | `/api/v1/publishes/<id>` | Close a publish |
+| `GET` | `/api/v1/nodes/connect` | The machine's control channel (WebSocket) |
 | `GET` | `/healthz` | Liveness check |
 
 The whole contract — request bodies, answers, error codes — is written
@@ -265,6 +281,23 @@ Port forwarding follows the `kubectl port-forward` syntax:
 tnt box port-forward mybox 8080:80   # local 8080 -> remote 80
 tnt box port-forward mybox :80       # local port picked automatically
 tnt box port-forward mybox 9000      # local 9000 -> remote 9000
+```
+
+Before it forwards anything, the command asks the platform for a
+**publish** — a name for that port — and the machine that carries the box
+registers it with the gateway. The banner says which local address the
+port ended up on:
+
+```
+$ tnt box port-forward mybox 8080:80
+Forwarding from 127.0.0.1:8080 -> mybox:80
+```
+
+`ssh-proxy` does the same, and it is what an sshd `ProxyCommand` wants:
+
+```
+Host mybox
+  ProxyCommand tnt box ssh-proxy %h %p
 ```
 
 `ssh-proxy` is meant to go into `~/.ssh/config`:
@@ -563,35 +596,69 @@ The record lives next to the credential file:
 
 **`tnt fleet node` — the long-running half.** It holds one connection to
 the platform and keeps it open. While the connection is there the node is
-**online**; when it drops the platform marks the node **lost**. There is no
-heartbeat to send and no timer to tune: the connection *is* the heartbeat,
-and the platform pings it to find out whether the node is really gone.
+**online**; when it drops the platform marks the node lost. There is no
+heartbeat to send and no timer to tune: the connection *is* the heartbeat.
 
 ```
 $ tnt fleet node
-node web-01 serving fleet team, channel 127.0.0.1:8444
+node web-01 serving fleet team, control ws://127.0.0.1:8080/api/v1/nodes/connect
 ```
 
-The connection is TLS and the node presents a **client certificate**, the
-same kind the tunnel uses: it trades its token for a certificate at the
-platform (`POST /api/v1/auth/certificates`) and presents it in the
-handshake. The token never reaches the node channel.
-
-The node channel is a **second listener** on the platform — the API is
-plain HTTP, the channel is TLS because a node proves who it is:
+The control channel is a **WebSocket on the same server as the API**.
 
 ```
-$ tnt server --addr 127.0.0.1:8080 --node-addr 127.0.0.1:8444
+$ tnt server --addr 127.0.0.1:8080
 tnt server listening on 127.0.0.1:8080
 platform API base URL: http://127.0.0.1:8080/api/v1
-node channel: 127.0.0.1:8444
+gateway: 127.0.0.1:8443
 ```
 
-The node does not have to be told where the channel is: it asks the
-platform (`GET /api/v1/nodes/channel`) and gets the address. A platform
-that listens on every interface (`--node-addr 0.0.0.0:8444`) hands over
-the host the node reached it at instead, because nobody can dial
-"0.0.0.0".
+There is no second listener and no address to look up: the machine dials
+the API it is already talking to and upgrades. The token goes in the
+handshake; the platform answers with a welcome that says who the machine
+is and **where the gateway is**.
+
+A machine holds two links, and they do different jobs:
+
+| Link | To | What it carries |
+|---|---|---|
+| control | the platform, over WebSocket | who I am, what to publish |
+| data | the gateway, over mTLS | the clients' bytes |
+
+### Publishing a port: the machine's half of the gateway
+
+The gateway does not simulate a box, and it does not dial the machine:
+both links go **out** from the machine, which is what makes a machine
+behind NAT work.
+
+When a client wants into a port, the platform tells the machine, and the
+machine registers that port with the gateway over a control connection it
+holds open. Every client that arrives then gets its own connection — a
+*work connection* — which the gateway asks for over the control
+connection:
+
+```
+client -> gateway:   TNT/1 port=22
+gateway -> machine:  TNT/2 work work=7f3a
+machine -> gateway:  TNT/2 work id=pub-x work=7f3a
+then the bytes of that one client, in both directions
+```
+
+This is frp's shape, and it is the shape that works: one registration, one
+connection per client, no multiplexing to get wrong, and a client that
+goes away does not take the others with it.
+
+```
+$ tnt fleet node
+node web-01 serving fleet team, control ws://127.0.0.1:8080/api/v1/nodes/connect
+connected fleet=team host=web-01 node=nod_b2b2cc831d3d
+published web:22 as pub-1a2b3c4d5e6f
+```
+
+The machine's own side of the port is a stand-in for the box that would
+run there: port 22 echoes, any other port answers with a small HTTP
+response. In a real deployment the box is a container and the machine
+publishes the container's port.
 
 **As a service.** The fleet service runs the node daemon:
 
@@ -664,12 +731,29 @@ them:
 └── tnt-server.log       its output
 ```
 
-## How a box is reached: TLS + SNI + a client certificate
+## How a box is reached: a publish, TLS, and a client certificate
 
-Two TLS handshakes stand between `tnt` and a box, and only one of them is
-about routing.
+The way in is a **publish**: one client's way into one port of one box.
+The client asks the platform for it, and the platform answers with a name.
 
-**First, the ticket.** The client presents its token to the platform and
+**First, the name.** `tnt box port-forward` and `tnt box ssh-proxy` ask
+the platform before they do anything else:
+
+```
+POST /api/v1/publishes                 Authorization: Bearer <token>
+{"box": "web", "port": 80}
+→ {"id": "pub-1a2b3c4d5e6f",
+   "host": "pub-1a2b3c4d5e6f.tnthub.app",
+   "gateway": "127.0.0.1:8443", …}
+```
+
+The platform picks the machine carrying the box, tells it to publish the
+port to the gateway, and waits for it to say it has. The name is per
+publish, not per box: two clients asking for the same port get two names,
+and closing one does not close the other. The name goes away when the
+command does (`DELETE /api/v1/publishes/<id>`).
+
+**Then, the ticket.** The client presents its token to the platform and
 gets a **client certificate** back:
 
 ```
@@ -684,22 +768,22 @@ is the only time the token is on the wire.
 **Then, the tunnel.** The client connects to the gateway:
 
 ```
-SNI = <box-name>.tnthub.app     ← routing
-client certificate              ← identity
+SNI = <publish-id>.tnthub.app     ← routing
+client certificate                ← identity
 ```
 
 The gateway verifies the certificate against the same authority and reads
 the account out of it. A connection without a certificate the platform
 signed is not a connection at all; a valid certificate for somebody who
-does not own the box gets `404 no such box`.
+does not own the publish gets `404 no such publish`. Then the gateway asks
+the machine for a work connection and pipes the two together.
 
-Because the box name goes straight into a server name, it has to be a plain
-DNS label — lowercase letters, digits and hyphens. `tnt` rejects anything
-else rather than mangling it, because a mangled name would route to the
-wrong box or to no box at all.
+Because the publish id goes straight into a server name, it is a plain DNS
+label — lowercase letters, digits and hyphens.
 
-Without `--gateway` the gateway runs in-process, with the same certificates
-and the same checks, so the client code path is identical either way.
+The gateway's address comes from the platform (in the publish answer, and
+in the machine's welcome frame), so `--gateway` is only needed when a
+deployment puts an edge in front.
 
 ### Running the gateway
 
@@ -708,7 +792,7 @@ The gateway is its own process, and `tnt gateway` starts it:
 ```
 $ tnt gateway --addr 127.0.0.1:8443
 tnt gateway listening on 127.0.0.1:8443
-box names: <box>.tnthub.app
+publishes: <publish-id>.tnthub.app
 state file: /home/joshua/.config/tnt/state.json
 ```
 
@@ -721,7 +805,9 @@ Service tnt-gateway started (pid=95020, log: …/services/tnt-gateway.log)
 
 Both the platform and the gateway read the authority from the PKI directory
 next to the state file, which is what lets them agree on who is who. The
-gateway also needs the state file, because it looks the box up by owner.
+gateway also needs the state file: it resolves a publish name back to the
+box and the port, and checks that the machine publishing it is the one
+carrying the box.
 
 The authority is created **once**: the first process that needs it writes
 `ca.crt` and `ca.key`, and the others read them. The directory is claimed
@@ -733,13 +819,17 @@ Every tunnel gets a line in the gateway's log, and the account in it came
 from the certificate:
 
 ```
-2026/11/21 00:07:27 tunnel account=u_6f54e07c box=web port=22 from=127.0.0.1:51804
+2026/11/21 00:07:27 published id=pub-1a2b3c4d5e6f node=nod_b2b2cc831d3d port=80 from=127.0.0.1:51804
+2026/11/21 00:07:28 work 7f3a for pub-1a2b3c4d5e6f from=127.0.0.1:51806
+2026/11/21 00:07:28 tunnel account=u_6f54e07c publish=pub-1a2b3c4d5e6f port=80 from=127.0.0.1:51805
 ```
 
-## ⚠️ Provisional: the gateway wire protocol
+## ⚠️ Provisional: the wire protocols
 
-The framing is not final. It is confined to one file so it can be changed
-in one place when the real protocol lands:
+The framings are not final. They are confined to a few files so they can be
+changed in one place when the real protocols land.
+
+**Client to gateway** — one line, then bytes:
 
 ```
 client -> gateway:  "TNT/1 port=8080\n"
@@ -747,12 +837,30 @@ gateway -> client:  "TNT/1 200 ok\n"        (optional)
 then raw bytes in both directions
 ```
 
-**The token is not on that line.** It used to be, and that was the wrong
-shape: the token would sit on every tunnel, in every gateway log, for the
-lifetime of the connection. Identity now travels in the handshake as a
-client certificate, and the frame carries only the port.
+**Machine to gateway** — a registration, then a connection per client:
 
-`internal/gateway/frame.go` is the only file that knows about this shape.
+```
+machine -> gateway:  "TNT/2 publish id=pub-x node=nod_y port=80\n"
+gateway -> machine:  "TNT/2 200 ok\n"
+gateway -> machine:  "TNT/2 work work=7f3a\n"
+machine -> gateway:  "TNT/2 work id=pub-x work=7f3a\n"
+then the bytes of that one client
+```
+
+**Machine to platform** — JSON frames on a WebSocket:
+
+```
+{"type":"hello","fleet":"team","host":"web-01",…}
+{"type":"welcome","node_id":"nod_x","gateway":"127.0.0.1:8443"}
+{"type":"assign","id":"pub-x","box":"web","port":80}
+{"type":"published","id":"pub-x"}
+{"type":"unassign","id":"pub-x"}
+```
+
+**The token is on none of those lines.** It used to be, and that was the
+wrong shape: the token would sit on every tunnel, in every gateway log, for
+the lifetime of the connection. Identity now travels in the handshake as a
+client certificate, and the frames carry only names and ports.
 
 The platform API paths are provisional for the same reason — see
 `internal/api/client.go`. `GET /boxes` (the list) is one of them, and the
@@ -764,9 +872,10 @@ because the shape is not settled yet.
 server change together — that is the whole point of keeping them in one
 file each.
 
-Both protocols are written down in [`api/openapi.yaml`](api/openapi.yaml):
-the HTTP one as OpenAPI, and the node channel and the gateway as
-extensions, because OpenAPI has no way of describing a TLS listener.
+All three protocols are written down in [`api/openapi.yaml`](api/openapi.yaml):
+the HTTP one as OpenAPI, and the control channel and the gateway as
+extensions, because OpenAPI has no way of describing a WebSocket or a TLS
+tunnel.
 
 > Do not follow `site/content/docs/reference/cli.md` and
 > `site/content/docs/reference/platform-api.md` when implementing. Those are
@@ -799,7 +908,7 @@ Server flags (`tnt server` and `tnt gateway` only):
 | Flag | Meaning |
 |---|---|
 | `--addr <host:port>` | Listen address (`127.0.0.1:8080` for the server, `127.0.0.1:8443` for the gateway) |
-| `--node-addr <host:port>` | Node channel address (`tnt server` only, default `127.0.0.1:8444`) |
+| `--gateway <addr>` | The gateway's address (for `tnt server`: what it tells the machines and the clients) |
 | `--state <path>` | State file to serve (default the platform's state file) |
 | `--quiet` | Do not log the requests |
 
@@ -882,7 +991,7 @@ Two fakes stand in for the network, and neither is a mock:
 
 It compiles the binary, starts the platform and the gateway as two real
 processes over one local state file, and walks the path a person walks —
-log in, create a fleet, join it, hold the node channel open, create a
+log in, create a fleet, join it, hold the control channel open, create a
 sandbox, forward a port through the gateway, proxy SSH through it, delete
 the sandbox, leave the fleet. The bytes really travel: HTTP to the
 platform, TLS to the gateway, with the certificate the platform issued.
@@ -926,7 +1035,8 @@ tnt/
     ├── cli/                 Command dispatch, auth, box, fleet, server, gateway, service
     ├── credential/          Local token storage
     ├── gateway/             TLS dialer with SNI, client certificate, wire framing
-    ├── node/                The node channel: framing, dialer, the local node file
+    ├── node/                The control channel, the publisher, the local node file
+    ├── sandbox/             The stand-in for the workload a box runs
     ├── pki/                 The certificate authority: client and server certificates
     ├── platform/            The platform: API server + gateway
     ├── service/             Long-running daemons: unit files, pid files, logs

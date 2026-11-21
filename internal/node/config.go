@@ -46,6 +46,15 @@ func DefaultConfigPath() string {
 	return filepath.Join(home, ".config", "tnt", "node.json")
 }
 
+// Host returns the machine's name, the way the node reports it.
+func Host() string {
+	host, err := os.Hostname()
+	if err != nil || strings.TrimSpace(host) == "" {
+		return "unknown"
+	}
+	return host
+}
+
 // LoadConfig reads the node file.
 //
 // It returns ErrNotConnected when the machine has not joined a fleet —

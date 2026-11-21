@@ -330,7 +330,17 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 	}
 	defer conn.close()
 
-	dialer, cleanup, err := g.openTunnel(ctx, env, conn)
+	// The client asks the platform for a way in: the platform tells the
+	// machine carrying the box to publish that port, and answers with
+	// the name to use.
+	publish, err := conn.client.CreatePublish(ctx, name, spec.RemotePort)
+	if err != nil {
+		reportAPIError(env, "tnt box port-forward", err)
+		return ExitError
+	}
+	defer conn.client.DeletePublish(ctx, publish.ID)
+
+	dialer, cleanup, err := g.openTunnel(ctx, env, conn, g.gatewayAddress(publish.Gateway))
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
 		return ExitError
@@ -365,7 +375,7 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 		go func() {
 			defer wg.Done()
 			defer conn.Close()
-			if err := tunnel(ctx, dialer, name, spec.RemotePort, conn); err != nil {
+			if err := tunnel(ctx, dialer, publish.ID, spec.RemotePort, conn); err != nil {
 				fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
 			}
 		}()
@@ -429,14 +439,24 @@ func boxSSHProxy(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	defer platformConn.close()
 
-	dialer, cleanup, err := g.openTunnel(ctx, env, platformConn)
+	// The client asks the platform for a way in: the platform tells the
+	// machine carrying the box to publish that port, and answers with
+	// the name to use.
+	publish, err := platformConn.client.CreatePublish(ctx, name, remotePort)
+	if err != nil {
+		reportAPIError(env, "tnt box ssh-proxy", err)
+		return ExitError
+	}
+	defer platformConn.client.DeletePublish(ctx, publish.ID)
+
+	dialer, cleanup, err := g.openTunnel(ctx, env, platformConn, g.gatewayAddress(publish.Gateway))
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
 		return ExitError
 	}
 	defer cleanup()
 
-	conn, br, err := dialGateway(ctx, dialer, name, remotePort)
+	conn, br, err := dialGateway(ctx, dialer, publish.ID, remotePort)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
 		return ExitError
@@ -470,8 +490,8 @@ func boxSSHProxy(ctx context.Context, g *globals, args []string, env *Env) int {
 //
 // The returned reader must be used for the tunnel: it may already hold bytes
 // that were buffered while reading the reply.
-func dialGateway(ctx context.Context, dialer *gateway.Dialer, boxName string, remotePort int) (net.Conn, *bufio.Reader, error) {
-	conn, err := dialer.Dial(ctx, boxName)
+func dialGateway(ctx context.Context, dialer *gateway.Dialer, publishID string, remotePort int) (net.Conn, *bufio.Reader, error) {
+	conn, err := dialer.Dial(ctx, publishID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -489,8 +509,8 @@ func dialGateway(ctx context.Context, dialer *gateway.Dialer, boxName string, re
 }
 
 // tunnel pipes a local connection through the gateway to the box.
-func tunnel(ctx context.Context, dialer *gateway.Dialer, boxName string, remotePort int, local net.Conn) error {
-	conn, br, err := dialGateway(ctx, dialer, boxName, remotePort)
+func tunnel(ctx context.Context, dialer *gateway.Dialer, publishID string, remotePort int, local net.Conn) error {
+	conn, br, err := dialGateway(ctx, dialer, publishID, remotePort)
 	if err != nil {
 		return err
 	}

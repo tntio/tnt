@@ -31,6 +31,7 @@
 package platform
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -78,22 +79,24 @@ type Server struct {
 	pkiMu     sync.Mutex
 	authority *pki.Authority
 
-	// nodeChannelAddr is where the node channel listens. It is what the
-	// API tells a node to connect to.
-	nodeChannelAddr string
+	// hub holds the node control connections.
+	hub *NodeHub
 }
 
-// SetNodeChannelAddr records where the node channel listens.
+// SetGatewayAddr records where the gateway listens.
 //
-// The API hands this address to a node, so the node does not need a flag
-// of its own: the platform knows where its control plane is.
-func (s *Server) SetNodeChannelAddr(addr string) {
-	s.nodeChannelAddr = strings.TrimSpace(addr)
+// The machines are told: the platform knows where its data plane is, and
+// a machine does not have to be told the address of the API it is already
+// talking to.
+func (s *Server) SetGatewayAddr(addr string) {
+	s.hub.SetGatewayAddr(addr)
 }
 
 // NewServer returns a server backed by a local store.
 func NewServer(store *store.Store) *Server {
-	return &Server{store: store}
+	s := &Server{store: store}
+	s.hub = NewNodeHub(store)
+	return s
 }
 
 // pki returns the platform's certificate authority, creating it on first
@@ -134,6 +137,11 @@ func NewLocalServer(statePath string) *Server {
 //
 // Passing nil turns the logging off.
 func (s *Server) SetLogger(w io.Writer) {
+	// The node control channel logs to the same place: it is part of the
+	// platform, and a machine connecting is as much a request as an API
+	// call.
+	s.hub.SetLogger(w)
+
 	if w == nil {
 		s.logger = nil
 		return
@@ -188,6 +196,19 @@ func (a *accessLog) Write(p []byte) (int, error) {
 func (a *accessLog) WriteHeader(status int) {
 	a.status = status
 	a.ResponseWriter.WriteHeader(status)
+}
+
+// Hijack lets the WebSocket upgrade take the connection over.
+//
+// The node control channel is a WebSocket, and a WebSocket is an HTTP
+// request that becomes a raw connection — so the log wrapper has to hand
+// that ability on.
+func (a *accessLog) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h, ok := a.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("the response writer cannot be hijacked")
+	}
+	return h.Hijack()
 }
 
 // logRequests wraps a handler with the access log.
@@ -293,8 +314,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.createFleet(w, r)
 	case strings.HasPrefix(path, "/fleets/"):
 		s.routeFleet(w, r, strings.TrimPrefix(path, "/fleets/"))
-	case path == "/nodes/channel" && r.Method == http.MethodGet:
-		s.writeNodeChannel(w, r)
+	case path == "/publishes" && r.Method == http.MethodPost:
+		s.createPublish(w, r)
+	case strings.HasPrefix(path, "/publishes/"):
+		s.routePublish(w, r, strings.TrimPrefix(path, "/publishes/"))
+	case path == "/nodes/connect" && r.Method == http.MethodGet:
+		s.hub.ServeHTTP(w, r)
 	default:
 		writeError(r, w, http.StatusNotFound, "not_found",
 			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
@@ -311,6 +336,22 @@ func (s *Server) routeBox(w http.ResponseWriter, r *http.Request, rest string) {
 	switch {
 	case r.Method == http.MethodDelete:
 		s.deleteBox(w, r, rest)
+	default:
+		writeError(r, w, http.StatusMethodNotAllowed, "method_not_allowed",
+			fmt.Sprintf("%s is not allowed on %s", r.Method, r.URL.Path))
+	}
+}
+
+// routePublish handles the paths under /publishes.
+func (s *Server) routePublish(w http.ResponseWriter, r *http.Request, rest string) {
+	if strings.Contains(rest, "/") {
+		writeError(r, w, http.StatusNotFound, "not_found",
+			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
+		return
+	}
+	switch {
+	case r.Method == http.MethodDelete:
+		s.deletePublish(w, r, rest)
 	default:
 		writeError(r, w, http.StatusMethodNotAllowed, "method_not_allowed",
 			fmt.Sprintf("%s is not allowed on %s", r.Method, r.URL.Path))
@@ -535,7 +576,7 @@ func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, name string) 
 		writeFault(r, w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
+	writeJSON(w, http.StatusOK, map[string]string{"deleted": name})
 }
 
 // listFleets answers with the fleets the caller can see.
@@ -622,7 +663,7 @@ func (s *Server) deleteFleet(w http.ResponseWriter, r *http.Request, name string
 		writeFault(r, w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
+	writeJSON(w, http.StatusOK, map[string]string{"deleted": name})
 }
 
 // joinFleet joins the caller to a fleet.

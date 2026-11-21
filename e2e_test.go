@@ -55,10 +55,13 @@ func Test端到端(t *testing.T) {
 	}
 
 	e := newE2E(t)
-	e.startPlatform()
-	e.t.Logf("平台起来了: API=%s 节点通道=%s", e.endpoint, e.channel)
+
+	// The gateway first: the platform tells the machines and the clients
+	// where it is, so it has to be known before they start.
 	e.startGateway()
 	e.t.Logf("网关起来了: %s", e.gateway)
+	e.startPlatform()
+	e.t.Logf("平台起来了: API=%s 网关=%s", e.endpoint, e.channel)
 
 	e.login()
 	e.t.Log("登录成功，账号拿到了 token")
@@ -95,7 +98,8 @@ type e2e struct {
 
 	// endpoint is the platform API base URL, with the version prefix.
 	endpoint string
-	// channel is where the node channel listens.
+	// channel is the gateway the platform says it is (kept under the old
+	// name so the log line reads the same).
 	channel string
 	// gateway is where the gateway listens.
 	gateway string
@@ -145,7 +149,7 @@ func (e *e2e) startPlatform() {
 	lines, log := e.start("server",
 		"server",
 		"--addr", "127.0.0.1:0",
-		"--node-addr", "127.0.0.1:0",
+		"--gateway", e.gateway,
 		"--state", e.statePath,
 	)
 	e.serverLog = log
@@ -153,7 +157,7 @@ func (e *e2e) startPlatform() {
 	banner := waitLines(e.t, lines, []string{
 		"tnt server listening on ",
 		"platform API base URL: ",
-		"node channel: ",
+		"gateway: ",
 	}, e2eTimeout)
 
 	addr := after(banner["tnt server listening on "], "tnt server listening on ")
@@ -164,9 +168,9 @@ func (e *e2e) startPlatform() {
 	if e.endpoint == "" {
 		e.t.Fatalf("平台没有报出 API 地址: %q", banner["platform API base URL: "])
 	}
-	e.channel = after(banner["node channel: "], "node channel: ")
+	e.channel = after(banner["gateway: "], "gateway: ")
 	if e.channel == "" {
-		e.t.Fatalf("平台没有报出节点通道: %q", banner["node channel: "])
+		e.t.Fatalf("平台没有报出网关: %q", banner["gateway: "])
 	}
 }
 
@@ -242,9 +246,19 @@ func (e *e2e) runNode() {
 	e.nodeLog = log
 
 	banner := waitLines(e.t, lines, []string{"serving fleet team"}, e2eTimeout)["serving fleet team"]
-	if !strings.Contains(banner, e.channel) {
-		e.t.Fatalf("节点连的通道地址不对: %q，平台报的是 %q", banner, e.channel)
+	if !strings.Contains(banner, "/nodes/connect") {
+		e.t.Fatalf("节点连的不是平台的控制通道: %q", banner)
 	}
+
+	// The banner comes before the dial: the connection is what matters.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(e.nodeLog.String(), "connected fleet=") {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	e.t.Fatalf("节点没有连上平台:\n%s", e.nodeLog.String())
 }
 
 // createBox creates a sandbox.
@@ -334,7 +348,6 @@ func (e *e2e) portForward() {
 	lines, _ := e.start("port-forward",
 		"box", "port-forward", "web", "0:80",
 		"--endpoint", e.endpoint,
-		"--gateway", e.gateway,
 	)
 
 	banner := waitLines(e.t, lines, []string{"Forwarding from "}, e2eTimeout)["Forwarding from "]
@@ -375,7 +388,7 @@ func (e *e2e) portForward() {
 func (e *e2e) sshProxy() {
 	e.t.Helper()
 
-	cmd := exec.Command(e.bin, "box", "ssh-proxy", "web", "--endpoint", e.endpoint, "--gateway", e.gateway)
+	cmd := exec.Command(e.bin, "box", "ssh-proxy", "web", "--endpoint", e.endpoint)
 	cmd.Env = e.env()
 	cmd.Stdin = strings.NewReader("hello from the e2e test\n")
 
@@ -445,15 +458,21 @@ func (e *e2e) checkLogs() {
 		}
 	}
 
+	// The machine registered the published ports, and the gateway carried
+	// the clients through the work connections they asked for.
 	gateway := e.gatewayLog.String()
-	if !strings.Contains(gateway, "tunnel account=") || !strings.Contains(gateway, "box=web") {
-		e.t.Errorf("网关的日志里没有隧道的记录:\n%s", gateway)
+	for _, want := range []string{"published id=", "tunnel account=", "work "} {
+		if !strings.Contains(gateway, want) {
+			e.t.Errorf("网关的日志里没有 %q:\n%s", want, gateway)
+		}
 	}
 
-	// And the node itself says it is holding the connection.
+	// And the node itself says it connected and published.
 	node := e.nodeLog.String()
-	if !strings.Contains(node, "daemon connected") {
-		e.t.Errorf("节点的日志里没有连接的记录:\n%s", node)
+	for _, want := range []string{"connected fleet=", "published web:22", "published web:80"} {
+		if !strings.Contains(node, want) {
+			e.t.Errorf("节点的日志里没有 %q:\n%s", want, node)
+		}
 	}
 }
 

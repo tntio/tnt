@@ -84,20 +84,20 @@
     并且 错误输出应该包含 --token belongs to `tnt auth login`
 
   场景: 端口转发用 LOCAL:REMOTE 语法
-    假如 我已经登录了 token tok_abc
-    并且 我已经创建了沙箱 mybox
+    假如 平台 API 由假服务应答
+    并且 我已经登录了 token tok_abc
     当 我启动 "tnt box port-forward mybox 8080:80"
     那么 输出应该包含 Forwarding from 127.0.0.1:8080 -> mybox:80
 
   场景: 端口转发省略本地端口时自动分配
-    假如 我已经登录了 token tok_abc
-    并且 我已经创建了沙箱 mybox
+    假如 平台 API 由假服务应答
+    并且 我已经登录了 token tok_abc
     当 我启动 "tnt box port-forward mybox :80"
     那么 输出应该包含 -> mybox:80
 
   场景: 端口转发只写远端端口时本地端口相同
-    假如 我已经登录了 token tok_abc
-    并且 我已经创建了沙箱 mybox
+    假如 平台 API 由假服务应答
+    并且 我已经登录了 token tok_abc
     当 我启动 "tnt box port-forward mybox 9000"
     那么 输出应该包含 Forwarding from 127.0.0.1:9000 -> mybox:9000
 
@@ -108,37 +108,50 @@
     并且 错误输出应该包含 invalid port mapping
 
   场景: 端口转发把请求送到 box
-    假如 我已经登录了 token tok_abc
-    并且 我已经创建了沙箱 mybox
+    假如 平台 API 由假服务应答
+    并且 我已经登录了 token tok_abc
     当 我启动 "tnt box port-forward mybox 18080:80"
     并且 我连接到 127.0.0.1:18080 并发送 "GET / HTTP/1.0\n\n"
-    那么 我应该收到包含 TNT local box
+    那么 我应该收到包含 GET / HTTP/1.0
     当 我停止它
 
-  场景: 端口转发到不存在的沙箱会被网关拒绝
-    假如 我已经登录了 token tok_abc
-    当 我启动 "tnt box port-forward ghost 18081:80"
-    并且 我连接到 127.0.0.1:18081 并发送 "GET / HTTP/1.0\n\n"
-    那么 错误输出应该包含 404 no such box
-    当 我停止它
+  场景: 平台拒绝给不存在的沙箱发 publish
+    假如 平台 API 由假服务应答
+    并且 我已经登录了 token tok_abc
+    并且 平台 API 返回 404 和:
+      """
+      {"error":{"code":"box_not_found","message":"box \"ghost\" does not exist"}}
+      """
+    当 我执行 "tnt box port-forward ghost 18081:80"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 box_not_found
 
   场景: ssh 代理把字节原样传过去
-    假如 我已经登录了 token tok_abc
-    并且 我已经创建了沙箱 mybox
+    假如 平台 API 由假服务应答
+    并且 我已经登录了 token tok_abc
     并且 我的标准输入是 "hello"
     当 我执行 "tnt box ssh-proxy mybox"
     那么 退出码应该是 0
     并且 输出应该包含 hello
 
   场景: ssh 代理到不存在的沙箱会失败
-    假如 我已经登录了 token tok_abc
+    假如 平台 API 由假服务应答
+    并且 我已经登录了 token tok_abc
+    并且 平台 API 返回 404 和:
+      """
+      {"error":{"code":"box_not_found","message":"box \"ghost\" does not exist"}}
+      """
     当 我执行 "tnt box ssh-proxy ghost"
     那么 退出码应该是 1
-    并且 错误输出应该包含 404 no such box
+    并且 错误输出应该包含 box_not_found
 
   场景: 别人的沙箱连不进去
-    假如 我已经登录了 token tok_abc
-    并且 我已经创建了沙箱 mybox
+    假如 平台 API 由假服务应答
+    并且 我已经登录了 token tok_abc
+    并且 平台 API 返回 403 和:
+      """
+      {"error":{"code":"box_forbidden","message":"that box is not yours"}}
+      """
     当 我用另一个 token 执行 "tnt box ssh-proxy mybox"
     那么 退出码应该是 1
-    并且 错误输出应该包含 404 no such box
+    并且 错误输出应该包含 box_forbidden

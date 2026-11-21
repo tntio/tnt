@@ -1,0 +1,163 @@
+package store
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"tnthub.com/tnt/internal/api"
+)
+
+// setupPublish returns a backend with one fleet, one machine and one box.
+func setupPublish(t *testing.T) *Backend {
+	t.Helper()
+
+	db := NewStore(t.TempDir() + "/state.json")
+	backend := NewBackend(db, "tok_abc")
+	if _, err := backend.CreateFleet(context.Background(), "team"); err != nil {
+		t.Fatalf("CreateFleet failed: %v", err)
+	}
+	if _, err := backend.RegisterNode(context.Background(), "team", "web-01"); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
+	if _, err := backend.CreateBox(context.Background(), "web"); err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+	return backend
+}
+
+func TestCreatePublish_记下箱子和端口(t *testing.T) {
+	backend := setupPublish(t)
+
+	publish, err := backend.CreatePublish(context.Background(), "web", 22)
+	if err != nil {
+		t.Fatalf("CreatePublish failed: %v", err)
+	}
+
+	if publish.ID == "" {
+		t.Fatal("the publish has no id")
+	}
+	// The id is the label in the host name, so it has to be a DNS label.
+	for _, r := range publish.ID {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+			t.Errorf("the publish id %q is not a DNS label", publish.ID)
+			break
+		}
+	}
+	if publish.Port != 22 {
+		t.Errorf("Port = %d, want 22", publish.Port)
+	}
+	if publish.Node == "" {
+		t.Error("the publish does not say which machine carries the box")
+	}
+
+	// It is recorded, so the gateway can resolve the name back.
+	found, ok := backend.store.FindPublish(publish.ID)
+	if !ok {
+		t.Fatal("the publish was not recorded")
+	}
+	if found.Port != 22 {
+		t.Errorf("the recorded port = %d, want 22", found.Port)
+	}
+}
+
+func TestCreatePublish_每一条都有自己的名字(t *testing.T) {
+	backend := setupPublish(t)
+	ctx := context.Background()
+
+	first, err := backend.CreatePublish(ctx, "web", 22)
+	if err != nil {
+		t.Fatalf("CreatePublish failed: %v", err)
+	}
+	second, err := backend.CreatePublish(ctx, "web", 22)
+	if err != nil {
+		t.Fatalf("CreatePublish failed: %v", err)
+	}
+
+	// One publish is one client's way in: two clients asking for the same
+	// port get two names, and one going away does not take the other with
+	// it.
+	if first.ID == second.ID {
+		t.Fatal("two publishes got the same name")
+	}
+
+	if err := backend.DeletePublish(ctx, first.ID); err != nil {
+		t.Fatalf("DeletePublish failed: %v", err)
+	}
+	if _, ok := backend.store.FindPublish(second.ID); !ok {
+		t.Error("closing one publish closed the other")
+	}
+}
+
+func TestCreatePublish_箱子不存在(t *testing.T) {
+	backend := setupPublish(t)
+
+	_, err := backend.CreatePublish(context.Background(), "ghost", 22)
+	if err == nil {
+		t.Fatal("publishing a box that does not exist should have failed")
+	}
+	if fault, ok := api.AsFault(err); !ok || fault.Code != api.CodeBoxNotFound {
+		t.Errorf("error = %v, want a %s fault", err, api.CodeBoxNotFound)
+	}
+}
+
+func TestCreatePublish_端口不合法(t *testing.T) {
+	backend := setupPublish(t)
+
+	for _, port := range []int{0, -1, 65536} {
+		_, err := backend.CreatePublish(context.Background(), "web", port)
+		if err == nil {
+			t.Errorf("port %d should have been refused", port)
+			continue
+		}
+		if !strings.Contains(err.Error(), "out of range") {
+			t.Errorf("port %d: error = %v, want it to say the port is out of range", port, err)
+		}
+	}
+}
+
+func TestDeletePublish_只有主人能删(t *testing.T) {
+	backend := setupPublish(t)
+	ctx := context.Background()
+
+	publish, err := backend.CreatePublish(ctx, "web", 22)
+	if err != nil {
+		t.Fatalf("CreatePublish failed: %v", err)
+	}
+
+	other := NewBackend(backend.store, "tok_other")
+	if _, err := other.CreatePublish(ctx, "web", 22); err == nil {
+		t.Fatal("another account should not be able to publish my box")
+	}
+
+	err = other.DeletePublish(ctx, publish.ID)
+	if err == nil {
+		t.Fatal("another account should not be able to close my publish")
+	}
+	if fault, ok := api.AsFault(err); !ok || fault.Code != api.CodeBoxForbidden {
+		t.Errorf("error = %v, want a %s fault", err, api.CodeBoxForbidden)
+	}
+}
+
+func TestDeletePublish_删掉就查不到了(t *testing.T) {
+	backend := setupPublish(t)
+	ctx := context.Background()
+
+	publish, err := backend.CreatePublish(ctx, "web", 22)
+	if err != nil {
+		t.Fatalf("CreatePublish failed: %v", err)
+	}
+	if err := backend.DeletePublish(ctx, publish.ID); err != nil {
+		t.Fatalf("DeletePublish failed: %v", err)
+	}
+	if _, ok := backend.store.FindPublish(publish.ID); ok {
+		t.Error("the publish is still there after being closed")
+	}
+}
+
+func TestPublishName_是域名(t *testing.T) {
+	name := PublishName("pub-1a2b3c")
+	if name != "pub-1a2b3c.tnthub.app" {
+		t.Errorf("PublishName = %q, want %q", name, "pub-1a2b3c.tnthub.app")
+	}
+}

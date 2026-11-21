@@ -120,11 +120,6 @@ type globals struct {
 	addr string
 	// addrSet records whether --addr was given.
 	addrSet bool
-	// nodeAddr is the listen address of the node channel — the platform's
-	// control plane for machines.
-	nodeAddr string
-	// nodeAddrSet records whether --node-addr was given.
-	nodeAddrSet bool
 	// state is the state file for `tnt server`.
 	state string
 	// stateSet records whether --state was given.
@@ -216,13 +211,6 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 			}
 			g.addr = v
 			g.addrSet = true
-		case "--node-addr":
-			v, err := needValue()
-			if err != nil {
-				return nil, err
-			}
-			g.nodeAddr = v
-			g.nodeAddrSet = true
 		case "--state":
 			v, err := needValue()
 			if err != nil {
@@ -338,9 +326,6 @@ func rejectServerFlags(g *globals) error {
 	if g.addrSet {
 		return fmt.Errorf("--addr belongs to `tnt server` and `tnt gateway`")
 	}
-	if g.nodeAddrSet {
-		return fmt.Errorf("--node-addr belongs to `tnt server`")
-	}
 	if g.stateSet {
 		return fmt.Errorf("--state belongs to `tnt server` and `tnt gateway`")
 	}
@@ -437,7 +422,7 @@ Global flags:
 Server flags (tnt server and tnt gateway only):
   --addr <host:port>     Listen address (default `+DefaultServerAddr+`, or `+DefaultGatewayAddr+` for the gateway)
   --node-addr <host:port>
-                         Node channel address (tnt server only, default `+DefaultNodeAddr+`)
+                         The gateway's address (tnt server only, default `+DefaultGatewayAddr+`)
   --state <path>         State file to serve (default the platform's state file)
   --quiet                Do not log the requests
 `)

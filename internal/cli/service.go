@@ -233,6 +233,10 @@ func serviceDescriptor(group string, g *globals, env *Env) (service.Descriptor, 
 		if addr == "" {
 			addr = DefaultServerAddr
 		}
-		return service.Server(exe, addr, g.state), nil
+		gatewayAddr := g.gateway
+		if gatewayAddr == "" {
+			gatewayAddr = DefaultGatewayAddr
+		}
+		return service.Server(exe, addr, g.state, gatewayAddr), nil
 	}
 }

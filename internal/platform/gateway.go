@@ -3,31 +3,61 @@ package platform
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
+	"tnthub.com/tnt/internal/node"
 	"tnthub.com/tnt/internal/pki"
 	"tnthub.com/tnt/internal/store"
 )
 
+// workTimeout is how long the gateway waits for a machine to open the
+// connection it asked for.
+const workTimeout = 5 * time.Second
+
 // Gateway is a stand-in for the real gateway.
 //
-// It speaks the same scheme as the real one — TLS with the box in the SNI —
-// and it asks for a **client certificate**, which is how it knows who is
-// asking. The token never reaches this process: the client traded it for a
-// certificate at the platform, and the certificate is what arrives in the
-// handshake.
+// It is the way in to a box, and it holds nothing itself: the machines
+// publish their ports to it, and it routes the traffic into those
+// tunnels. A gateway with no published port has nothing to say.
 //
-// The box it routes to is a local simulation rather than a real sandbox:
-//   - port 22 echoes, so `tnt box ssh-proxy` has something to talk to
-//   - any other port answers with a small HTTP response, so `curl` through
-//     `tnt box port-forward` shows something recognisable
+// **Who is asking.** Both kinds of caller present a **client certificate**,
+// the one the platform issued for their account. The token never reaches
+// this process: the client traded it for a certificate at the platform,
+// and the certificate is what arrives in the handshake.
+//
+// Three kinds of connection arrive here, and the first line says which.
+//
+// A machine registers the port it publishes:
+//
+//	machine -> gateway:  "TNT/2 publish id=pub-x node=nod_y port=80\n"
+//	gateway -> machine:  "TNT/2 200 ok\n"
+//	then the machine waits for work requests
+//
+// The gateway asks the machine for a connection to carry one client:
+//
+//	gateway -> machine:  "TNT/2 work work=7f3a\n"
+//	machine -> gateway:  "TNT/2 work id=pub-x work=7f3a\n"
+//	then the bytes of one client, in both directions
+//
+// And a client arrives at a published port:
+//
+//	client -> gateway:   "TNT/1 port=80"
+//	gateway -> client:   "TNT/1 200 ok"
+//	then the bytes are the client's
+//
+// The client names the publish in the TLS handshake — SNI is
+// <publish-id>.tnthub.app — so the gateway knows which port it wants
+// before a byte of application data is exchanged.
 type Gateway struct {
 	store  *store.Store
 	cert   tls.Certificate
@@ -36,6 +66,44 @@ type Gateway struct {
 
 	ln   net.Listener
 	addr string
+
+	// mu guards the connections below.
+	mu sync.Mutex
+	// controls maps a publish id to the machine's control connection.
+	controls map[string]*control
+	// pending maps a work id to the connection waiting for it.
+	pending map[string]chan *workConn
+}
+
+// workConn is a connection a machine opened to carry one client's bytes.
+//
+// The gateway has to stay in the connection's handler until the client is
+// done with it — otherwise the handler returns and the connection is
+// closed underneath the client.
+type workConn struct {
+	conn net.Conn
+	// done is closed when the client is finished with it.
+	done chan struct{}
+}
+
+// control is a machine's control connection to the gateway.
+//
+// The machine registers there once and then waits: the gateway asks it
+// for a connection whenever a client wants in.
+type control struct {
+	conn net.Conn
+	br   *bufio.Reader
+	// writeMu serialises the work requests: a connection has one writer
+	// at a time.
+	writeMu sync.Mutex
+}
+
+// request asks the machine for a connection to carry one client's bytes.
+func (c *control) request(workID string) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_, err := fmt.Fprintf(c.conn, "%s %s work=%s\n", node.ProtocolVersion, node.VerbWork, workID)
+	return err
 }
 
 // NewGateway prepares a gateway over the state at the store's path.
@@ -58,13 +126,19 @@ func NewGateway(store *store.Store) (*Gateway, error) {
 		return nil, fmt.Errorf("load the gateway certificate: %w", err)
 	}
 
-	return &Gateway{store: store, cert: cert, client: authority.Pool()}, nil
+	return &Gateway{
+		store:    store,
+		cert:     cert,
+		client:   authority.Pool(),
+		controls: map[string]*control{},
+		pending:  map[string]chan *workConn{},
+	}, nil
 }
 
 // NewGatewayAt opens a gateway over the state file at path.
 //
-// It is the constructor the command line uses: the client-side packages are
-// not allowed to reach into the store, so the path is enough.
+// This is the constructor the command line uses: the client-side packages
+// are not allowed to reach into the store, so the path is enough.
 func NewGatewayAt(statePath string) (*Gateway, error) {
 	return NewGateway(store.NewStore(statePath))
 }
@@ -126,25 +200,11 @@ func (g *Gateway) Close() error {
 	return g.ln.Close()
 }
 
-// NewLocalGateway starts a gateway on a loopback port, backed by the state
-// file at path.
+// handle serves one connection.
 //
-// This is the gateway the client opens when it was not told about a real
-// one — the same scheme, the same certificates, just running next to the
-// client instead of across the internet.
-func NewLocalGateway(ctx context.Context, statePath string) (*Gateway, error) {
-	gw, err := NewGatewayAt(statePath)
-	if err != nil {
-		return nil, err
-	}
-	ln, err := gw.Listen(LoopbackAddr)
-	if err != nil {
-		return nil, err
-	}
-	go gw.Serve(ctx, ln)
-	return gw, nil
-}
-
+// The first line says which kind of connection this is: a machine
+// registering a port, a machine opening a connection for a client, or a
+// client arriving.
 func (g *Gateway) handle(raw net.Conn) {
 	defer raw.Close()
 
@@ -166,7 +226,7 @@ func (g *Gateway) handle(raw net.Conn) {
 	// The account is the common name; that is what the platform put there
 	// when it issued the certificate.
 	account := state.PeerCertificates[0].Subject.CommonName
-	boxName := strings.TrimSuffix(state.ServerName, ".tnthub.app")
+	serverName := state.ServerName
 	from := raw.RemoteAddr().String()
 
 	br := bufio.NewReader(conn)
@@ -174,24 +234,205 @@ func (g *Gateway) handle(raw net.Conn) {
 	if err != nil {
 		return
 	}
-	port := parseRequest(line)
 
-	if _, ok := g.store.BoxByOwner(account, boxName); !ok {
-		g.logf("refused account=%s box=%s port=%d from=%s", account, boxName, port, from)
-		conn.Write([]byte("TNT/1 404 no such box\n"))
+	if id, nodeID, port, ok := node.ParsePublish(line); ok {
+		g.publish(conn, br, account, id, nodeID, port, from)
+		return
+	}
+	if publishID, workID, ok := node.ParseWorkFrame(line); ok {
+		g.work(conn, publishID, workID, from)
 		return
 	}
 
-	g.logf("tunnel account=%s box=%s port=%d from=%s", account, boxName, port, from)
+	g.tunnel(conn, br, account, serverName, parseRequest(line), from)
+}
+
+// publish takes a machine's control connection.
+//
+// The machine may only publish a port the platform asked it to publish:
+// the publish has to exist, the account has to own it, and the machine
+// has to be the one carrying the box.
+func (g *Gateway) publish(conn net.Conn, br *bufio.Reader, account, id, nodeID string, port int, from string) {
+	publish, ok := g.store.FindPublish(id)
+	if !ok {
+		g.logf("refused publish id=%s: there is no such publish", id)
+		conn.Write([]byte("TNT/2 404 no such publish\n"))
+		return
+	}
+	if publish.Owner != account {
+		g.logf("refused publish id=%s: it is not this account's", id)
+		conn.Write([]byte("TNT/2 403 refused\n"))
+		return
+	}
+	if publish.Node != nodeID {
+		g.logf("refused publish id=%s: this machine does not carry the box", id)
+		conn.Write([]byte("TNT/2 403 refused\n"))
+		return
+	}
+	if publish.Port != port {
+		g.logf("refused publish id=%s: that is not the published port", id)
+		conn.Write([]byte("TNT/2 404 no such port\n"))
+		return
+	}
+
+	c := &control{conn: conn, br: br}
+
+	g.mu.Lock()
+	if old, ok := g.controls[id]; ok {
+		delete(g.controls, id)
+		go old.conn.Close()
+	}
+	g.controls[id] = c
+	g.mu.Unlock()
+
+	g.logf("published id=%s node=%s port=%d from=%s", id, nodeID, port, from)
+	if _, err := conn.Write([]byte("TNT/2 200 ok\n")); err != nil {
+		return
+	}
+
+	// The machine says nothing more: the gateway asks for connections
+	// when a client comes in. Reading until it goes away is how the
+	// gateway notices.
+	io.Copy(io.Discard, br)
+
+	g.mu.Lock()
+	if current, ok := g.controls[id]; ok && current == c {
+		delete(g.controls, id)
+	}
+	g.mu.Unlock()
+	g.logf("unpublished id=%s", id)
+}
+
+// work takes the connection a machine opened for a client.
+//
+// The gateway asked for it over the control connection, so it is waiting
+// for it under the work id.
+func (g *Gateway) work(conn net.Conn, publishID, workID string, from string) {
+	g.mu.Lock()
+	ch, ok := g.pending[workID]
+	g.mu.Unlock()
+	if !ok {
+		g.logf("refused work %s: nobody is waiting for it", workID)
+		conn.Write([]byte("TNT/2 404 no such work\n"))
+		return
+	}
+
+	if _, err := conn.Write([]byte("TNT/2 200 ok\n")); err != nil {
+		return
+	}
+	g.logf("work %s for %s from=%s", workID, publishID, from)
+
+	work := &workConn{conn: conn, done: make(chan struct{})}
+	ch <- work
+
+	// The connection belongs to the client now. Stay here until it is
+	// done with it — the handler closing is what closes the connection.
+	<-work.done
+}
+
+// tunnel carries a client's bytes into the published port.
+//
+// The client names the publish in the handshake, so the gateway knows
+// which port it wants before a byte of application data is exchanged. The
+// gateway then asks the machine for a connection to carry those bytes.
+func (g *Gateway) tunnel(conn net.Conn, br *bufio.Reader, account, serverName string, port int, from string) {
+	name := strings.TrimSuffix(serverName, ".tnthub.app")
+
+	publish, ok := g.store.FindPublish(name)
+	if !ok {
+		g.logf("refused account=%s publish=%s: there is no such publish", account, name)
+		conn.Write([]byte("TNT/1 404 no such publish\n"))
+		return
+	}
+	if publish.Owner != account {
+		g.logf("refused account=%s publish=%s: it is not this account's", account, name)
+		conn.Write([]byte("TNT/1 404 no such publish\n"))
+		return
+	}
+	if port != 0 && port != publish.Port {
+		g.logf("refused account=%s publish=%s: that is not the published port", account, name)
+		conn.Write([]byte("TNT/1 404 no such port\n"))
+		return
+	}
+
+	g.mu.Lock()
+	c, ok := g.controls[publish.ID]
+	g.mu.Unlock()
+	if !ok {
+		g.logf("refused account=%s publish=%s: the machine is not publishing it", account, name)
+		conn.Write([]byte("TNT/1 503 not published\n"))
+		return
+	}
+
+	// Ask the machine for a connection to carry this client's bytes.
+	workID := workID()
+	ch := make(chan *workConn, 1)
+
+	g.mu.Lock()
+	g.pending[workID] = ch
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		delete(g.pending, workID)
+		g.mu.Unlock()
+	}()
+
+	if err := c.request(workID); err != nil {
+		g.logf("could not ask for a work connection: %v", err)
+		conn.Write([]byte("TNT/1 503 not published\n"))
+		return
+	}
+
+	var work *workConn
+	select {
+	case work = <-ch:
+	case <-time.After(workTimeout):
+		g.logf("the machine did not open a connection for %s", name)
+		conn.Write([]byte("TNT/1 504 no answer\n"))
+		return
+	}
+	defer close(work.done)
+	defer work.conn.Close()
+
+	g.logf("tunnel account=%s publish=%s port=%d from=%s", account, name, publish.Port, from)
 	if _, err := conn.Write([]byte("TNT/1 200 ok\n")); err != nil {
 		return
 	}
 
-	if port == 22 {
-		g.echo(conn, br)
+	// The bytes are the client's from here on.
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		io.Copy(work.conn, br)
+		closeWrite(work.conn)
+	}()
+	go func() {
+		defer wg.Done()
+		io.Copy(conn, work.conn)
+		closeWrite(conn)
+	}()
+
+	wg.Wait()
+}
+
+// closeWrite half-closes a connection, so the other side sees the end.
+func closeWrite(conn net.Conn) {
+	if c, ok := conn.(interface{ CloseWrite() error }); ok {
+		c.CloseWrite()
 		return
 	}
-	g.serveHTTP(conn, br, boxName, port)
+	conn.Close()
+}
+
+// workID returns a random identifier for a work connection.
+func workID() string {
+	buf := make([]byte, 6)
+	if _, err := rand.Read(buf); err != nil {
+		return "work_unknown"
+	}
+	return hex.EncodeToString(buf)
 }
 
 // logf writes one log line, if logging is on.
@@ -199,49 +440,6 @@ func (g *Gateway) logf(format string, args ...any) {
 	if g.logger != nil {
 		g.logger.Printf(format, args...)
 	}
-}
-
-// echo mirrors everything back, which is what a fake sshd would do.
-func (g *Gateway) echo(conn net.Conn, br *bufio.Reader) {
-	buf := make([]byte, 32*1024)
-	for {
-		n, err := br.Read(buf)
-		if n > 0 {
-			if _, werr := conn.Write(buf[:n]); werr != nil {
-				return
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-// serveHTTP answers with a small HTTP response describing the simulated box.
-func (g *Gateway) serveHTTP(conn net.Conn, br *bufio.Reader, boxName string, port int) {
-	// Read the request line, then whatever headers follow. A client may
-	// send a bare request line with no newline and no headers, so the
-	// reads have deadlines — waiting for a blank line that never comes
-	// would hang the connection.
-	conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	first, err := br.ReadString('\n')
-	if err != nil && first == "" {
-		return
-	}
-
-	conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-	for {
-		line, err := br.ReadString('\n')
-		if err != nil || strings.TrimSpace(line) == "" {
-			break
-		}
-	}
-	conn.SetReadDeadline(time.Time{})
-
-	body := fmt.Sprintf("TNT local box %q (simulated) on port %d\n", boxName, port)
-	resp := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-		len(body), body)
-	conn.Write([]byte(resp))
 }
 
 // parseRequest pulls the port out of a request frame.

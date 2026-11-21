@@ -161,22 +161,22 @@ func TestDial_非法box名不发起连接(t *testing.T) {
 	}
 }
 
-func TestBoxSNI(t *testing.T) {
-	if got := BoxSNI("web"); got != "web.tnthub.app" {
-		t.Errorf("BoxSNI = %q, want %q", got, "web.tnthub.app")
+func TestPublishHost(t *testing.T) {
+	if got := PublishHost("pub-1a2b3c"); got != "pub-1a2b3c.tnthub.app" {
+		t.Errorf("PublishHost = %q, want %q", got, "pub-1a2b3c.tnthub.app")
 	}
 }
 
-func TestBoxNameFromSNI(t *testing.T) {
-	name, err := BoxNameFromSNI("web.tnthub.app")
+func TestPublishIDFromSNI(t *testing.T) {
+	id, err := PublishIDFromSNI("pub-1a2b3c.tnthub.app")
 	if err != nil {
-		t.Fatalf("BoxNameFromSNI failed: %v", err)
+		t.Fatalf("PublishIDFromSNI failed: %v", err)
 	}
-	if name != "web" {
-		t.Errorf("name = %q, want %q", name, "web")
+	if id != "pub-1a2b3c" {
+		t.Errorf("id = %q, want %q", id, "pub-1a2b3c")
 	}
 
-	if _, err := BoxNameFromSNI("web.example.com"); err == nil {
+	if _, err := PublishIDFromSNI("pub-1a2b3c.example.com"); err == nil {
 		t.Error("a non-tnthub server name should be rejected")
 	}
 }

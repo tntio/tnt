@@ -61,6 +61,9 @@ type fakeAPI struct {
 	// for. The tunnel needs one: the token is traded for it here, and the
 	// gateway checks it during the handshake.
 	signClient func() (certPEM, keyPEM, caPEM []byte, err error)
+	// gateway is the address a publish answer carries. The client dials
+	// it unless --gateway says otherwise.
+	gateway string
 }
 
 func (f *fakeAPI) set(status int, body string) {
@@ -92,6 +95,32 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.lastAuth = r.Header.Get("Authorization")
 	f.lastPath = r.URL.Path
 	f.mu.Unlock()
+
+	// A publish is the way into a port: the platform answers with a
+	// name and the gateway the machine published to.
+	if r.URL.Path == "/publishes" && r.Method == http.MethodPost {
+		f.mu.Lock()
+		gateway := f.gateway
+		f.mu.Unlock()
+		// A scenario may say the publish fails — that is how the
+		// client's error path is exercised.
+		if status >= 400 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			fmt.Fprint(w, body)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"id":"pub-test","host":"pub-test.tnthub.app","box":"web","port":22,"gateway":%q,"state":"ready"}`, gateway)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/publishes/") && r.Method == http.MethodDelete {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, `{"deleted":true}`)
+		return
+	}
 
 	// The certificate exchange is part of the tunnel contract: a client
 	// trades its token for a certificate before it goes near a gateway.
@@ -594,6 +623,10 @@ type scenarioState struct {
 	// starting its own, so the whole path — the platform's certificate,
 	// the mutual handshake, the tunnel — runs for real.
 	gatewayAddr string
+	// srv is the scenario's platform server. The gateway's address is
+	// told to it, because it is what the machines publish to and what
+	// the clients are told to dial.
+	srv *platform.Server
 	// stopGateway stops the real gateway. It is separate from stop,
 	// because a scenario may have both a gateway and a command running.
 	stopGateway func()
@@ -626,6 +659,7 @@ func ensureState(ctx context.Context, t *testing.T) (context.Context, *scenarioS
 	}
 
 	srv := platform.NewLocalServer(st.statePath)
+	st.srv = srv
 	ln, err := srv.Listen(platform.LoopbackAddr)
 	if err != nil {
 		t.Fatalf("listen for the scenario's platform server: %v", err)
@@ -633,20 +667,10 @@ func ensureState(ctx context.Context, t *testing.T) (context.Context, *scenarioS
 	go srv.Serve(ctx, ln)
 	st.endpoint = "http://" + ln.Addr().String() + platform.APIPrefix
 
-	// The node channel: a second listener where a fleet node holds its
-	// connection open. The ping is short so a scenario does not have to
-	// wait long to see a node go from ready to lost.
-	channel, err := platform.NewNodeChannel(st.statePath)
-	if err != nil {
-		t.Fatalf("prepare the scenario's node channel: %v", err)
-	}
-	channel.SetPingInterval(100 * time.Millisecond)
-	nodeLn, err := channel.Listen(platform.LoopbackAddr)
-	if err != nil {
-		t.Fatalf("listen for the scenario's node channel: %v", err)
-	}
-	srv.SetNodeChannelAddr(nodeLn.Addr().String())
-	go channel.Serve(ctx, nodeLn)
+	// The platform tells the machines where to publish, and the clients
+	// where to dial. The harness runs a real gateway for the scenarios
+	// that want one; the rest say so with --gateway.
+	srv.SetGatewayAddr(st.gatewayAddr)
 
 	return context.WithValue(ctx, stateKey{}, st), st
 }
@@ -692,6 +716,7 @@ func TestFeatures(t *testing.T) {
 	api.signClient = func() (certPEM, keyPEM, caPEM []byte, err error) {
 		return gw.issueClient("u_test")
 	}
+	api.gateway = gw.addr
 	srv := httptest.NewServer(api)
 	defer srv.Close()
 
@@ -716,8 +741,10 @@ func TestFeatures(t *testing.T) {
 func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGateway, gwTLS *tls.Config) func(*godog.ScenarioContext) {
 	return func(sc *godog.ScenarioContext) {
 		// 场景之间不共享环境变量 —— 一个场景设的 TNT_TOKEN 不该漏到下一个。
+		// 假 API 也一样：上个场景让它答 404，下个场景不该继承。
 		sc.AfterScenario(func(*godog.Scenario, error) {
 			os.Unsetenv("TNT_TOKEN")
+			api.reset()
 		})
 
 		sc.Step(`^平台 API 返回 (\d+) 和:$`, func(ctx context.Context, status int, body string) (context.Context, error) {
@@ -864,7 +891,11 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 				if addr := addressAfter(st.out(), "tnt gateway listening on "); addr != "" {
 					st.mu.Lock()
 					st.gatewayAddr = addr
+					srv := st.srv
 					st.mu.Unlock()
+					// The platform says where the gateway is: the
+					// machines publish there, and the clients dial it.
+					srv.SetGatewayAddr(addr)
 					return ctx, nil
 				}
 				time.Sleep(10 * time.Millisecond)
@@ -883,6 +914,22 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 				stop()
 			}
 			return ctx, nil
+		})
+
+		sc.Step(`^节点已经连上平台$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			// The daemon prints its banner before it dials, so the
+			// banner is not proof that the platform knows the machine.
+			// The connection is: it says so on stderr.
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if strings.Contains(st.errOut(), "connected fleet=") {
+					return ctx, nil
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			return ctx, fmt.Errorf("the node did not connect:\n%s", st.errOut())
 		})
 
 		sc.Step(`^网关已经报出自己的地址$`, func(ctx context.Context) (context.Context, error) {

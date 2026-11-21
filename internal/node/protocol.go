@@ -1,0 +1,144 @@
+// Package node speaks the platform's node control channel.
+//
+// A node is a machine that serves a fleet. It holds **one** connection to
+// the platform and keeps it open: while the connection is there the node
+// is online, and when it drops the platform marks the node lost. There is
+// no heartbeat timer to tune and no check-in to miss — the connection *is*
+// the heartbeat.
+//
+// The connection is a WebSocket to the same server the API is on — there
+// is no second listener, no second port and no address to look up. The
+// node dials the platform, upgrades, and stays there.
+//
+// The shapes:
+//
+//	node -> platform:  {"type":"hello","fleet":"team","host":"web-01",…}
+//	platform -> node:  {"type":"welcome","node_id":"nod_x","fleet":"team","gateway":"host:port"}
+//	platform -> node:  {"type":"assign","id":"pub-x","box":"web","port":80}
+//	node -> platform:  {"type":"published","id":"pub-x"}
+//	platform -> node:  {"type":"unassign","id":"pub-x"}
+//	platform -> node:  {"type":"ping"}
+//	node -> platform:  {"type":"pong"}
+//
+// **Who is asking.** The node presents its account's token in the
+// handshake, the same way every other request does. The token buys a
+// client certificate at the platform, and that certificate — not the token
+// — is what the gateway sees when the node publishes a port to it.
+//
+// The two links a node holds:
+//
+//   - this one, to the platform: control. Who am I, what should I publish.
+//   - one to the gateway, per published port: data. See publish.go.
+package node
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strings"
+)
+
+// The frame types on the control channel.
+const (
+	// TypeHello is what the node says first.
+	TypeHello = "hello"
+	// TypeWelcome is what the platform answers with.
+	TypeWelcome = "welcome"
+	// TypeAssign asks the node to publish a port.
+	TypeAssign = "assign"
+	// TypePublished says the node published it.
+	TypePublished = "published"
+	// TypeUnassign tells the node to stop publishing.
+	TypeUnassign = "unassign"
+	// TypePing and TypePong keep the connection honest.
+	TypePing = "ping"
+	TypePong = "pong"
+)
+
+// ControlPath is where the control channel lives.
+//
+// It is on the same server as the API, so the /api/v1 prefix works the
+// same way: the platform server accepts it with and without.
+const ControlPath = "/nodes/connect"
+
+// Message is any frame on the control channel.
+//
+// The frames are few and the channel is JSON, so one struct carries them
+// all: the type says which fields mean something.
+type Message struct {
+	// Type says what the frame is.
+	Type string `json:"type"`
+
+	// hello: which fleet this machine serves.
+	Fleet string `json:"fleet,omitempty"`
+	Host  string `json:"host,omitempty"`
+
+	// hello: what the machine is.
+	Hostname      string `json:"hostname,omitempty"`
+	OS            string `json:"os,omitempty"`
+	DaemonVersion string `json:"daemon_version,omitempty"`
+	CPUs          int    `json:"cpus,omitempty"`
+	MemoryMiB     int    `json:"memory_mib,omitempty"`
+
+	// welcome: who the platform thinks this node is, and where the
+	// gateway is.
+	NodeID  string `json:"node_id,omitempty"`
+	Gateway string `json:"gateway,omitempty"`
+
+	// assign, unassign and published: which publish this is about.
+	ID   string `json:"id,omitempty"`
+	Box  string `json:"box,omitempty"`
+	Port int    `json:"port,omitempty"`
+
+	// published: what went wrong, if anything.
+	Error string `json:"error,omitempty"`
+}
+
+// Encode writes a message as JSON.
+func Encode(msg Message) ([]byte, error) {
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return nil, fmt.Errorf("encode the control message: %w", err)
+	}
+	return raw, nil
+}
+
+// Decode reads a message from JSON.
+func Decode(raw []byte) (Message, error) {
+	var msg Message
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return Message{}, fmt.Errorf("decode the control message: %w", err)
+	}
+	if msg.Type == "" {
+		return Message{}, fmt.Errorf("the control message has no type")
+	}
+	return msg, nil
+}
+
+// ControlURL turns a platform endpoint into the control channel's URL.
+//
+// The endpoint is the one the client uses for the API, so the node needs
+// no address of its own: it asks the platform where the gateway is, in the
+// welcome frame.
+func ControlURL(endpoint string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	if trimmed == "" {
+		return "", fmt.Errorf("the platform endpoint is empty")
+	}
+
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("the platform endpoint %q is not a URL: %w", endpoint, err)
+	}
+	switch u.Scheme {
+	case "https", "wss":
+		u.Scheme = "wss"
+	case "http", "ws":
+		u.Scheme = "ws"
+	default:
+		return "", fmt.Errorf("the platform endpoint %q is not an HTTP endpoint", endpoint)
+	}
+
+	u.Path = strings.TrimRight(u.Path, "/") + ControlPath
+	return u.String(), nil
+}

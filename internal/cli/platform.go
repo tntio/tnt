@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"strings"
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/gateway"
@@ -79,10 +80,29 @@ func (g *globals) openPlatform(ctx context.Context, env *Env, token string) (*pl
 // certificate during the TLS handshake. The token itself never goes near
 // the gateway.
 //
-// With an address the client talks to a real gateway. Without one it starts
-// the gateway inside this process — the same scheme, the same certificates,
-// so the client code path does not change.
-func (g *globals) openTunnel(ctx context.Context, env *Env, conn *platformConn) (*gateway.Dialer, func(), error) {
+// gatewayAddress says where the gateway is.
+//
+// The platform knows: the machine published its port to the gateway the
+// platform named, so the client has to go to the same one. A gateway named
+// on the command line wins — a deployment may put an edge in front.
+func (g *globals) gatewayAddress(fromPlatform string) string {
+	if addr := strings.TrimSpace(g.gateway); addr != "" {
+		return addr
+	}
+	return strings.TrimSpace(fromPlatform)
+}
+
+// openTunnel returns the dialer for the box tunnel.
+//
+// The ticket into the gateway is a **client certificate**, not the token:
+// the token is traded for one at the platform, and the gateway asks for the
+// certificate during the TLS handshake. The token itself never goes near
+// the gateway.
+//
+// The address is the gateway's: there is no in-process gateway here,
+// because the tunnel the client wants lives in the gateway the machine
+// published to.
+func (g *globals) openTunnel(ctx context.Context, env *Env, conn *platformConn, addr string) (*gateway.Dialer, func(), error) {
 	issued, err := conn.client.IssueCertificate(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -115,15 +135,8 @@ func (g *globals) openTunnel(ctx context.Context, env *Env, conn *platformConn) 
 		return nil, nil, err
 	}
 
-	addr := g.gateway
-	cleanup := func() {}
-	if addr == "" {
-		gw, err := platform.NewLocalGateway(ctx, env.statePath())
-		if err != nil {
-			return nil, nil, err
-		}
-		addr = gw.Addr()
-		cleanup = func() { gw.Close() }
+	if strings.TrimSpace(addr) == "" {
+		return nil, nil, fmt.Errorf("the platform did not say where the gateway is — pass --gateway")
 	}
-	return &gateway.Dialer{Addr: addr, TLSConfig: cfg}, cleanup, nil
+	return &gateway.Dialer{Addr: addr, TLSConfig: cfg}, func() {}, nil
 }

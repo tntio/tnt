@@ -72,7 +72,7 @@ func runGateway(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 
 	fmt.Fprintf(env.Stdout, "tnt gateway listening on %s\n", ln.Addr().String())
-	fmt.Fprintf(env.Stdout, "box names: <box>%s\n", gateway.SNISuffix)
+	fmt.Fprintf(env.Stdout, "publishes: <publish-id>%s\n", gateway.SNISuffix)
 	fmt.Fprintf(env.Stdout, "state file: %s\n", statePath)
 
 	if err := gw.Serve(ctx, ln); err != nil {

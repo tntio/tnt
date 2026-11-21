@@ -6,14 +6,15 @@
 # （https://tnthub.com/api/v1/ 现在全是 404）。路径收在 internal/api/client.go
 # 和 internal/platform/server.go 两处，等平台那边定了，改这两个地方就行。
 #
-# 另一半不是 HTTP，所以不在这份 spec 里，但它是这套系统的一部分：
+# 另外两条链路不是 HTTP，所以不在这份 spec 里，但它们是这套系统的一部分：
 #
-#   - 节点通道（node channel）：平台的第二个监听口，TLS。节点拿证书证明
-#     自己是谁，然后一直握着连接 —— 连接在，机器就在线。
-#   - 网关（gateway）：TLS，用 SNI 指路（<box>.tnthub.app）。客户端证书
-#     说明是谁在敲门，token 从不走到网关。
+#   - 控制面（control channel）：平台上一个 WebSocket。机器连上来、报自己
+#     是谁，然后一直握着 —— 连接在，机器就在线。
+#   - 网关（gateway）：TLS，用 SNI 指路（<publish-id>.tnthub.app）。机器
+#     把端口发布上来，客户端按名字连进去，token 从不走到网关。
 #
-# 两个协议的形状见文件末尾的 x-tnt-node-channel 和 x-tnt-gateway。
+# 控制面和数据面不是 HTTP，形状见文件末尾的 x-tnt-node-control 和
+# x-tnt-gateway。
 
 openapi: 3.0.3
 
@@ -31,8 +32,8 @@ info:
     **Who is asking.** Every call but `POST /auth/tokens` and `GET /healthz`
     carries the account's token in the `Authorization` header. The token is
     also what buys a client certificate (`POST /auth/certificates`), and
-    that certificate — not the token — is what the gateway and the node
-    channel see.
+    that certificate — not the token — is what the gateway and the
+    machine's control channel see.
 
     **The version prefix.** The paths below live under `/api/v1`, but the
     prefix is optional: a platform server accepts both
@@ -76,6 +77,8 @@ info:
     | `fleet_not_empty` | 409 | The fleet still holds machines or sandboxes. |
     | `no_node` | 409 | The fleet has no machine to carry the sandbox. Administrators only. |
     | `no_fleet` | 409 | The account may use no fleet at all. Administrators only. |
+    | `publish_not_found` | 404 | No publish with that id. |
+    | `publish_timeout` | 504 | The machine did not open the tunnel in time. |
     | `internal_error` | 500 | The platform's own fault. |
   x-tnt-status: provisional
 
@@ -94,6 +97,11 @@ tags:
     description: Fleets — pools of machines that carry sandboxes.
   - name: nodes
     description: The machines serving a fleet, and the channel they hold open.
+  - name: publishes
+    description: |
+      Open ways into a box's ports. A publish is a *name* — one client's
+      way in — and the gateway resolves that name back to the box and the
+      port when the traffic arrives.
   - name: platform
     description: The platform itself.
 
@@ -514,32 +522,134 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
-  /nodes/channel:
-    get:
-      operationId: nodeChannel
-      tags: [nodes]
-      summary: Where the node channel listens
+  /publishes:
+    post:
+      operationId: createPublish
+      tags: [publishes]
+      summary: Open a way into a port of a box
       description: |
-        A node does not have to be told where the channel is: the platform
-        knows where its own control plane listens, and says so.
+        The client asks for a way in; the platform picks the machine that
+        carries the box, tells it to publish the port to the gateway, and
+        answers with a **name** — `<id>.tnthub.app` — which is what the
+        client uses from then on.
 
-        The channel is not HTTP — it is TLS, and a node presents a client
-        certificate there. See `x-tnt-node-channel` below.
+        The name is per publish, not per box: two clients asking for the
+        same port get two names, and one of them going away does not take
+        the other one with it.
+
+        The platform only answers once the machine has the port published:
+        a name that leads nowhere is worse than no name at all.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [box, port]
+              properties:
+                box:
+                  type: string
+                  description: The box's name.
+                  example: web
+                port:
+                  type: integer
+                  description: The port inside the box.
+                  example: 22
+            example:
+              box: web
+              port: 22
+      responses:
+        "201":
+          description: The publish, and the name it is reached at.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Publish"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The machine carrying the box is not connected (`no_node`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: |
+            The machine did not open the tunnel in time (`publish_timeout`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /publishes/{id}:
+    delete:
+      operationId: deletePublish
+      tags: [publishes]
+      summary: Close a publish
+      description: |
+        The machine stops publishing the port, and the name goes away with
+        it. Only the account that opened the publish may close it.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The publish's id.
+          schema:
+            type: string
+          example: pub-1a2b3c4d5e6f
       responses:
         "200":
-          description: The channel's address.
+          description: The publish is closed.
           content:
             application/json:
               schema:
                 type: object
-                required: [address]
+                required: [deleted]
                 properties:
-                  address:
+                  deleted:
                     type: string
-                    description: host:port of the node channel.
-                    example: 127.0.0.1:8444
+                    example: pub-1a2b3c4d5e6f
         "401":
           $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /nodes/connect:
+    get:
+      operationId: connectNode
+      tags: [nodes]
+      summary: Hold the machine's control connection open
+      description: |
+        A WebSocket upgrade. The machine says hello, the platform answers
+        with a welcome — which says who the platform thinks the machine is,
+        and where the gateway is — and from then on the platform pushes
+        work down it.
+
+        While the connection is open the machine is online; when it drops
+        the platform marks the node lost. There is no heartbeat timer to
+        tune and no check-in to miss — the connection *is* the heartbeat.
+
+        The frames are JSON. See `x-tnt-node-control` below.
+      parameters:
+        - name: Authorization
+          in: header
+          required: true
+          description: "`Bearer <token>`"
+          schema:
+            type: string
+      responses:
+        "101":
+          description: Switching protocols — the control channel is open.
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
 components:
   securitySchemes:
@@ -780,6 +890,37 @@ components:
           items:
             $ref: "#/components/schemas/Node"
 
+    Publish:
+      type: object
+      required: [id, host, box, port]
+      properties:
+        id:
+          type: string
+          description: The publish's id, and the label in the name.
+          example: pub-1a2b3c4d5e6f
+        host:
+          type: string
+          description: The name the publish is reached at.
+          example: pub-1a2b3c4d5e6f.tnthub.app
+        box:
+          type: string
+          description: The box's name.
+          example: web
+        port:
+          type: integer
+          description: The port inside the box.
+          example: 22
+        gateway:
+          type: string
+          description: |
+            Where the gateway listens. The machine published there, so the
+            client goes there too.
+          example: 127.0.0.1:8443
+        state:
+          type: string
+          description: ready once the machine has the port published.
+          example: ready
+
     Error:
       type: object
       required: [error]
@@ -801,47 +942,52 @@ components:
               description: The id of the request — the same one the access log carries.
               example: req_2f8a41c0
 
-# The two protocols that are not HTTP.
+# The protocols that are not plain HTTP.
 #
 # They are part of the system, so they are written down here — but OpenAPI
-# has no way of describing a TLS listener, so they are extensions.
-x-tnt-node-channel:
+# has no way of describing a WebSocket or a TLS tunnel, so they are
+# extensions.
+x-tnt-node-control:
   description: |
-    The platform's second listener: the control plane for machines.
+    The control channel: a machine holds **one** WebSocket to the platform.
 
-    A node connects once and holds the connection open. While it is open
-    the machine is online; when it drops, the platform marks the node
-    `lost`. There is no heartbeat timer to tune and no check-in to miss —
-    the connection is the heartbeat.
+    It is the same server the API is on — there is no second listener and
+    no address to look up. While the connection is open the machine is
+    online; when it drops the platform marks the node `lost`. There is no
+    heartbeat timer to tune and no check-in to miss — the connection is
+    the heartbeat.
 
-    The node proves who it is with a client certificate, the same one the
-    gateway uses, so the token never travels here either.
-  transport: tls
-  defaultPort: 8444
-  address: |
-    A node asks the platform where the channel is:
-    `GET /api/v1/nodes/channel` → `{"address":"host:port"}`.
-  authentication: client-certificate
-  handshake:
-    - |
-      The node sends one line:
-      `TNT/1 node fleet=<fleet> host=<host>`
-    - |
-      The platform answers:
-      `TNT/1 200 ok`, or `TNT/1 403 refused`.
-    - |
-      Then the platform holds the connection open and pings it every
-      15 seconds with `TNT/1 ping`.
+    The machine presents its account's token in the handshake. The token
+    buys a client certificate at the platform, and that certificate — not
+    the token — is what the gateway sees when the machine publishes a
+    port.
+  path: /api/v1/nodes/connect
+  transport: websocket
+  authentication: bearer
+  frames:
+    - direction: machine -> platform
+      frame: '{"type":"hello","fleet":"team","host":"web-01","hostname":"web-01","os":"darwin","daemon_version":"0.1.0","cpus":8}'
+    - direction: platform -> machine
+      frame: '{"type":"welcome","node_id":"nod_x","fleet":"team","gateway":"127.0.0.1:8443"}'
+    - direction: platform -> machine
+      frame: '{"type":"assign","id":"pub-x","box":"web","port":80}'
+    - direction: machine -> platform
+      frame: '{"type":"published","id":"pub-x"}'
+    - direction: platform -> machine
+      frame: '{"type":"unassign","id":"pub-x"}'
+  notes: |
+    The welcome frame is how a machine learns where the gateway is: it is
+    told the address of nothing but the API it is already talking to.
 
 x-tnt-gateway:
   description: |
-    The way in to a sandbox: TLS, with the sandbox named in the server
+    The way in to a sandbox: TLS, with the **publish** named in the server
     name indication (SNI).
 
-    The connection is made to one gateway address, and the sandbox is
-    identified by the name presented in the handshake —
-    `<box>.tnthub.app`. So the gateway knows which sandbox is wanted
-    before a byte of application data is exchanged.
+    A publish is one client's way into one port of one box: the client
+    asks the platform for it, and the platform answers with a name. So the
+    gateway knows which port is wanted before a byte of application data
+    is exchanged.
 
     Who is asking is settled by the client certificate: the client trades
     its token for one at the platform, and the gateway asks for it during
@@ -849,16 +995,30 @@ x-tnt-gateway:
   transport: tls
   defaultPort: 443
   address: |
-    The gateway's address, given to the client with `--gateway`.
+    The platform says where the gateway is, in the publish answer
+    (`gateway`) and in the machine's welcome frame. `--gateway` overrides
+    it.
   authentication: client-certificate
-  serverName: "<box>.tnthub.app"
-  handshake:
-    - |
-      The client sends one line naming the port it wants:
-      `TNT/1 port=<n>`
-    - |
-      The gateway answers:
-      `TNT/1 200 ok`, or `TNT/1 404 no such box`.
-    - |
-      After that the bytes are the tunnel's — nothing else is framed.
+  serverName: "<publish-id>.tnthub.app"
+  frames:
+    - direction: client -> gateway
+      frame: "TNT/1 port=22"
+      note: The client reaches a published port.
+    - direction: gateway -> client
+      frame: "TNT/1 200 ok"
+    - direction: machine -> gateway
+      frame: "TNT/2 publish id=pub-x node=nod_y port=22"
+      note: The machine registers a published port, and holds the connection open.
+    - direction: gateway -> machine
+      frame: "TNT/2 200 ok"
+    - direction: gateway -> machine
+      frame: "TNT/2 work work=7f3a"
+      note: A client arrived; the gateway asks for a connection to carry it.
+    - direction: machine -> gateway
+      frame: "TNT/2 work id=pub-x work=7f3a"
+      note: |
+        The machine opens a **separate** connection for that client. Every
+        client gets its own connection — which is what lets one publish
+        serve many clients, and a client that goes away not take the
+        others with it.
   x-tnt-status: provisional

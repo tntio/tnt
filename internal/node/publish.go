@@ -1,0 +1,477 @@
+package node
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The data link: a machine publishes a port to the gateway.
+//
+// This is frp's shape, and it is the shape that works: the machine holds
+// **one** control connection to the gateway and registers there once, and
+// every client that comes in gets its own connection — a *work
+// connection* — which the gateway asks for over the control connection.
+//
+// The frames:
+//
+//	machine -> gateway:  "TNT/2 publish id=pub-x node=nod_y port=80\n"
+//	gateway -> machine:  "TNT/2 200 ok\n"
+//	gateway -> machine:  "TNT/2 work 7f3a\n"
+//	machine -> gateway:  "TNT/2 work id=pub-x work=7f3a\n"
+//	then the bytes of one client, in both directions
+//
+// The machine never has to be reached: both connections go out from here.
+//
+// **Who is asking.** The machine presents the client certificate the
+// platform issued for its account, so the gateway knows which account is
+// publishing. The token never travels to the gateway.
+const (
+	// ProtocolVersion is the framing version of the machine's link.
+	ProtocolVersion = "TNT/2"
+
+	// VerbPublish registers a published port.
+	VerbPublish = "publish"
+	// VerbWork asks for a work connection.
+	VerbWork = "work"
+
+	// retryWait is how long the machine waits before opening a control
+	// connection that dropped again.
+	retryWait = 2 * time.Second
+)
+
+// Publisher holds the published ports a machine offers.
+//
+// It is the machine's half of the data link: the platform says "publish
+// this port", and the publisher registers it with the gateway and then
+// opens a work connection whenever the gateway asks for one.
+type Publisher struct {
+	// TLSConfig returns the TLS configuration for a new connection. It
+	// carries the client certificate the machine presents and the
+	// authority it trusts.
+	//
+	// It is a function because the certificate is short-lived: a machine
+	// that has been up for a day publishes with a fresh one.
+	TLSConfig func(ctx context.Context) (*tls.Config, error)
+
+	// Local opens the endpoint on this machine that the published port
+	// reaches. nil means net.Dialer.
+	Local func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	mu sync.Mutex
+	// gateway is where the gateway listens, e.g. "127.0.0.1:8443". The
+	// platform says so when the machine connects.
+	gateway string
+	// nodeID is this machine's id in the platform. The gateway checks it
+	// against the publish: only the machine carrying the box may publish
+	// its ports.
+	nodeID string
+	// controls maps a publish id to the connection that registered it.
+	controls map[string]*controlConn
+	// published maps a publish id to what it publishes, so a connection
+	// that drops can be opened again.
+	published map[string]publishedPort
+}
+
+// publishedPort is what a publish offers: a port and the local endpoint
+// it reaches.
+type publishedPort struct {
+	port  int
+	local string
+}
+
+// controlConn is the machine's control connection to the gateway.
+type controlConn struct {
+	conn net.Conn
+	br   *bufio.Reader
+}
+
+// NewPublisher returns a publisher.
+//
+// The gateway's address is not known yet: the platform says so when the
+// machine connects, and the machine does not have to be told the address
+// of anything but the API.
+func NewPublisher(tlsConfig func(ctx context.Context) (*tls.Config, error)) *Publisher {
+	return &Publisher{
+		TLSConfig: tlsConfig,
+		controls:  map[string]*controlConn{},
+		published: map[string]publishedPort{},
+	}
+}
+
+// SetGateway says where the gateway listens.
+func (p *Publisher) SetGateway(addr string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.gateway = strings.TrimSpace(addr)
+}
+
+// SetNodeID says which machine this is.
+func (p *Publisher) SetNodeID(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.nodeID = strings.TrimSpace(id)
+}
+
+// gatewayAddress returns where the gateway listens.
+func (p *Publisher) gatewayAddress() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.gateway
+}
+
+// machineID returns this machine's id.
+func (p *Publisher) machineID() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.nodeID
+}
+
+// Publish registers a published port with the gateway.
+//
+// The registration lives on a control connection that stays open: it is
+// how the gateway asks for a work connection when a client comes in.
+func (p *Publisher) Publish(ctx context.Context, id string, port int, local string) error {
+	p.mu.Lock()
+	p.published[id] = publishedPort{port: port, local: local}
+	p.mu.Unlock()
+
+	return p.register(ctx, id, port)
+}
+
+// register opens the control connection for a published port.
+func (p *Publisher) register(ctx context.Context, id string, port int) error {
+	addr := p.gatewayAddress()
+	if addr == "" {
+		return fmt.Errorf("the gateway address is not known")
+	}
+
+	conn, br, err := p.dial(ctx, addr)
+	if err != nil {
+		return err
+	}
+
+	if err := WritePublish(conn, id, p.machineID(), port); err != nil {
+		conn.Close()
+		return err
+	}
+
+	reply, err := br.ReadString('\n')
+	if err != nil {
+		conn.Close()
+		return fmt.Errorf("read the gateway's answer: %w", err)
+	}
+	if !strings.Contains(reply, " 200 ") {
+		conn.Close()
+		return fmt.Errorf("the gateway refused the publish: %s", strings.TrimSpace(reply))
+	}
+
+	control := &controlConn{conn: conn, br: br}
+
+	p.mu.Lock()
+	if old, ok := p.controls[id]; ok {
+		delete(p.controls, id)
+		go old.conn.Close()
+	}
+	p.controls[id] = control
+	local := ""
+	if p, ok := p.published[id]; ok {
+		local = p.local
+	}
+	p.mu.Unlock()
+
+	go p.serve(ctx, control, id, local)
+	return nil
+}
+
+// Unpublish stops publishing a port.
+func (p *Publisher) Unpublish(id string) {
+	p.mu.Lock()
+	control, ok := p.controls[id]
+	delete(p.controls, id)
+	delete(p.published, id)
+	p.mu.Unlock()
+	if ok {
+		control.conn.Close()
+	}
+}
+
+// Close closes everything the machine holds open.
+func (p *Publisher) Close() {
+	p.mu.Lock()
+	controls := p.controls
+	p.controls = map[string]*controlConn{}
+	p.mu.Unlock()
+	for _, control := range controls {
+		control.conn.Close()
+	}
+}
+
+// serve waits for the gateway to ask for work connections.
+//
+// Every work connection carries one client's bytes, and it is a separate
+// connection — so a machine can serve many clients at once, and a client
+// that goes away does not take the others with it.
+//
+// A control connection that drops is opened again: a published port that
+// stops being published is a port that quietly stops working.
+func (p *Publisher) serve(ctx context.Context, control *controlConn, id, local string) {
+	for {
+		line, err := control.br.ReadString('\n')
+		if err != nil {
+			break
+		}
+
+		workID, ok := ParseWork(line)
+		if !ok {
+			continue
+		}
+
+		go p.openWork(ctx, id, workID, local)
+	}
+
+	// The connection is gone. Open it again, unless the publish was
+	// taken away in the meantime.
+	for ctx.Err() == nil {
+		p.mu.Lock()
+		port, wanted := p.published[id]
+		p.mu.Unlock()
+		if !wanted {
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(retryWait):
+		}
+
+		if err := p.register(ctx, id, port.port); err == nil {
+			return
+		}
+	}
+}
+
+// openWork opens the connection that carries one client's bytes.
+//
+// The gateway is waiting for it: it asked over the control connection and
+// will not answer the client until this arrives.
+func (p *Publisher) openWork(ctx context.Context, publishID, workID, local string) {
+	addr := p.gatewayAddress()
+	if addr == "" {
+		return
+	}
+
+	conn, br, err := p.dial(ctx, addr)
+	if err != nil {
+		return
+	}
+
+	if err := WriteWork(conn, publishID, workID); err != nil {
+		conn.Close()
+		return
+	}
+
+	reply, err := br.ReadString('\n')
+	if err != nil {
+		conn.Close()
+		return
+	}
+	if !strings.Contains(reply, " 200 ") {
+		conn.Close()
+		return
+	}
+
+	dialLocal := p.Local
+	if dialLocal == nil {
+		dialLocal = (&net.Dialer{}).DialContext
+	}
+	localConn, err := dialLocal(ctx, "tcp", local)
+	if err != nil {
+		conn.Close()
+		return
+	}
+
+	// The bytes go both ways until one of them ends.
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		io.Copy(conn, localConn)
+		closeWrite(conn)
+	}()
+	go func() {
+		defer wg.Done()
+		io.Copy(localConn, conn)
+		closeWrite(localConn)
+	}()
+
+	wg.Wait()
+	conn.Close()
+	localConn.Close()
+}
+
+// dial opens a TLS connection to the gateway.
+func (p *Publisher) dial(ctx context.Context, addr string) (net.Conn, *bufio.Reader, error) {
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("connect to the gateway %s: %w", addr, err)
+	}
+
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if p.TLSConfig != nil {
+		fresh, err := p.TLSConfig(ctx)
+		if err != nil {
+			raw.Close()
+			return nil, nil, err
+		}
+		if fresh != nil {
+			cfg = fresh.Clone()
+		}
+	}
+	if cfg.ServerName == "" {
+		if host, _, err := net.SplitHostPort(addr); err == nil && host != "" {
+			cfg.ServerName = host
+		}
+	}
+
+	conn := tls.Client(raw, cfg)
+	if err := conn.HandshakeContext(ctx); err != nil {
+		raw.Close()
+		return nil, nil, fmt.Errorf("tls handshake with the gateway %s: %w", addr, err)
+	}
+	return conn, bufio.NewReader(conn), nil
+}
+
+// closeWrite half-closes a connection, so the other side sees the end.
+func closeWrite(conn net.Conn) {
+	if c, ok := conn.(interface{ CloseWrite() error }); ok {
+		c.CloseWrite()
+		return
+	}
+	conn.Close()
+}
+
+// WritePublish writes the publish frame.
+//
+// The machine says which node it is, so the gateway can check that the
+// machine publishing the port is the one carrying the box.
+func WritePublish(w io.Writer, id, nodeID string, port int) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("the publish needs an id")
+	}
+	if strings.TrimSpace(nodeID) == "" {
+		return fmt.Errorf("the publish needs a node")
+	}
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("the publish needs a port")
+	}
+	_, err := fmt.Fprintf(w, "%s %s id=%s node=%s port=%d\n", ProtocolVersion, VerbPublish, id, nodeID, port)
+	return err
+}
+
+// ParsePublish pulls the id, the node and the port out of a publish frame.
+//
+// It is the gateway's half: the gateway reads the frame and learns which
+// name this tunnel is published under, and by which machine.
+func ParsePublish(line string) (id string, nodeID string, port int, ok bool) {
+	fields := strings.Fields(strings.TrimSpace(line))
+	if len(fields) < 2 || fields[0] != ProtocolVersion || fields[1] != VerbPublish {
+		return "", "", 0, false
+	}
+	for _, field := range fields[2:] {
+		name, value, found := strings.Cut(field, "=")
+		if !found {
+			continue
+		}
+		switch name {
+		case "id":
+			id = value
+		case "node":
+			nodeID = value
+		case "port":
+			n, err := strconv.Atoi(value)
+			if err != nil {
+				return "", "", 0, false
+			}
+			port = n
+		}
+	}
+	if id == "" || nodeID == "" {
+		return "", "", 0, false
+	}
+	return id, nodeID, port, true
+}
+
+// WriteWork writes the work frame: this connection carries the work
+// connection the gateway asked for.
+func WriteWork(w io.Writer, publishID, workID string) error {
+	if strings.TrimSpace(publishID) == "" {
+		return fmt.Errorf("the work connection needs a publish")
+	}
+	if strings.TrimSpace(workID) == "" {
+		return fmt.Errorf("the work connection needs an id")
+	}
+	_, err := fmt.Fprintf(w, "%s %s id=%s work=%s\n", ProtocolVersion, VerbWork, publishID, workID)
+	return err
+}
+
+// ParseWorkFrame pulls the publish and the work id out of the frame a
+// machine opens a connection with.
+//
+// It is the gateway's half: the gateway asked for the connection, and the
+// machine says which work it is.
+func ParseWorkFrame(line string) (publishID string, workID string, ok bool) {
+	fields := strings.Fields(strings.TrimSpace(line))
+	if len(fields) < 2 || fields[0] != ProtocolVersion || fields[1] != VerbWork {
+		return "", "", false
+	}
+	for _, field := range fields[2:] {
+		name, value, found := strings.Cut(field, "=")
+		if !found {
+			continue
+		}
+		switch name {
+		case "id":
+			publishID = value
+		case "work":
+			workID = value
+		}
+	}
+	if publishID == "" || workID == "" {
+		return "", "", false
+	}
+	return publishID, workID, true
+}
+
+// ParseWork pulls the work id out of the gateway's request.
+//
+// It is the machine's half: the gateway asks for a connection, and the
+// machine opens one.
+func ParseWork(line string) (workID string, ok bool) {
+	fields := strings.Fields(strings.TrimSpace(line))
+	if len(fields) < 2 || fields[0] != ProtocolVersion || fields[1] != VerbWork {
+		return "", false
+	}
+	for _, field := range fields[2:] {
+		name, value, found := strings.Cut(field, "=")
+		if !found {
+			continue
+		}
+		if name == "work" {
+			workID = value
+		}
+	}
+	if workID == "" {
+		return "", false
+	}
+	return workID, true
+}

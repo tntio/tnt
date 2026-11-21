@@ -52,9 +52,6 @@ type Node struct {
 	LastSeen string `json:"last_seen,omitempty"`
 }
 
-// pathNodeChannel is where a node asks where the node channel is.
-const pathNodeChannel = "/nodes/channel"
-
 // Fleet access levels, as the platform reports them.
 const (
 	// AccessOwner means the caller created the fleet.
@@ -145,27 +142,6 @@ func (c *Client) JoinFleet(ctx context.Context, name string) (*Fleet, error) {
 		return nil, err
 	}
 	return &f, nil
-}
-
-// ChannelInfo says where the platform's node channel listens.
-type ChannelInfo struct {
-	// Address is the node channel's address, e.g. "127.0.0.1:8444".
-	Address string `json:"address"`
-}
-
-// NodeChannel returns the address of the platform's node channel.
-//
-// A node does not have to be told where the channel is: the platform
-// knows where its own control plane listens, and says so.
-func (c *Client) NodeChannel(ctx context.Context) (*ChannelInfo, error) {
-	var info ChannelInfo
-	if err := c.do(ctx, http.MethodGet, pathNodeChannel, nil, &info); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(info.Address) == "" {
-		return nil, fmt.Errorf("the platform did not say where its node channel is")
-	}
-	return &info, nil
 }
 
 // RegisterNode registers this machine as a node of a fleet.
