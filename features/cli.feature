@@ -38,6 +38,21 @@
     那么 退出码应该是 2
     并且 错误输出应该包含 unknown command
 
+  场景: 打错命令时 --help 也不装作认识它
+    当 我执行 "tnt serever --help"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 unknown command "serever"
+
+  场景: help 可以跟在命令后面
+    当 我执行 "tnt server help"
+    那么 退出码应该是 0
+    并且 输出应该包含 tnt server
+
+  场景: 组里没有的子命令 --help 也报错
+    当 我执行 "tnt box frobnicate --help"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 unknown subcommand "frobnicate"
+
   场景: 未知子命令
     当 我执行 "tnt box frobnicate"
     那么 退出码应该是 2

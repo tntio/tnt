@@ -364,14 +364,24 @@ func Run(ctx context.Context, args []string, env *Env) int {
 
 	// Help is answered before dispatch: `tnt box --help` and
 	// `tnt box create --help` are how the groups and commands explain
-	// themselves, and `tnt help box` is the same thing.
-	if wantsHelp(args) || (len(g.rest) > 0 && g.rest[0] == "help") {
-		path := g.rest
-		if len(path) > 0 && path[0] == "help" {
-			path = path[1:]
+	// themselves, and `tnt help box` and `tnt box help` are the same
+	// thing.
+	path, helpWord := helpPath(g.rest)
+	if wantsHelp(args) || helpWord {
+		if !helpWord {
+			path = g.rest
 		}
 		if !printHelp(env.Stdout, path, g.isAdmin(ctx, env)) {
-			return unknownCommand(path[0], false, env)
+			switch {
+			case len(path) == 0:
+				topHelp(env.Stderr, false)
+				return ExitUsage
+			case len(path) > 1:
+				fmt.Fprintf(env.Stderr, "tnt %s: unknown subcommand %q\n", path[0], path[1])
+				return ExitUsage
+			default:
+				return unknownCommand(path[0], false, env)
+			}
 		}
 		return ExitOK
 	}

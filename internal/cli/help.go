@@ -20,22 +20,131 @@ func wantsHelp(args []string) bool {
 	return false
 }
 
+// helpPath is the help asked for with the word `help` instead of a flag.
+//
+// `tnt help box create` and `tnt box help` are both accepted: the word
+// may lead, or it may follow a command. Only a group takes the trailing
+// form — `tnt box create help` is a box named "help", not a question.
+func helpPath(rest []string) ([]string, bool) {
+	if len(rest) == 0 {
+		return nil, false
+	}
+	if rest[0] == "help" {
+		return rest[1:], true
+	}
+	if len(rest) == 2 && rest[1] == "help" {
+		if kind, ok := helpTopics[rest[0]]; ok && kind == helpOfGroup {
+			return rest[:1], true
+		}
+		// A command that has no subcommands still takes the word:
+		// `tnt server help` reads the same as `tnt server --help`.
+		if _, ok := helpTopics[rest[0]]; ok {
+			return rest[:1], true
+		}
+	}
+	return nil, false
+}
+
+// helpKind says what a help topic is: a group, whose next word is a
+// subcommand, or a command that takes arguments.
+type helpKind int
+
+const (
+	helpOfGroup helpKind = iota
+	helpOfLeaf
+)
+
+// helpTopics is every path that has help. It is the index printHelp uses:
+// a path is shortened until it names one of these, and a group may not be
+// followed by a word it does not know.
+var helpTopics = map[string]helpKind{
+	"auth":  helpOfGroup,
+	"box":   helpOfGroup,
+	"fleet": helpOfGroup,
+
+	"auth login":  helpOfLeaf,
+	"auth whoami": helpOfLeaf,
+	"auth logout": helpOfLeaf,
+
+	"box create":       helpOfLeaf,
+	"box list":         helpOfLeaf,
+	"box delete":       helpOfLeaf,
+	"box events":       helpOfLeaf,
+	"box connections":  helpOfLeaf,
+	"box port-forward": helpOfLeaf,
+	"box ssh-proxy":    helpOfLeaf,
+
+	"fleet create":          helpOfLeaf,
+	"fleet list":            helpOfLeaf,
+	"fleet join":            helpOfLeaf,
+	"fleet delete":          helpOfLeaf,
+	"fleet connect":         helpOfLeaf,
+	"fleet disconnect":      helpOfLeaf,
+	"fleet node":            helpOfLeaf,
+	"fleet service":         helpOfGroup,
+	"fleet service install": helpOfLeaf,
+	"fleet service start":   helpOfLeaf,
+	"fleet service stop":    helpOfLeaf,
+	"fleet service status":  helpOfLeaf,
+
+	"server":                 helpOfLeaf,
+	"server service":         helpOfGroup,
+	"server service install": helpOfLeaf,
+	"server service start":   helpOfLeaf,
+	"server service stop":    helpOfLeaf,
+	"server service status":  helpOfLeaf,
+
+	"gateway":                 helpOfLeaf,
+	"gateway service":         helpOfGroup,
+	"gateway service install": helpOfLeaf,
+	"gateway service start":   helpOfLeaf,
+	"gateway service stop":    helpOfLeaf,
+	"gateway service status":  helpOfLeaf,
+
+	"version": helpOfLeaf,
+	"help":    helpOfLeaf,
+}
+
 // printHelp writes the help for a command path.
 //
 // The path is what was typed before the flags: `tnt box create --help`
-// gives ["box", "create"]. An empty path is the top-level help.
+// gives ["box", "create"], and a trailing argument is dropped as long as
+// the rest names a command — `tnt box create web --help` is help for
+// create.
 //
-// It returns false when the path names something the caller may not see.
-// The fleet group is an administrator's tool, and to an ordinary account
-// it does not exist — not in the help either.
+// It returns false when the path names something the caller may not see,
+// or does not name anything at all. The fleet group is an administrator's
+// tool, and to an ordinary account it does not exist — not in the help
+// either.
 func printHelp(w io.Writer, path []string, admin bool) bool {
-	if len(path) > 0 && path[0] == "fleet" && !admin {
+	if len(path) == 0 {
+		topHelp(w, admin)
+		return true
+	}
+	if path[0] == "fleet" && !admin {
 		return false
 	}
 
-	switch strings.Join(path, " ") {
-	case "":
-		topHelp(w, admin)
+	for n := len(path); n > 0; n-- {
+		key := strings.Join(path[:n], " ")
+		kind, known := helpTopics[key]
+		if !known {
+			continue
+		}
+		// A group takes a subcommand, not an argument. `tnt box
+		// frobnicate --help` is not help for box: it names a
+		// subcommand that is not there.
+		if n < len(path) && kind == helpOfGroup {
+			return false
+		}
+		return writeHelpTopic(w, key)
+	}
+	return false
+}
+
+// writeHelpTopic writes the help of one known topic.
+func writeHelpTopic(w io.Writer, key string) bool {
+	switch key {
 	case "auth":
 		authHelp(w)
 	case "auth login":
@@ -156,12 +265,7 @@ Flags:
 	case "help":
 		writeHelp(w, "tnt help", "Print help for a command.", `  tnt help [command [subcommand]]`)
 	default:
-		// An unknown path is not a reason to say nothing: show the
-		// nearest help that exists.
-		if len(path) > 1 {
-			return printHelp(w, path[:len(path)-1], admin)
-		}
-		topHelp(w, admin)
+		return false
 	}
 	return true
 }
