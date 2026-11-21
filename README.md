@@ -788,6 +788,12 @@ the token. If the platform cannot be reached the logout still happens; the
 certificates expire on their own within fifteen minutes, and that is what
 the message says.
 
+Revocation reaches the gateway at the next handshake — a connection that
+is already up is not cut. And logging out does not revoke the **token**:
+a process that is still running with the token in memory can buy itself a
+new certificate. The token is the account; the certificate is one use of
+it.
+
 **Then, the tunnel.** The client connects to the gateway:
 
 ```
