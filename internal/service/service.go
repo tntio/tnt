@@ -52,6 +52,19 @@ func Server(exe, addr, statePath string) Descriptor {
 	}
 }
 
+// Gateway returns the descriptor for the box gateway.
+func Gateway(exe, addr, statePath string) Descriptor {
+	exec := []string{exe, "gateway", "--addr", addr}
+	if statePath != "" {
+		exec = append(exec, "--state", statePath)
+	}
+	return Descriptor{
+		Name:        "tnt-gateway",
+		Description: "TNT box gateway",
+		Exec:        exec,
+	}
+}
+
 // Fleet returns the descriptor for the fleet agent.
 //
 // The agent needs a platform endpoint: it is a separate process, so it

@@ -296,7 +296,16 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 	}
 	defer listener.Close()
 
-	dialer, cleanup, err := g.openGateway(env)
+	// The tunnel rides on a certificate the platform issues for this
+	// token — the token itself never reaches the gateway.
+	conn, err := g.openPlatform(ctx, env, token)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+
+	dialer, cleanup, err := g.openTunnel(ctx, env, conn)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
 		return ExitError
@@ -331,7 +340,7 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 		go func() {
 			defer wg.Done()
 			defer conn.Close()
-			if err := tunnel(ctx, dialer, name, spec.RemotePort, token, conn); err != nil {
+			if err := tunnel(ctx, dialer, name, spec.RemotePort, conn); err != nil {
 				fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
 			}
 		}()
@@ -386,14 +395,23 @@ func boxSSHProxy(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitError
 	}
 
-	dialer, cleanup, err := g.openGateway(env)
+	// The tunnel rides on a certificate the platform issues for this
+	// token — the token itself never reaches the gateway.
+	platformConn, err := g.openPlatform(ctx, env, token)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
+		return ExitError
+	}
+	defer platformConn.close()
+
+	dialer, cleanup, err := g.openTunnel(ctx, env, platformConn)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
 		return ExitError
 	}
 	defer cleanup()
 
-	conn, br, err := dialGateway(ctx, dialer, name, remotePort, token)
+	conn, br, err := dialGateway(ctx, dialer, name, remotePort)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
 		return ExitError
@@ -422,15 +440,18 @@ func boxSSHProxy(ctx context.Context, g *globals, args []string, env *Env) int {
 
 // dialGateway opens a tunnel to the box and performs the handshake.
 //
+// Who is asking was settled in the TLS handshake — the client certificate —
+// so the request line carries only the port.
+//
 // The returned reader must be used for the tunnel: it may already hold bytes
 // that were buffered while reading the reply.
-func dialGateway(ctx context.Context, dialer *gateway.Dialer, boxName string, remotePort int, token string) (net.Conn, *bufio.Reader, error) {
+func dialGateway(ctx context.Context, dialer *gateway.Dialer, boxName string, remotePort int) (net.Conn, *bufio.Reader, error) {
 	conn, err := dialer.Dial(ctx, boxName)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	br, reply, err := gateway.Handshake(conn, gateway.Request{RemotePort: remotePort, Token: token})
+	br, reply, err := gateway.Handshake(conn, gateway.Request{RemotePort: remotePort})
 	if err != nil {
 		conn.Close()
 		return nil, nil, err
@@ -443,8 +464,8 @@ func dialGateway(ctx context.Context, dialer *gateway.Dialer, boxName string, re
 }
 
 // tunnel pipes a local connection through the gateway to the box.
-func tunnel(ctx context.Context, dialer *gateway.Dialer, boxName string, remotePort int, token string, local net.Conn) error {
-	conn, br, err := dialGateway(ctx, dialer, boxName, remotePort, token)
+func tunnel(ctx context.Context, dialer *gateway.Dialer, boxName string, remotePort int, local net.Conn) error {
+	conn, br, err := dialGateway(ctx, dialer, boxName, remotePort)
 	if err != nil {
 		return err
 	}

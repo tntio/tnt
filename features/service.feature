@@ -18,6 +18,22 @@
     并且 输出应该包含 Service tnt-fleet installed
     并且 输出应该包含 tnt-fleet.service
 
+  场景: 安装网关服务
+    当 我执行 "tnt gateway service install"
+    那么 退出码应该是 0
+    并且 输出应该包含 Service tnt-gateway installed
+    并且 输出应该包含 tnt-gateway.service
+
+  场景: 网关服务的单元文件跑的是 gateway
+    当 我执行 "tnt gateway service install"
+    那么 退出码应该是 0
+    并且 服务 tnt-gateway 的单元文件应该包含 gateway --addr 127.0.0.1:8443
+
+  场景: 网关服务也能停
+    当 我执行 "tnt gateway service stop"
+    那么 退出码应该是 0
+    并且 输出应该包含 is not running
+
   场景: 机群服务需要一个平台地址
     假如 我已经登录了 token tok_abc
     当 我用自动启动的平台执行 "tnt fleet service install"

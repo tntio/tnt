@@ -2,118 +2,187 @@ package platform
 
 import (
 	"bufio"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"fmt"
 	"io"
-	"math/big"
+	"log"
 	"net"
 	"strings"
 	"time"
 
+	"tnthub.com/tnt/internal/pki"
 	"tnthub.com/tnt/internal/store"
 )
 
-// Gateway is an in-process stand-in for the real gateway.
+// Gateway is a stand-in for the real gateway.
 //
-// It speaks the same TLS+SNI scheme as the real one, so the client code
-// path is identical — the only difference is that the box it routes to is a
-// local simulation rather than a real sandbox.
+// It speaks the same scheme as the real one — TLS with the box in the SNI —
+// and it asks for a **client certificate**, which is how it knows who is
+// asking. The token never reaches this process: the client traded it for a
+// certificate at the platform, and the certificate is what arrives in the
+// handshake.
 //
-// A simulated box answers:
-//   - port 22 with an echo, so `tnt box ssh-proxy` has something to talk to
-//   - any other port with a small HTTP response, so `curl` through
+// The box it routes to is a local simulation rather than a real sandbox:
+//   - port 22 echoes, so `tnt box ssh-proxy` has something to talk to
+//   - any other port answers with a small HTTP response, so `curl` through
 //     `tnt box port-forward` shows something recognisable
 type Gateway struct {
-	cert  tls.Certificate
-	ln    net.Listener
-	store *store.Store
+	store  *store.Store
+	cert   tls.Certificate
+	client *x509.CertPool
+	logger *log.Logger
+
+	ln   net.Listener
+	addr string
 }
 
-// StartGateway starts the local gateway on a loopback port.
-func StartGateway(store *store.Store) (*Gateway, error) {
-	cert, err := selfSignedCert()
+// NewGateway prepares a gateway over the state at the store's path.
+//
+// The certificate authority comes from the PKI directory next to the state
+// file — the same one the platform issues client certificates from, which
+// is what lets the two sides verify each other.
+func NewGateway(store *store.Store) (*Gateway, error) {
+	authority, err := pki.Load(pki.DirForState(store.Path()))
 	if err != nil {
 		return nil, err
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	issued, err := authority.IssueServer(pki.ServerLifetime)
 	if err != nil {
-		return nil, fmt.Errorf("listen for the local gateway: %w", err)
+		return nil, err
+	}
+	cert, err := tls.X509KeyPair(issued.Certificate, issued.PrivateKey)
+	if err != nil {
+		return nil, fmt.Errorf("load the gateway certificate: %w", err)
 	}
 
-	g := &Gateway{cert: cert, ln: ln, store: store}
-	go g.serve()
-	return g, nil
+	return &Gateway{store: store, cert: cert, client: authority.Pool()}, nil
 }
 
-// NewLocalGateway starts the gateway on a loopback port, backed by the
-// state file at path.
+// NewGatewayAt opens a gateway over the state file at path.
 //
-// This is the gateway the client opens when it was not told about a real
-// one — the same scheme, the same routing, just running next to the
-// client instead of across the internet.
-func NewLocalGateway(statePath string) (*Gateway, error) {
-	return StartGateway(store.NewStore(statePath))
+// It is the constructor the command line uses: the client-side packages are
+// not allowed to reach into the store, so the path is enough.
+func NewGatewayAt(statePath string) (*Gateway, error) {
+	return NewGateway(store.NewStore(statePath))
 }
 
-// Addr returns the gateway address.
-func (g *Gateway) Addr() string {
-	return g.ln.Addr().String()
-}
-
-// TLSConfig returns a TLS config that trusts the local gateway.
-func (g *Gateway) TLSConfig() *tls.Config {
-	pool := x509.NewCertPool()
-	if g.cert.Leaf != nil {
-		pool.AddCert(g.cert.Leaf)
+// SetLogger sends the tunnel log to w. Passing nil turns it off.
+func (g *Gateway) SetLogger(w io.Writer) {
+	if w == nil {
+		g.logger = nil
+		return
 	}
-	return &tls.Config{RootCAs: pool}
+	g.logger = log.New(w, "", log.LstdFlags|log.Lmicroseconds)
+}
+
+// Listen opens the gateway's listener. An empty address means a loopback
+// port the operating system picks.
+func (g *Gateway) Listen(addr string) (net.Listener, error) {
+	if addr == "" {
+		addr = LoopbackAddr
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen for the gateway: %w", err)
+	}
+	g.ln = ln
+	g.addr = ln.Addr().String()
+	return ln, nil
+}
+
+// Addr returns the address the gateway listens on.
+func (g *Gateway) Addr() string {
+	return g.addr
+}
+
+// Serve accepts connections until the context is cancelled or the listener
+// is closed.
+func (g *Gateway) Serve(ctx context.Context, ln net.Listener) error {
+	go func() {
+		<-ctx.Done()
+		ln.Close()
+	}()
+
+	for {
+		raw, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		go g.handle(raw)
+	}
 }
 
 // Close stops the gateway.
 func (g *Gateway) Close() error {
+	if g.ln == nil {
+		return nil
+	}
 	return g.ln.Close()
 }
 
-func (g *Gateway) serve() {
-	for {
-		conn, err := g.ln.Accept()
-		if err != nil {
-			return
-		}
-		go g.handle(conn)
+// NewLocalGateway starts a gateway on a loopback port, backed by the state
+// file at path.
+//
+// This is the gateway the client opens when it was not told about a real
+// one — the same scheme, the same certificates, just running next to the
+// client instead of across the internet.
+func NewLocalGateway(ctx context.Context, statePath string) (*Gateway, error) {
+	gw, err := NewGatewayAt(statePath)
+	if err != nil {
+		return nil, err
 	}
+	ln, err := gw.Listen(LoopbackAddr)
+	if err != nil {
+		return nil, err
+	}
+	go gw.Serve(ctx, ln)
+	return gw, nil
 }
 
 func (g *Gateway) handle(raw net.Conn) {
 	defer raw.Close()
 
-	conn := tls.Server(raw, &tls.Config{Certificates: []tls.Certificate{g.cert}})
+	conn := tls.Server(raw, &tls.Config{
+		Certificates: []tls.Certificate{g.cert},
+		// The whole point: a connection without a certificate the
+		// platform signed is not a connection at all.
+		ClientAuth: tls.RequireAndVerifyClientCert,
+		ClientCAs:  g.client,
+	})
 	if err := conn.Handshake(); err != nil {
 		return
 	}
 
-	// The box is identified by the SNI — exactly like the real gateway.
-	boxName := strings.TrimSuffix(conn.ConnectionState().ServerName, ".tnthub.app")
+	state := conn.ConnectionState()
+	if len(state.PeerCertificates) == 0 {
+		return
+	}
+	// The account is the common name; that is what the platform put there
+	// when it issued the certificate.
+	account := state.PeerCertificates[0].Subject.CommonName
+	boxName := strings.TrimSuffix(state.ServerName, ".tnthub.app")
+	from := raw.RemoteAddr().String()
 
 	br := bufio.NewReader(conn)
 	line, err := br.ReadString('\n')
 	if err != nil {
 		return
 	}
+	port := parseRequest(line)
 
-	port, token := parseRequest(line)
-
-	if _, ok := g.store.BoxByName(token, boxName); !ok {
+	if _, ok := g.store.BoxByOwner(account, boxName); !ok {
+		g.logf("refused account=%s box=%s port=%d from=%s", account, boxName, port, from)
 		conn.Write([]byte("TNT/1 404 no such box\n"))
 		return
 	}
 
+	g.logf("tunnel account=%s box=%s port=%d from=%s", account, boxName, port, from)
 	if _, err := conn.Write([]byte("TNT/1 200 ok\n")); err != nil {
 		return
 	}
@@ -123,6 +192,13 @@ func (g *Gateway) handle(raw net.Conn) {
 		return
 	}
 	g.serveHTTP(conn, br, boxName, port)
+}
+
+// logf writes one log line, if logging is on.
+func (g *Gateway) logf(format string, args ...any) {
+	if g.logger != nil {
+		g.logger.Printf(format, args...)
+	}
 }
 
 // echo mirrors everything back, which is what a fake sshd would do.
@@ -168,49 +244,15 @@ func (g *Gateway) serveHTTP(conn net.Conn, br *bufio.Reader, boxName string, por
 	conn.Write([]byte(resp))
 }
 
-// parseRequest pulls the port and token out of a request frame.
-func parseRequest(line string) (port int, token string) {
+// parseRequest pulls the port out of a request frame.
+//
+// Who is asking is not in the frame — that came from the certificate.
+func parseRequest(line string) int {
+	port := 0
 	for _, field := range strings.Fields(strings.TrimSpace(line)) {
-		switch {
-		case strings.HasPrefix(field, "port="):
+		if strings.HasPrefix(field, "port=") {
 			fmt.Sscanf(strings.TrimPrefix(field, "port="), "%d", &port)
-		case strings.HasPrefix(field, "token="):
-			token = strings.TrimPrefix(field, "token=")
 		}
 	}
-	return port, token
+	return port
 }
-
-// selfSignedCert makes a certificate for *.tnthub.app, so the client can
-// verify the gateway the same way it would verify the real one.
-func selfSignedCert() (tls.Certificate, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("generate key: %w", err)
-	}
-
-	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(time.Now().UnixNano()),
-		Subject:               pkix.Name{CommonName: "tnt local gateway"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:              []string{"*.tnthub.app", "tnthub.app"},
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-	}
-
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("create certificate: %w", err)
-	}
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("parse certificate: %w", err)
-	}
-
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, nil
-}
-
-var _ = io.EOF

@@ -1,4 +1,4 @@
-# tnt — Trigger & Trial command line
+# tnt
 
 TNTHUB platform CLI. Go module, lives in `tnt/` at the repo root.
 
@@ -27,7 +27,7 @@ where to keep its data.
 
 ```
 internal/cli ──HTTP──▶ internal/platform ──▶ internal/store ──▶ state.json
-           ──TLS────▶ internal/platform (gateway)
+           ──mTLS───▶ internal/platform (gateway) ──▶ internal/store
            ─────────▶ internal/service (long-running daemons)
 ```
 
@@ -198,13 +198,18 @@ tnt fleet service install|start|stop|status
 tnt server [--addr <host:port>]    Serve the platform API locally.
 tnt server service install|start|stop|status
                                     Manage the platform server service.
+tnt gateway [--addr <host:port>]   Serve the box gateway locally.
+tnt gateway service install|start|stop|status
+                                    Manage the gateway service.
 tnt version                        Print the version.
 tnt help                           Print the help.
 ```
 
 The `tnt fleet …` commands are for **administrators** — see
-[Fleets](#fleets). An ordinary account does not see them in its help, and
-the platform refuses them with `admin_required`.
+[Fleets](#fleets). For an ordinary account they are not in the help and not
+in the dispatch: `tnt fleet` answers `unknown command`, like a command this
+build does not have. The platform refuses the underlying requests with
+`admin_required` regardless of who is asking.
 
 `tnt box list` prints a table, the way kubectl does:
 
@@ -300,22 +305,31 @@ promotes it.
 
 Two things follow from the rule:
 
-- The platform refuses the request with `admin_required` — the authority is
-  the server, not the command line:
+- **The commands do not exist for an ordinary account.** Not "forbidden",
+  not "hidden in the help" — absent, exactly like a command this build does
+  not have:
 
   ```
   $ tnt fleet create theirs
-  tnt fleet create: this command is for administrators only
-  ```
+  tnt: unknown command "fleet"
+  tnt
 
-- An ordinary account never sees the commands. They are not in its help:
-
-  ```
-  $ tnt help
+  Usage:
   …
-    tnt box ssh-proxy <box> [port]        Proxy SSH into the box (for sshd ProxyCommand)
-    (administrator commands are not listed here)
-    tnt server [--addr <host:port>]       Serve the platform API locally
+  ```
+
+  The exit code is the one every unknown command gets, 2, and the help that
+  follows has no fleet commands in it. The account is never told that fleets
+  are a thing it is being kept out of.
+
+- The platform refuses the request anyway, with `admin_required` — the
+  authority is the server, not the command line. A client that speaks HTTP
+  directly gets the refusal the CLI never sends:
+
+  ```json
+  {"error": {"code": "admin_required",
+             "message": "this command is for administrators only",
+             "request_id": "req_…"}}
   ```
 
   `tnt auth whoami` says which you are:
@@ -540,27 +554,71 @@ them:
 └── tnt-server.log       its output
 ```
 
-## How a box is reached: TLS + SNI
+## How a box is reached: TLS + SNI + a client certificate
 
-`tnt` and the gateway talk TLS. The box is identified by the server name in
-the handshake:
+Two TLS handshakes stand between `tnt` and a box, and only one of them is
+about routing.
+
+**First, the ticket.** The client presents its token to the platform and
+gets a **client certificate** back:
 
 ```
-SNI = <box-name>.tnthub.app
+POST /api/v1/auth/certificates        Authorization: Bearer <token>
+→ {"certificate": "…", "private_key": "…", "ca": "…", "expires_at": "…"}
 ```
 
-The gateway sees which box you want before any application data is
-exchanged, so it can route the connection without a session or a second
-round trip. The same connection then carries the user's token, which is how
-the gateway knows who is asking.
+The certificate says which account it is — its common name is the account id
+— and the platform signs it with the authority in `~/.config/tnt/pki/`. That
+is the only time the token is on the wire.
+
+**Then, the tunnel.** The client connects to the gateway:
+
+```
+SNI = <box-name>.tnthub.app     ← routing
+client certificate              ← identity
+```
+
+The gateway verifies the certificate against the same authority and reads
+the account out of it. A connection without a certificate the platform
+signed is not a connection at all; a valid certificate for somebody who
+does not own the box gets `404 no such box`.
 
 Because the box name goes straight into a server name, it has to be a plain
 DNS label — lowercase letters, digits and hyphens. `tnt` rejects anything
 else rather than mangling it, because a mangled name would route to the
 wrong box or to no box at all.
 
-Without `--gateway` the gateway runs in-process, speaking the same scheme,
-so the client code path is identical either way.
+Without `--gateway` the gateway runs in-process, with the same certificates
+and the same checks, so the client code path is identical either way.
+
+### Running the gateway
+
+The gateway is its own process, and `tnt gateway` starts it:
+
+```
+$ tnt gateway --addr 127.0.0.1:8443
+tnt gateway listening on 127.0.0.1:8443
+box names: <box>.tnthub.app
+state file: /home/joshua/.config/tnt/state.json
+```
+
+```
+$ tnt gateway service install
+Service tnt-gateway installed (unit: …/services/tnt-gateway.service)
+$ tnt gateway service start
+Service tnt-gateway started (pid=95020, log: …/services/tnt-gateway.log)
+```
+
+Both the platform and the gateway read the authority from the PKI directory
+next to the state file, which is what lets them agree on who is who. The
+gateway also needs the state file, because it looks the box up by owner.
+
+Every tunnel gets a line in the gateway's log, and the account in it came
+from the certificate:
+
+```
+2026/11/21 00:07:27 tunnel account=u_6f54e07c box=web port=22 from=127.0.0.1:51804
+```
 
 ## ⚠️ Provisional: the gateway wire protocol
 
@@ -568,10 +626,15 @@ The framing is not final. It is confined to one file so it can be changed
 in one place when the real protocol lands:
 
 ```
-client -> gateway:  "TNT/1 port=8080 token=<token>\n"
+client -> gateway:  "TNT/1 port=8080\n"
 gateway -> client:  "TNT/1 200 ok\n"        (optional)
 then raw bytes in both directions
 ```
+
+**The token is not on that line.** It used to be, and that was the wrong
+shape: the token would sit on every tunnel, in every gateway log, for the
+lifetime of the connection. Identity now travels in the handshake as a
+client certificate, and the frame carries only the port.
 
 `internal/gateway/frame.go` is the only file that knows about this shape.
 
@@ -611,12 +674,13 @@ There is no `--local` / `--remote` switch any more: the client always talks
 to a server, and the flags say *which* one. Without them it starts the
 platform and the gateway inside its own process.
 
-Server flags (`tnt server` only):
+Server flags (`tnt server` and `tnt gateway` only):
 
 | Flag | Meaning |
 |---|---|
-| `--addr <host:port>` | Listen address (default `127.0.0.1:8080`) |
+| `--addr <host:port>` | Listen address (`127.0.0.1:8080` for the server, `127.0.0.1:8443` for the gateway) |
 | `--state <path>` | State file to serve (default the platform's state file) |
+| `--quiet` | Do not log the requests |
 
 Flags work before or after the command: `tnt --json box create web` and
 `tnt box create web --json` are the same.
@@ -625,7 +689,7 @@ Environment:
 
 | Variable | Meaning |
 |---|---|
-| `TNT_CONFIG_DIR` | Directory holding `credentials.json`, `state.json` and `services/` |
+| `TNT_CONFIG_DIR` | Directory holding `credentials.json`, `state.json`, `pki/` and `services/` |
 | `TNT_BASE_URL` | Same as `--endpoint` |
 | `TNT_GATEWAY` | Same as `--gateway` |
 | `TNT_TOKEN` | Token to use instead of the stored one |
@@ -643,6 +707,8 @@ Environment:
 ```
 $XDG_CONFIG_HOME/tnt/credentials.json    (or ~/.config/tnt/credentials.json)
 $XDG_CONFIG_HOME/tnt/state.json          (or ~/.config/tnt/state.json)
+$XDG_CONFIG_HOME/tnt/pki/ca.crt          the authority's certificate
+$XDG_CONFIG_HOME/tnt/pki/ca.key          its private key (0600)
 ```
 
 `credentials.json` holds the token and is written with mode 0600. It is the
@@ -653,6 +719,12 @@ client's file.
 where it is. An administrator edits it by hand, so every field has a plain
 readable name — including `admin`, which says who may run the fleet
 commands.
+
+`pki/` is the platform's certificate authority. It lives next to the state
+file so the platform and the gateway — two processes serving the same state
+— use the same root: the platform signs client certificates with it, and
+the gateway checks them against it. Delete it and every certificate issued
+so far stops working; that is the intended way to revoke everything.
 
 ## Running the tests
 
@@ -691,13 +763,14 @@ tnt/
 │   ├── api.feature          The platform API contract (fake API + fake gateway)
 │   ├── fleet.feature        Fleets: create / list / join / delete / access (administrators)
 │   ├── server.feature       tnt server — the platform over real HTTP
-│   └── service.feature      The server and fleet agent services
+│   └── service.feature      The server, gateway and fleet agent services
 ├── features_test.go         godog suite + step definitions + the fakes
 └── internal/
     ├── api/                 Platform API client (HTTP)
-    ├── cli/                 Command dispatch, auth, box, fleet, server, service
+    ├── cli/                 Command dispatch, auth, box, fleet, server, gateway, service
     ├── credential/          Local token storage
-    ├── gateway/             TLS dialer with SNI + wire framing
+    ├── gateway/             TLS dialer with SNI, client certificate, wire framing
+    ├── pki/                 The certificate authority: client and server certificates
     ├── platform/            The platform: API server + gateway
     ├── service/             Long-running daemons: unit files, pid files, logs
     └── store/               The platform's storage (state.json)

@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/tls"
+	"fmt"
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/gateway"
@@ -63,26 +65,58 @@ func (g *globals) openPlatform(ctx context.Context, env *Env, token string) (*pl
 	}, nil
 }
 
-// openGateway returns the dialer for the box tunnel.
+// openTunnel returns the dialer for the box tunnel.
 //
-// With an address the client talks to the real gateway. Without one it
-// starts the gateway inside this process — the same TLS and SNI scheme, so
-// the client code path does not change.
-func (g *globals) openGateway(env *Env) (*gateway.Dialer, func(), error) {
-	// An injected dialer wins — that is how the tests point at a fake.
-	if env.Dialer != nil {
-		return env.Dialer, func() {}, nil
-	}
-
-	if g.gateway != "" {
-		d := gateway.NewDialer()
-		d.Addr = g.gateway
-		return d, func() {}, nil
-	}
-
-	gw, err := platform.NewLocalGateway(env.statePath())
+// The ticket into the gateway is a **client certificate**, not the token:
+// the token is traded for one at the platform, and the gateway asks for the
+// certificate during the TLS handshake. The token itself never goes near
+// the gateway.
+//
+// With an address the client talks to a real gateway. Without one it starts
+// the gateway inside this process — the same scheme, the same certificates,
+// so the client code path does not change.
+func (g *globals) openTunnel(ctx context.Context, env *Env, conn *platformConn) (*gateway.Dialer, func(), error) {
+	issued, err := conn.client.IssueCertificate(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	return &gateway.Dialer{Addr: gw.Addr(), TLSConfig: gw.TLSConfig()}, func() { gw.Close() }, nil
+
+	if env.Dialer != nil {
+		// An injected dialer wins — that is how the tests point at a
+		// fake. It still gets the certificate the platform issued, so the
+		// exchange is part of what is being tested.
+		cert, err := tls.X509KeyPair([]byte(issued.Certificate), []byte(issued.PrivateKey))
+		if err != nil {
+			return nil, nil, fmt.Errorf("load the client certificate: %w", err)
+		}
+		cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+		if env.Dialer.TLSConfig != nil {
+			cfg = env.Dialer.TLSConfig.Clone()
+		}
+		cfg.Certificates = []tls.Certificate{cert}
+		dialer := *env.Dialer
+		dialer.TLSConfig = cfg
+		return &dialer, func() {}, nil
+	}
+
+	cfg, err := gateway.Credential(
+		[]byte(issued.Certificate),
+		[]byte(issued.PrivateKey),
+		[]byte(issued.CA),
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	addr := g.gateway
+	cleanup := func() {}
+	if addr == "" {
+		gw, err := platform.NewLocalGateway(ctx, env.statePath())
+		if err != nil {
+			return nil, nil, err
+		}
+		addr = gw.Addr()
+		cleanup = func() { gw.Close() }
+	}
+	return &gateway.Dialer{Addr: addr, TLSConfig: cfg}, cleanup, nil
 }

@@ -424,18 +424,29 @@ func (s *Store) UserByToken(token string) (User, bool) {
 	return User{}, false
 }
 
-// BoxByName looks up a box by name for a token.
-func (s *Store) BoxByName(token, name string) (Box, bool) {
+// Path returns the state file the store serves.
+//
+// The platform derives things that belong next to the data from it — the
+// certificate authority, for one — so the path is part of the store's
+// identity.
+func (s *Store) Path() string {
+	return s.path
+}
+
+// BoxByOwner looks a box up by name for an account id.
+//
+// This is the gateway's lookup: the caller's identity comes from its client
+// certificate, which carries the account id and nothing else.
+func (s *Store) BoxByOwner(ownerID, name string) (Box, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadLocked()
 
-	owner, err := s.userForToken(token)
-	if err != nil {
+	if ownerID == "" {
 		return Box{}, false
 	}
 	for _, b := range s.data.Boxes {
-		if b.Owner == owner.ID && b.Name == name {
+		if b.Owner == ownerID && b.Name == name {
 			return b, true
 		}
 	}

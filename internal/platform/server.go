@@ -43,10 +43,12 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/credential"
+	"tnthub.com/tnt/internal/pki"
 	"tnthub.com/tnt/internal/store"
 )
 
@@ -70,11 +72,36 @@ type Server struct {
 	store *store.Store
 	// logger receives the request log. nil means no logging.
 	logger *log.Logger
+
+	// pkiMu guards authority, which is created on first use: a server
+	// that never issues a certificate never touches the disk for one.
+	pkiMu     sync.Mutex
+	authority *pki.Authority
 }
 
 // NewServer returns a server backed by a local store.
 func NewServer(store *store.Store) *Server {
 	return &Server{store: store}
+}
+
+// pki returns the platform's certificate authority, creating it on first
+// use.
+//
+// It lives next to the state file, so the platform and the gateway — two
+// processes serving the same state — use the same root.
+func (s *Server) pki() (*pki.Authority, error) {
+	s.pkiMu.Lock()
+	defer s.pkiMu.Unlock()
+
+	if s.authority != nil {
+		return s.authority, nil
+	}
+	authority, err := pki.Load(pki.DirForState(s.store.Path()))
+	if err != nil {
+		return nil, err
+	}
+	s.authority = authority
+	return authority, nil
 }
 
 // NewLocalServer returns a server backed by the state file at path.
@@ -240,6 +267,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.whoami(w, r)
 	case path == "/auth/tokens" && r.Method == http.MethodPost:
 		s.createToken(w, r)
+	case path == "/auth/certificates" && r.Method == http.MethodPost:
+		s.issueCertificate(w, r)
 	case path == "/boxes" && r.Method == http.MethodGet:
 		s.listBoxes(w, r)
 	case path == "/boxes" && r.Method == http.MethodPost:
@@ -347,6 +376,43 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 	}
 	noteUser(r, created.User.Login)
 	writeJSON(w, http.StatusCreated, created)
+}
+
+// issueCertificate trades a token for a client certificate.
+//
+// This is the handshake before the handshake: the token never travels to
+// the gateway. The client presents it to the platform once, gets a
+// certificate that says which account it is, and the gateway trusts that
+// certificate because the platform signed it.
+func (s *Server) issueCertificate(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	authority, err := s.pki()
+	if err != nil {
+		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	issued, err := authority.IssueClient(user.ID, user.Login, pki.ClientLifetime)
+	if err != nil {
+		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"certificate": string(issued.Certificate),
+		"private_key": string(issued.PrivateKey),
+		"ca":          string(authority.PEM()),
+		"expires_at":  issued.ExpiresAt.UTC().Format(time.RFC3339),
+	})
 }
 
 // listBoxes answers with the boxes the token owns.

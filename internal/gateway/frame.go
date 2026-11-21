@@ -16,12 +16,18 @@ import (
 //
 // The shape:
 //
-//	client -> gateway:  "TNT/1 port=8080 token=<token>\n"
+//	client -> gateway:  "TNT/1 port=8080\n"
 //	gateway -> client:  "TNT/1 200 ok\n"        (optional)
 //	then raw bytes in both directions
 //
 // One line of request, one line of reply, then the tunnel. The raw bytes
 // are whatever the remote port speaks — HTTP, SSH, anything.
+//
+// **Who is asking is not on this line.** The identity travels in the TLS
+// handshake as a client certificate, which the client buys from the
+// platform with its token and the gateway checks against the platform's
+// authority. The token itself never reaches the gateway, and neither does
+// anything else that could be replayed by someone reading the connection.
 
 // ProtocolVersion is the framing version sent on the request line.
 const ProtocolVersion = "TNT/1"
@@ -30,8 +36,6 @@ const ProtocolVersion = "TNT/1"
 type Request struct {
 	// RemotePort is the port inside the box to connect to.
 	RemotePort int
-	// Token identifies the user. The gateway resolves the user from it.
-	Token string
 }
 
 // WriteRequest writes the request frame.
@@ -40,10 +44,7 @@ func WriteRequest(w io.Writer, req Request) error {
 		return fmt.Errorf("invalid remote port %d", req.RemotePort)
 	}
 
-	// The token can contain characters that would break the line format,
-	// so percent-encode it.
-	line := fmt.Sprintf("%s port=%d token=%s\n",
-		ProtocolVersion, req.RemotePort, encodeToken(req.Token))
+	line := fmt.Sprintf("%s port=%d\n", ProtocolVersion, req.RemotePort)
 	if _, err := io.WriteString(w, line); err != nil {
 		return fmt.Errorf("write gateway request: %w", err)
 	}
@@ -107,21 +108,4 @@ func Handshake(conn io.ReadWriter, req Request) (*bufio.Reader, Reply, error) {
 		reply.Message = strings.Join(fields[2:], " ")
 	}
 	return br, reply, nil
-}
-
-// encodeToken percent-encodes the characters that would break the line format.
-func encodeToken(token string) string {
-	var b strings.Builder
-	for i := 0; i < len(token); i++ {
-		c := token[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
-			b.WriteByte(c)
-		case c == '-' || c == '_' || c == '.' || c == '~':
-			b.WriteByte(c)
-		default:
-			fmt.Fprintf(&b, "%%%02X", c)
-		}
-	}
-	return b.String()
 }

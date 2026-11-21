@@ -28,9 +28,12 @@ const DefaultEndpoint = "https://tnthub.com/api/v1"
 const (
 	pathWhoami      = "/auth/whoami"
 	pathCreateToken = "/auth/tokens"
-	pathCreateBox   = "/boxes"
-	pathListBoxes   = "/boxes"
-	pathDeleteBox   = "/boxes/%s"
+	// pathIssueCertificate is where a token is traded for a client
+	// certificate — the ticket into the gateway.
+	pathIssueCertificate = "/auth/certificates"
+	pathCreateBox        = "/boxes"
+	pathListBoxes        = "/boxes"
+	pathDeleteBox        = "/boxes/%s"
 
 	pathListFleets  = "/fleets"
 	pathCreateFleet = "/fleets"
@@ -213,6 +216,38 @@ func (c *Client) CreateToken(ctx context.Context) (*Token, error) {
 		return nil, fmt.Errorf("platform API returned an empty token")
 	}
 	return &t, nil
+}
+
+// Certificate is a client certificate the platform issued.
+//
+// It is the trade the gateway protocol rests on: the token buys this, and
+// this is what the gateway sees. The token itself never goes to the
+// gateway.
+type Certificate struct {
+	// Certificate is the PEM encoded certificate chain.
+	Certificate string `json:"certificate"`
+	// PrivateKey is the PEM encoded private key that goes with it.
+	PrivateKey string `json:"private_key"`
+	// CA is the PEM encoded authority that signed it — the same authority
+	// the gateway presents its own certificate under.
+	CA string `json:"ca"`
+	// ExpiresAt is when the certificate stops being valid.
+	ExpiresAt string `json:"expires_at"`
+}
+
+// IssueCertificate trades the current token for a client certificate.
+//
+// The platform is the only one that can do this: it knows the token, and it
+// holds the authority the gateway trusts.
+func (c *Client) IssueCertificate(ctx context.Context) (*Certificate, error) {
+	var cert Certificate
+	if err := c.do(ctx, http.MethodPost, pathIssueCertificate, nil, &cert); err != nil {
+		return nil, err
+	}
+	if cert.Certificate == "" || cert.PrivateKey == "" || cert.CA == "" {
+		return nil, fmt.Errorf("the platform returned an incomplete certificate")
+	}
+	return &cert, nil
 }
 
 // Box is a sandbox.

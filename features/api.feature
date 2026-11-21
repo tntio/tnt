@@ -79,4 +79,11 @@
     当 我执行 "tnt box ssh-proxy mybox 2222"
     那么 退出码应该是 0
     并且 网关收到的请求应该包含 port=2222
-    并且 网关收到的请求应该包含 token=tok_abc
+    并且 网关收到的请求不应该包含 token
+
+  场景: 网关靠客户端证书认人
+    假如 平台 API 由假服务应答
+    并且 我已经登录了 token tok_abc
+    当 我执行 "tnt box ssh-proxy mybox"
+    那么 退出码应该是 0
+    并且 网关收到的客户端证书应该是 u_test

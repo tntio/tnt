@@ -135,3 +135,10 @@
     当 我执行 "tnt box ssh-proxy ghost"
     那么 退出码应该是 1
     并且 错误输出应该包含 404 no such box
+
+  场景: 别人的沙箱连不进去
+    假如 我已经登录了 token tok_abc
+    并且 我已经创建了沙箱 mybox
+    当 我用另一个 token 执行 "tnt box ssh-proxy mybox"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 404 no such box

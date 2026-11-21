@@ -143,12 +143,12 @@ func TestCreateBox_落盘(t *testing.T) {
 
 	// A fresh store over the same file must see the box.
 	fresh := NewStore(store.path)
-	if _, ok := fresh.BoxByName("tok_abc", "web"); !ok {
+	if _, ok := fresh.BoxByOwner(mustUserID(t, store, "tok_abc"), "web"); !ok {
 		t.Error("the box was not written to disk")
 	}
 }
 
-func TestBoxByName_别的token看不到(t *testing.T) {
+func TestBoxByOwner_别的账号看不到(t *testing.T) {
 	store, b := newTestBackend(t)
 
 	if _, err := b.CreateBox(context.Background(), "web", ""); err != nil {
@@ -166,12 +166,22 @@ func TestBoxByName_别的token看不到(t *testing.T) {
 	}
 
 	fresh := NewStore(store.path)
-	if _, ok := fresh.BoxByName("tok_other", "web"); ok {
-		t.Error("a box belongs to one user; another token must not see it")
+	if _, ok := fresh.BoxByOwner(mustUserID(t, store, "tok_other"), "web"); ok {
+		t.Error("a box belongs to one user; another account must not see it")
 	}
-	if _, ok := fresh.BoxByName("tok_other", "mine"); !ok {
+	if _, ok := fresh.BoxByOwner(mustUserID(t, store, "tok_other"), "mine"); !ok {
 		t.Error("the owner should see its own box")
 	}
+}
+
+// mustUserID returns the account id behind a token.
+func mustUserID(t *testing.T, store *Store, token string) string {
+	t.Helper()
+	user, err := store.EnsureUserForToken(token)
+	if err != nil {
+		t.Fatalf("EnsureUserForToken failed: %v", err)
+	}
+	return user.ID
 }
 
 func TestListBoxes_按名字排序(t *testing.T) {

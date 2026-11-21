@@ -10,8 +10,10 @@
 // application data is exchanged, and it can route the connection without
 // needing a session, a cookie, or a second round trip.
 //
-// The same connection then carries the user's token, which is how the
-// gateway knows who is asking.
+// **Who is asking is the client certificate.** The client trades its token
+// for one at the platform and presents it in the same handshake, so the
+// gateway knows the account before the tunnel opens and the token never
+// travels to it.
 package gateway
 
 import (

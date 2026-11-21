@@ -1,4 +1,4 @@
-// tnt — Trigger & Trial 命令行。
+// tnt —— TNTHUB 命令行。
 //
 // 平台 API 还没上线（https://tnthub.com/api/v1/ 全是 404），所以命令默认
 // 跑在本地数据上：`tnt auth login` 建 token，`tnt box create` 记沙箱，

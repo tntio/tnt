@@ -274,11 +274,13 @@ func Run(ctx context.Context, args []string, env *Env) int {
 		// concept is there and it is being kept out, which is a lot more
 		// than it needs to know.
 		if !g.isAdmin(ctx, env) {
-			return unknownCommand(group, env)
+			return unknownCommand(group, false, env)
 		}
 		return runFleet(ctx, g, rest, env)
 	case "server":
 		return runServer(ctx, g, rest, env)
+	case "gateway":
+		return runGateway(ctx, g, rest, env)
 	case "version", "--version", "-v":
 		fmt.Fprintf(env.Stdout, "tnt %s\n", Version)
 		return ExitOK
@@ -286,7 +288,7 @@ func Run(ctx context.Context, args []string, env *Env) int {
 		usage(env.Stdout, g.isAdmin(ctx, env))
 		return ExitOK
 	default:
-		return unknownCommand(group, env)
+		return unknownCommand(group, g.isAdmin(ctx, env), env)
 	}
 }
 
@@ -296,9 +298,9 @@ func Run(ctx context.Context, args []string, env *Env) int {
 // administrator: the fleet commands are not there for that account, and
 // pretending otherwise would only tell it about a concept it is not
 // supposed to see.
-func unknownCommand(group string, env *Env) int {
+func unknownCommand(group string, admin bool, env *Env) int {
 	fmt.Fprintf(env.Stderr, "tnt: unknown command %q\n", group)
-	usage(env.Stderr, false)
+	usage(env.Stderr, admin)
 	return ExitUsage
 }
 
@@ -311,21 +313,21 @@ func rejectUnknown(unknown []string) error {
 	return fmt.Errorf("unknown flag %s", name)
 }
 
-// rejectServerFlags reports a flag that belongs to `tnt server` used with
-// another command.
+// rejectServerFlags reports a flag that belongs to `tnt server` or
+// `tnt gateway` used with another command.
 //
 // The flags are global so they can be written before or after the command,
-// but they only mean something for the server — silently ignoring them
-// would be a trap.
+// but they only mean something for the two server groups — silently
+// ignoring them would be a trap.
 func rejectServerFlags(g *globals) error {
 	if g.addrSet {
-		return fmt.Errorf("--addr belongs to `tnt server`")
+		return fmt.Errorf("--addr belongs to `tnt server` and `tnt gateway`")
 	}
 	if g.stateSet {
-		return fmt.Errorf("--state belongs to `tnt server`")
+		return fmt.Errorf("--state belongs to `tnt server` and `tnt gateway`")
 	}
 	if g.quietSet {
-		return fmt.Errorf("--quiet belongs to `tnt server`")
+		return fmt.Errorf("--quiet belongs to `tnt server` and `tnt gateway`")
 	}
 	return nil
 }
@@ -366,7 +368,7 @@ func tokenFromStore(env *Env) (string, error) {
 // account is never shown a command the platform would refuse. The rest of
 // the help is the same for everybody.
 func usage(w io.Writer, admin bool) {
-	fmt.Fprint(w, `tnt — Trigger & Trial command line
+	fmt.Fprint(w, `tnt
 
 Usage:
   tnt auth login [--token <token>]      Log in, creating a token if none is given
@@ -403,6 +405,9 @@ Usage:
 	fmt.Fprint(w, `  tnt server [--addr <host:port>]       Serve the platform API locally
   tnt server service install|start|stop|status
                                          Manage the platform server service
+  tnt gateway [--addr <host:port>]      Serve the box gateway locally
+  tnt gateway service install|start|stop|status
+                                         Manage the gateway service
   tnt version                           Print the version
   tnt help                              Print this help
 
@@ -413,8 +418,8 @@ Global flags:
   --output <text|json>   Output format (default text)
   --json                 Shorthand for --output json
 
-Server flags (tnt server only):
-  --addr <host:port>     Listen address (default `+DefaultServerAddr+`)
+Server flags (tnt server and tnt gateway only):
+  --addr <host:port>     Listen address (default `+DefaultServerAddr+`, or `+DefaultGatewayAddr+` for the gateway)
   --state <path>         State file to serve (default the platform's state file)
   --quiet                Do not log the requests
 `)

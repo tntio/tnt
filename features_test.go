@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"math/big"
@@ -55,6 +56,10 @@ type fakeAPI struct {
 	body     string
 	lastAuth string
 	lastPath string
+	// signClient issues the client certificate the tunnel scenarios ask
+	// for. The tunnel needs one: the token is traded for it here, and the
+	// gateway checks it during the handshake.
+	signClient func() (certPEM, keyPEM, caPEM []byte, err error)
 }
 
 func (f *fakeAPI) set(status int, body string) {
@@ -82,10 +87,25 @@ func (f *fakeAPI) lastRequestPath() string {
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	status, body := f.status, f.body
+	status, body, sign := f.status, f.body, f.signClient
 	f.lastAuth = r.Header.Get("Authorization")
 	f.lastPath = r.URL.Path
 	f.mu.Unlock()
+
+	// The certificate exchange is part of the tunnel contract: a client
+	// trades its token for a certificate before it goes near a gateway.
+	if r.URL.Path == "/auth/certificates" && sign != nil {
+		certPEM, keyPEM, caPEM, err := sign()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"certificate":%q,"private_key":%q,"ca":%q,"expires_at":%q}`,
+			certPEM, keyPEM, caPEM, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -96,16 +116,27 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // fakeGateway is a TLS server that stands in for the real gateway.
 //
-// It records the SNI it was presented and the request frame that followed,
-// then echoes everything it receives. The echo is what lets the tunnel
-// scenarios prove that bytes actually make the round trip.
+// It is also the authority in the test: the same self-signed certificate
+// that serves TLS signs the client certificates the fake API hands out, so
+// the mutual check has something real to check.
+//
+// It records the SNI it was presented, the account the client certificate
+// named and the request frame that followed, then echoes everything it
+// receives. The echo is what lets the tunnel scenarios prove that bytes
+// actually make the round trip.
 type fakeGateway struct {
-	cert tls.Certificate
-	addr string
+	cert  tls.Certificate
+	leaf  *x509.Certificate
+	key   *ecdsa.PrivateKey
+	caPEM []byte
+	pool  *x509.CertPool
+	addr  string
 
-	mu      sync.Mutex
-	sni     string
-	request string
+	mu        sync.Mutex
+	sni       string
+	request   string
+	clientCN  string
+	handshake error
 }
 
 func (g *fakeGateway) lastSNI() string {
@@ -120,6 +151,45 @@ func (g *fakeGateway) lastRequest() string {
 	return g.request
 }
 
+// lastClientCN returns the common name of the certificate the client
+// presented.
+func (g *fakeGateway) lastClientCN() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.clientCN
+}
+
+// issueClient signs a client certificate with the gateway's authority.
+//
+// This is the fake platform's half of the exchange: the token is not what
+// travels to the gateway, this is.
+func (g *fakeGateway) issueClient(account string) (certPEM, keyPEM, caPEM []byte, err error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject:      pkix.Name{CommonName: account},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, g.leaf, &key.PublicKey, g.key)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+		g.caPEM,
+		nil
+}
+
 // startFakeGateway starts the TLS listener and returns the gateway plus a
 // TLS config that trusts it.
 func startFakeGateway(t *testing.T) (*fakeGateway, *tls.Config) {
@@ -130,12 +200,14 @@ func startFakeGateway(t *testing.T) (*fakeGateway, *tls.Config) {
 		t.Fatalf("generate key: %v", err)
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "fake gateway"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "fake gateway"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		// No ExtKeyUsage: the same certificate serves TLS and signs the
+		// client certificates, and an EKU on the authority would constrain
+		// what its leaves may be used for.
 		DNSNames:              []string{"*.tnthub.app", "tnthub.app"},
 		IsCA:                  true,
 		BasicConstraintsValid: true,
@@ -152,7 +224,13 @@ func startFakeGateway(t *testing.T) (*fakeGateway, *tls.Config) {
 	pool.AddCert(leaf)
 
 	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
-	g := &fakeGateway{cert: cert}
+	g := &fakeGateway{
+		cert:  cert,
+		leaf:  leaf,
+		key:   key,
+		caPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pool:  pool,
+	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -177,13 +255,25 @@ func startFakeGateway(t *testing.T) (*fakeGateway, *tls.Config) {
 func (g *fakeGateway) handle(raw net.Conn) {
 	defer raw.Close()
 
-	conn := tls.Server(raw, &tls.Config{Certificates: []tls.Certificate{g.cert}})
+	conn := tls.Server(raw, &tls.Config{
+		Certificates: []tls.Certificate{g.cert},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    g.pool,
+	})
 	if err := conn.Handshake(); err != nil {
+		g.mu.Lock()
+		g.handshake = err
+		g.mu.Unlock()
 		return
 	}
 
+	state := conn.ConnectionState()
+
 	g.mu.Lock()
-	g.sni = conn.ConnectionState().ServerName
+	g.sni = state.ServerName
+	if len(state.PeerCertificates) > 0 {
+		g.clientCN = state.PeerCertificates[0].Subject.CommonName
+	}
 	g.mu.Unlock()
 
 	br := bufio.NewReader(conn)
@@ -443,11 +533,16 @@ func (st *scenarioState) clearOutput() {
 // ---------------------------------------------------------------- 测试入口
 
 func TestFeatures(t *testing.T) {
+	gw, gwTLS := startFakeGateway(t)
+
+	// The fake platform issues client certificates with the same authority
+	// the fake gateway checks against — the mutual check runs for real.
 	api := &fakeAPI{}
+	api.signClient = func() (certPEM, keyPEM, caPEM []byte, err error) {
+		return gw.issueClient("u_test")
+	}
 	srv := httptest.NewServer(api)
 	defer srv.Close()
-
-	gw, gwTLS := startFakeGateway(t)
 
 	suite := godog.TestSuite{
 		ScenarioInitializer: initializeScenario(t, srv.URL, api, gw, gwTLS),
@@ -987,6 +1082,34 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			ctx, _ = ensureState(ctx, t)
 			if got := gw.lastRequest(); !strings.Contains(got, want) {
 				return ctx, fmt.Errorf("gateway request = %q, want it to contain %q", got, want)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^网关收到的请求不应该包含 (.*)$`, func(ctx context.Context, unwanted string) (context.Context, error) {
+			ctx, _ = ensureState(ctx, t)
+			if got := gw.lastRequest(); strings.Contains(got, unwanted) {
+				return ctx, fmt.Errorf("gateway request = %q, want it not to contain %q", got, unwanted)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^网关收到的客户端证书应该是 (.*)$`, func(ctx context.Context, want string) (context.Context, error) {
+			ctx, _ = ensureState(ctx, t)
+			if got := gw.lastClientCN(); got != want {
+				return ctx, fmt.Errorf("gateway saw client certificate %q, want %q", got, want)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^服务 (.*) 的单元文件应该包含 (.*)$`, func(ctx context.Context, name, want string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			raw, err := os.ReadFile(filepath.Join(st.credDir, "services", name+".service"))
+			if err != nil {
+				return ctx, fmt.Errorf("read the unit file: %v", err)
+			}
+			if !strings.Contains(string(raw), want) {
+				return ctx, fmt.Errorf("the unit file does not carry %q:\n%s", want, raw)
 			}
 			return ctx, nil
 		})

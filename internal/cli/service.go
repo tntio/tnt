@@ -12,6 +12,8 @@ import (
 const (
 	// ServerServiceName is the platform API server's service.
 	ServerServiceName = "tnt-server"
+	// GatewayServiceName is the box gateway's service.
+	GatewayServiceName = "tnt-gateway"
 	// FleetServiceName is the fleet agent's service.
 	FleetServiceName = "tnt-fleet"
 )
@@ -52,8 +54,11 @@ func runService(ctx context.Context, g *globals, args []string, env *Env, group 
 
 // serviceName returns the service name of the group.
 func serviceName(group string) string {
-	if group == "fleet" {
+	switch group {
+	case "fleet":
 		return FleetServiceName
+	case "gateway":
+		return GatewayServiceName
 	}
 	return ServerServiceName
 }
@@ -225,6 +230,12 @@ func serviceDescriptor(group string, g *globals, env *Env) (service.Descriptor, 
 				"the fleet agent needs a platform endpoint — pass --endpoint or set TNT_BASE_URL")
 		}
 		return service.Fleet(exe, g.endpoint, g.fleet), nil
+	case "gateway":
+		addr := g.addr
+		if addr == "" {
+			addr = DefaultGatewayAddr
+		}
+		return service.Gateway(exe, addr, g.state), nil
 	default:
 		addr := g.addr
 		if addr == "" {
