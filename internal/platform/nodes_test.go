@@ -6,6 +6,8 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -240,6 +242,50 @@ func TestNodeChannel_普通账号不能登记节点(t *testing.T) {
 	}
 	if reply == "TNT/1 200 ok\n" {
 		t.Fatal("an ordinary account should not be allowed to register a node")
+	}
+}
+
+func TestNodeChannel_平台报的是能连的地址(t *testing.T) {
+	s, _ := newTestServer(t)
+
+	// A platform that listens on every interface cannot hand that
+	// address to a node: nobody can dial "0.0.0.0". It hands over the
+	// host the node reached it at instead.
+	s.SetNodeChannelAddr("0.0.0.0:8444")
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/nodes/channel", nil)
+	req.Host = "platform.example:8080"
+	s.Handler().ServeHTTP(rec, req)
+
+	var out struct {
+		Address string `json:"address"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("parse the response: %v", err)
+	}
+	if out.Address != "platform.example:8444" {
+		t.Errorf("address = %q, want the host the node reached the platform at", out.Address)
+	}
+}
+
+func TestNodeChannel_具体地址照报(t *testing.T) {
+	s, _ := newTestServer(t)
+	s.SetNodeChannelAddr("127.0.0.1:9443")
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/nodes/channel", nil)
+	req.Host = "platform.example:8080"
+	s.Handler().ServeHTTP(rec, req)
+
+	var out struct {
+		Address string `json:"address"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("parse the response: %v", err)
+	}
+	if out.Address != "127.0.0.1:9443" {
+		t.Errorf("address = %q, want the address it listens on", out.Address)
 	}
 }
 

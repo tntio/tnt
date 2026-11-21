@@ -544,7 +544,10 @@ node channel: 127.0.0.1:8444
 ```
 
 The node does not have to be told where the channel is: it asks the
-platform (`GET /api/v1/nodes/channel`) and gets the address.
+platform (`GET /api/v1/nodes/channel`) and gets the address. A platform
+that listens on every interface (`--node-addr 0.0.0.0:8444`) hands over
+the host the node reached it at instead, because nobody can dial
+"0.0.0.0".
 
 **As a service.** The fleet service runs the node daemon:
 

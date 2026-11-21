@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"tnthub.com/tnt/internal/node"
@@ -245,19 +246,52 @@ type nodeChannelInfo struct {
 	Address string `json:"address"`
 }
 
-// nodeChannelAddress returns the address of the node channel.
+// nodeChannelAddress returns the address a node should dial.
 //
 // The node learns it from the API rather than from a flag: the platform
 // knows where its own control plane is, and in a real deployment that is
 // not the address the API is reached at.
-func (s *Server) nodeChannelAddress() string {
-	if s.nodeChannelAddr == "" {
-		return node.DefaultAddr
+//
+// A platform that listens on every interface says so with a wildcard
+// address — "0.0.0.0" or "[::]". A node cannot dial that, so the host is
+// taken from the request instead: the node reached the platform at some
+// host, and the channel is on the same machine.
+func (s *Server) nodeChannelAddress(r *http.Request) string {
+	addr := s.nodeChannelAddr
+	if addr == "" {
+		addr = node.DefaultAddr
 	}
-	return s.nodeChannelAddr
+
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || !isWildcardHost(host) {
+		return addr
+	}
+
+	if r == nil {
+		return addr
+	}
+	if reqHost, _, err := net.SplitHostPort(r.Host); err == nil && reqHost != "" {
+		return net.JoinHostPort(reqHost, port)
+	}
+	if r.Host != "" {
+		return net.JoinHostPort(r.Host, port)
+	}
+	return addr
+}
+
+// isWildcardHost reports whether the host means "every interface".
+func isWildcardHost(host string) bool {
+	host = strings.TrimSpace(host)
+	if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsUnspecified()
+	}
+	return false
 }
 
 // writeNodeChannel answers with the node channel's address.
 func (s *Server) writeNodeChannel(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, nodeChannelInfo{Address: s.nodeChannelAddress()})
+	writeJSON(w, http.StatusOK, nodeChannelInfo{Address: s.nodeChannelAddress(r)})
 }
