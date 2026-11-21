@@ -1,0 +1,262 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+
+// wantsHelp says whether the command line asks for help.
+//
+// `-h` and `--help` are accepted anywhere: `tnt box --help` and
+// `tnt box create --help` are how the groups and the commands explain
+// themselves, and `tnt --help` is the same as `tnt help`.
+func wantsHelp(args []string) bool {
+	for _, arg := range args {
+		if arg == "-h" || arg == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+// printHelp writes the help for a command path.
+//
+// The path is what was typed before the flags: `tnt box create --help`
+// gives ["box", "create"]. An empty path is the top-level help.
+//
+// It returns false when the path names something the caller may not see.
+// The fleet group is an administrator's tool, and to an ordinary account
+// it does not exist — not in the help either.
+func printHelp(w io.Writer, path []string, admin bool) bool {
+	if len(path) > 0 && path[0] == "fleet" && !admin {
+		return false
+	}
+
+	switch strings.Join(path, " ") {
+	case "":
+		topHelp(w, admin)
+	case "auth":
+		authHelp(w)
+	case "auth login":
+		writeHelp(w, "tnt auth login", "Log in, creating a token if none is given.", `  tnt auth login [--token <token>] [--endpoint <url>]
+
+Flags:
+  --token <token>       Use this token instead of asking for a new one
+  --endpoint <url>      The platform to log in to. Without it, a platform is
+                        started in this process. The address may be the host
+                        alone: the /api/v1 prefix is added.
+
+The endpoint is remembered with the token. Later commands do not repeat it:
+they talk to the platform this account logged in to.`)
+	case "auth whoami":
+		writeHelp(w, "tnt auth whoami", "Show the account behind the stored token.", `  tnt auth whoami`)
+	case "auth logout":
+		writeHelp(w, "tnt auth logout", "Revoke the certificates and forget the token.", `  tnt auth logout`)
+	case "box":
+		boxHelp(w)
+	case "box create":
+		writeHelp(w, "tnt box create", "Create a sandbox.", `  tnt box create <box-name>
+
+The platform picks the fleet and the machine: the newest fleet the account
+may use, and the least loaded machine in it that still has room. A new box
+is running; when every machine is full it waits in the waiting_capacity
+state until one has room.`)
+	case "box list":
+		writeHelp(w, "tnt box list", "List the sandboxes you own.", `  tnt box list
+
+Flags:
+  --output <text|json>   Output format (default text)
+  --json                 Shorthand for --output json`)
+	case "box delete":
+		writeHelp(w, "tnt box delete", "Delete a sandbox.", `  tnt box delete <box-name>
+
+The box's files are removed with it. The machine stops its container.`)
+	case "box events":
+		writeHelp(w, "tnt box events", "Show what happened to a sandbox, newest first.", `  tnt box events <box-name>
+
+The last ten events are shown: created, running, suspend, error and moved.`)
+	case "box connections":
+		writeHelp(w, "tnt box connections", "Show who is connected to a sandbox right now.", `  tnt box connections <box-name>`)
+	case "box port-forward":
+		writeHelp(w, "tnt box port-forward", "Forward a local port to a port inside the box.", `  tnt box port-forward <box> [LOCAL:]REMOTE
+
+  tnt box port-forward mybox 8080:80   # local 8080 -> remote 80
+  tnt box port-forward mybox :80       # local port picked automatically
+  tnt box port-forward mybox 9000      # local 9000 -> remote 9000`)
+	case "box ssh-proxy":
+		writeHelp(w, "tnt box ssh-proxy", "Proxy SSH into a box, for an sshd ProxyCommand.", `  tnt box ssh-proxy <box> [port]
+
+Put it in ~/.ssh/config:
+
+  Host mybox
+    ProxyCommand tnt box ssh-proxy %h %p
+
+Nothing but tunnel bytes reaches stdout: ssh reads that stream.`)
+	case "fleet":
+		fleetHelp(w)
+	case "fleet create":
+		writeHelp(w, "tnt fleet create", "Create a fleet.", `  tnt fleet create <fleet-name> [flags]
+
+Flags:
+  --idle-minutes <n>            How long a box may sit idle before it sleeps
+  --cpus <n>                    How many CPUs each box gets
+  --memory-mib <n>              How much memory each box gets, in MiB
+  --oversubscription-ratio <f>  How full a machine may get (default 1.0)`)
+	case "fleet list":
+		writeHelp(w, "tnt fleet list", "List the fleets you can use.", `  tnt fleet list`)
+	case "fleet join":
+		writeHelp(w, "tnt fleet join", "Put yourself on a fleet's member list.", `  tnt fleet join <fleet-name>`)
+	case "fleet delete":
+		writeHelp(w, "tnt fleet delete", "Delete a fleet you own.", `  tnt fleet delete <fleet-name>`)
+	case "fleet connect":
+		writeHelp(w, "tnt fleet connect", "Join this machine to a fleet as a node.", `  tnt fleet connect [--fleet <fleet>] [--fleet-dir <dir>]
+
+Flags:
+  --fleet <fleet>       The fleet this machine joins
+  --fleet-dir <dir>     Where the machine keeps the rootfs and the boxes
+
+A fleet may have more than one machine only when every machine keeps that
+directory on JuiceFS.`)
+	case "fleet disconnect":
+		writeHelp(w, "tnt fleet disconnect", "Take this machine out of the fleet.", `  tnt fleet disconnect`)
+	case "fleet node":
+		writeHelp(w, "tnt fleet node", "Hold the node connection open.", `  tnt fleet node [--fleet-dir <dir>] [--sandbox <mode>]
+
+Flags:
+  --fleet-dir <dir>     Where the machine keeps the rootfs and the boxes
+  --sandbox <mode>      How the boxes are run: auto, podman or stub
+
+The machine is a Linux machine with a rootful podman for the podman mode.`)
+	case "fleet service", "fleet service install", "fleet service start", "fleet service stop", "fleet service status":
+		writeHelp(w, "tnt fleet service", "Manage the fleet node service.", `  tnt fleet service install|start|stop|status [--fleet <fleet>] [--fleet-dir <dir>]`)
+	case "server":
+		writeHelp(w, "tnt server", "Serve the platform API locally.", `  tnt server [flags]
+  tnt server service install|start|stop|status
+
+Flags:
+  --addr <host:port>     Listen address (default `+DefaultServerAddr+`)
+  --gateway <addr>       Where the machines publish (default the gateway address)
+  --state <path>         State file to serve (default the platform's state file)
+  --quiet                Do not log the requests`)
+	case "server service", "server service install", "server service start", "server service stop", "server service status":
+		writeHelp(w, "tnt server service", "Manage the platform server service.", `  tnt server service install|start|stop|status [--addr <host:port>] [--state <path>]`)
+	case "gateway":
+		writeHelp(w, "tnt gateway", "Serve the box gateway locally.", `  tnt gateway [flags]
+  tnt gateway service install|start|stop|status
+
+Flags:
+  --addr <host:port>     Listen address (default `+DefaultGatewayAddr+`)
+  --state <path>         State file to serve (default the platform's state file)
+  --quiet                Do not log the tunnels`)
+	case "gateway service", "gateway service install", "gateway service start", "gateway service stop", "gateway service status":
+		writeHelp(w, "tnt gateway service", "Manage the gateway service.", `  tnt gateway service install|start|stop|status [--addr <host:port>] [--state <path>]`)
+	case "version":
+		writeHelp(w, "tnt version", "Print the version.", `  tnt version`)
+	case "help":
+		writeHelp(w, "tnt help", "Print help for a command.", `  tnt help [command [subcommand]]`)
+	default:
+		// An unknown path is not a reason to say nothing: show the
+		// nearest help that exists.
+		if len(path) > 1 {
+			return printHelp(w, path[:len(path)-1], admin)
+		}
+		topHelp(w, admin)
+	}
+	return true
+}
+
+// topHelp is the help for `tnt`, `tnt help` and `tnt --help`.
+//
+// It lists the groups, not their commands: the commands explain themselves
+// when asked. The fleet group is only shown to an administrator: an
+// ordinary account is never shown a command the platform would refuse.
+func topHelp(w io.Writer, admin bool) {
+	fmt.Fprint(w, `tnt — TNTHub platform CLI
+
+Usage:
+  tnt <command> [args] [flags]
+
+Commands:
+  tnt auth      The account: log in, show who you are, log out
+  tnt box       Sandboxes: create, list, delete, events, connections, port-forward
+  tnt server    Serve the platform API locally
+  tnt gateway   Serve the box gateway locally
+  tnt version   Print the version
+  tnt help      Print help for a command
+`)
+	if admin {
+		fmt.Fprint(w, `  tnt fleet     Fleets and the machines that serve them
+`)
+	}
+	fmt.Fprint(w, `
+Common flags:
+  --output <text|json>   Output format (default text)
+  --json                 Shorthand for --output json
+
+Run "tnt <command> --help" for the commands of a group, or
+    "tnt <command> <subcommand> --help" for one command.
+`)
+}
+
+// authHelp is the auth group's help.
+func authHelp(w io.Writer) {
+	fmt.Fprint(w, `tnt auth — the account
+
+Usage:
+  tnt auth <command> [flags]
+
+Commands:
+  tnt auth login [--token <token>] [--endpoint <url>]
+                        Log in, creating a token if none is given
+  tnt auth whoami       Show the account behind the stored token
+  tnt auth logout       Revoke the certificates and forget the token
+`)
+}
+
+// boxHelp is the box group's help.
+func boxHelp(w io.Writer) {
+	fmt.Fprint(w, `tnt box — sandboxes
+
+Usage:
+  tnt box <command> [args] [flags]
+
+Commands:
+  tnt box create <box-name>              Create a sandbox
+  tnt box list                           List the sandboxes you own
+  tnt box delete <box-name>              Delete a sandbox
+  tnt box events <box-name>              Show what happened to a sandbox
+  tnt box connections <box-name>         Show who is connected right now
+  tnt box port-forward <box> [L:]R       Forward a local port to a port in the box
+  tnt box ssh-proxy <box> [port]         Proxy SSH into the box (for sshd)
+
+The platform picks the fleet and the machine: a box does not name either.
+`)
+}
+
+// fleetHelp is the fleet group's help.
+func fleetHelp(w io.Writer) {
+	fmt.Fprint(w, `tnt fleet — fleets and the machines serving them
+
+Usage:
+  tnt fleet <command> [args] [flags]
+
+Commands:
+  tnt fleet create <fleet-name>    Create a fleet
+  tnt fleet list                   List the fleets you can use
+  tnt fleet join <fleet-name>      Join a fleet
+  tnt fleet delete <fleet-name>    Delete a fleet you own
+  tnt fleet connect                Join this machine to a fleet as a node
+  tnt fleet disconnect             Take this machine out of the fleet
+  tnt fleet node                   Hold the node connection open
+  tnt fleet service <action>       Manage the fleet node service
+
+The fleet commands are administrators' tools.
+`)
+}
+
+// writeHelp writes one command's help: a heading, a usage block and a
+// sentence or two about what it does.
+func writeHelp(w io.Writer, name, summary, body string) {
+	fmt.Fprintf(w, "%s — %s\n\nUsage:\n%s\n", name, summary, body)
+}

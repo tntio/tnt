@@ -91,16 +91,21 @@ func (f *fakeAPI) lastRequestPath() string {
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// The platform API lives under a version prefix. The real server
+	// accepts it or not; this stand-in strips it, so a scenario sees the
+	// same routes either way.
+	path := strings.TrimPrefix(r.URL.Path, "/api/v1")
+
 	f.mu.Lock()
 	status, body, sign := f.status, f.body, f.signClient
 	f.lastAuth = r.Header.Get("Authorization")
-	f.lastPath = r.URL.Path
+	f.lastPath = path
 	f.mu.Unlock()
 
 	// A publish is the way into a port of a box, so it lives under the
 	// box: /boxes/<name>/publishes. The platform answers with a name and
 	// the gateway the machine published to.
-	if strings.HasSuffix(r.URL.Path, "/publishes") && r.Method == http.MethodPost {
+	if strings.HasSuffix(path, "/publishes") && r.Method == http.MethodPost {
 		f.mu.Lock()
 		gateway := f.gateway
 		f.mu.Unlock()
@@ -113,8 +118,8 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		box := "web"
-		if i := strings.Index(r.URL.Path, "/boxes/"); i >= 0 {
-			if name := strings.TrimSuffix(r.URL.Path[i+len("/boxes/"):], "/publishes"); name != "" {
+		if i := strings.Index(path, "/boxes/"); i >= 0 {
+			if name := strings.TrimSuffix(path[i+len("/boxes/"):], "/publishes"); name != "" {
 				box = name
 			}
 		}
@@ -123,7 +128,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"id":"pub-test","host":"pub-test.tnthub.app","box":%q,"port":22,"gateway":%q,"state":"ready"}`, box, gateway)
 		return
 	}
-	if strings.Contains(r.URL.Path, "/publishes/") && r.Method == http.MethodDelete {
+	if strings.Contains(path, "/publishes/") && r.Method == http.MethodDelete {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, `{"deleted":true}`)
@@ -132,7 +137,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// The certificate exchange is part of the tunnel contract: a client
 	// trades its token for a certificate before it goes near a gateway.
-	if r.URL.Path == "/auth/certificates" && sign != nil {
+	if path == "/auth/certificates" && sign != nil {
 		certPEM, keyPEM, caPEM, err := sign()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -1225,6 +1230,19 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
+		sc.Step(`^我不指定 endpoint 执行 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// No --endpoint on this line and no endpoint from the
+			// harness: the command talks to the platform the account
+			// logged in to, which is in the credential file.
+			code := runCLIWith(ctx, st, cmd, apiURL, gw, gwTLS, false, false)
+			st.mu.Lock()
+			st.exitCode = code
+			st.done = true
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
 		sc.Step(`^我用自动启动的平台执行 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			// No --endpoint: the command starts a platform server in its
@@ -1968,10 +1986,10 @@ func runCLIWith(ctx context.Context, st *scenarioState, cmd string, apiURL strin
 	}
 
 	if useEndpoint {
-		// The CLI talks to the platform over HTTP. The flag goes first,
-		// so a scenario can still override it.
+		// The CLI talks to the platform over HTTP. The scenario names the
+		// platform through the environment, the way an embedded client
+		// would; the command line itself only names it at login.
 		env.Endpoint = endpoint
-		fields = append([]string{"--endpoint", endpoint}, fields...)
 	}
 
 	if fakeGateway {

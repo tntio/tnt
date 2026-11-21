@@ -118,6 +118,9 @@
     假如 我已经登录了 token tok_abc
     当 我执行 "tnt help"
     那么 退出码应该是 0
+    并且 输出应该包含 tnt fleet
+    当 我执行 "tnt fleet --help"
+    那么 退出码应该是 0
     并且 输出应该包含 tnt fleet create
     并且 输出应该包含 tnt fleet list
 

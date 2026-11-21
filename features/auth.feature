@@ -35,6 +35,14 @@
     那么 退出码应该是 1
     并且 错误输出应该包含 not logged in
 
+  场景: 登录之后不用再指定 endpoint
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 我执行 "tnt auth login --token tok_abc"
+    当 我不指定 endpoint 执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 输出应该包含 state=running
+
   场景: 查询当前身份
     假如 我已经登录了 token tok_abc
     当 我执行 "tnt auth whoami"

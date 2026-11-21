@@ -40,6 +40,26 @@ func (c *platformConn) close() {
 	}
 }
 
+// normalizeEndpoint turns a platform address into the API base URL.
+//
+// The version prefix is part of the protocol, not something to type: both
+// `https://tnthub.com` and `https://tnthub.com/api/v1` mean the same
+// platform. An address that already carries the prefix is kept as it is.
+func normalizeEndpoint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	raw = strings.TrimRight(raw, "/")
+	if raw == "" {
+		return ""
+	}
+	if strings.HasSuffix(raw, platform.APIPrefix) {
+		return raw
+	}
+	return raw + platform.APIPrefix
+}
+
 // openPlatform connects the CLI to a platform API server.
 //
 // With an endpoint the client talks to that server — the real platform, or

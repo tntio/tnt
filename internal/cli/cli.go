@@ -11,11 +11,14 @@
 //
 // Global flags may appear anywhere on the line:
 //
-//	--endpoint <url>       platform API base URL
-//	--gateway <addr>       gateway address (host:port)
 //	--token <token>        use this token instead of the stored one
 //	--output <text|json>   output format (default text)
 //	--json                 shorthand for --output json
+//
+// The platform is not a global flag: it is remembered from `tnt auth
+// login`, and later commands talk to the platform that account logged in
+// to. `--endpoint` belongs to the login, and $TNT_BASE_URL is the
+// unattended escape hatch.
 package cli
 
 import (
@@ -26,7 +29,6 @@ import (
 	"strconv"
 	"strings"
 
-	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/credential"
 	"tnthub.com/tnt/internal/gateway"
 	"tnthub.com/tnt/internal/platform"
@@ -110,6 +112,9 @@ type globals struct {
 	// endpoint is the platform API base URL. Empty means the client starts
 	// a platform server in this process.
 	endpoint string
+	// endpointSet records whether --endpoint was given. It is the login's
+	// flag: after that, the endpoint comes from the credential.
+	endpointSet bool
 	// gateway is the gateway address. Empty means the client starts a
 	// gateway in this process.
 	gateway  string
@@ -198,6 +203,7 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 				return nil, err
 			}
 			g.endpoint = v
+			g.endpointSet = true
 		case "--gateway":
 			v, err := needValue()
 			if err != nil {
@@ -335,8 +341,55 @@ func Run(ctx context.Context, args []string, env *Env) int {
 		}
 	}
 
+	// After login the platform is remembered: a command does not repeat
+	// the endpoint that was given once. $TNT_BASE_URL and --endpoint are
+	// for running unattended, or for logging in somewhere new.
+	if g.endpoint == "" {
+		if c, err := env.Store.Load(); err == nil {
+			g.endpoint = c.Endpoint
+		}
+	}
+	g.endpoint = normalizeEndpoint(g.endpoint)
+
+	// --version is the one flag that is also a command: it has no group,
+	// so it would otherwise look like an empty command line.
 	if len(g.rest) == 0 {
-		usage(env.Stderr, g.isAdmin(ctx, env))
+		for _, u := range g.unknown {
+			if u == "--version" || u == "-v" {
+				fmt.Fprintf(env.Stdout, "tnt %s\n", Version)
+				return ExitOK
+			}
+		}
+	}
+
+	// Help is answered before dispatch: `tnt box --help` and
+	// `tnt box create --help` are how the groups and commands explain
+	// themselves, and `tnt help box` is the same thing.
+	if wantsHelp(args) || (len(g.rest) > 0 && g.rest[0] == "help") {
+		path := g.rest
+		if len(path) > 0 && path[0] == "help" {
+			path = path[1:]
+		}
+		if !printHelp(env.Stdout, path, g.isAdmin(ctx, env)) {
+			return unknownCommand(path[0], false, env)
+		}
+		return ExitOK
+	}
+
+	// The endpoint is named once, at login. Every other command talks to
+	// the platform that account logged in to, or to $TNT_BASE_URL when it
+	// runs unattended.
+	if g.endpointSet && !endpointFlagAllowed(g.rest) {
+		group := "tnt"
+		if len(g.rest) > 0 {
+			group = "tnt " + g.rest[0]
+		}
+		fmt.Fprintf(env.Stderr, "%s: --endpoint belongs to `tnt auth login`\n", group)
+		return ExitUsage
+	}
+
+	if len(g.rest) == 0 {
+		topHelp(env.Stderr, g.isAdmin(ctx, env))
 		return ExitUsage
 	}
 
@@ -366,12 +419,21 @@ func Run(ctx context.Context, args []string, env *Env) int {
 	case "version", "--version", "-v":
 		fmt.Fprintf(env.Stdout, "tnt %s\n", Version)
 		return ExitOK
-	case "help", "--help", "-h":
-		usage(env.Stdout, g.isAdmin(ctx, env))
-		return ExitOK
 	default:
 		return unknownCommand(group, g.isAdmin(ctx, env), env)
 	}
+}
+
+// endpointFlagAllowed says whether a command may name the platform.
+//
+// Logging in is where the platform is chosen, and logging out may have to
+// reach the platform the token came from even when the stored address is
+// wrong. Nothing else repeats the endpoint: it is remembered.
+func endpointFlagAllowed(rest []string) bool {
+	if len(rest) < 2 || rest[0] != "auth" {
+		return false
+	}
+	return rest[1] == "login" || rest[1] == "logout"
 }
 
 // unknownCommand is what a command that does not exist says.
@@ -382,7 +444,7 @@ func Run(ctx context.Context, args []string, env *Env) int {
 // supposed to see.
 func unknownCommand(group string, admin bool, env *Env) int {
 	fmt.Fprintf(env.Stderr, "tnt: unknown command %q\n", group)
-	usage(env.Stderr, admin)
+	topHelp(env.Stderr, admin)
 	return ExitUsage
 }
 
@@ -454,93 +516,4 @@ func tokenFromStore(env *Env) (string, error) {
 		return "", err
 	}
 	return c.Token, nil
-}
-
-// usage prints the help.
-//
-// The fleet commands are only listed for administrators: an ordinary
-// account is never shown a command the platform would refuse. The rest of
-// the help is the same for everybody.
-func usage(w io.Writer, admin bool) {
-	fmt.Fprint(w, `tnt
-
-Usage:
-  tnt auth login [--token <token>]      Log in, creating a token if none is given
-  tnt auth whoami                       Show the account behind the stored token
-  tnt auth logout                       Revoke the certificates and forget the token
-`)
-	// The fleet is not the client's to choose — the platform puts the box
-	// into the newest fleet the account may use — so there is no --fleet
-	// here, for anybody.
-	fmt.Fprint(w, `  tnt box create <box-name>             Create a sandbox
-`)
-	fmt.Fprint(w, `  tnt box list                          List the sandboxes you own
-  tnt box delete <box-name>             Delete a sandbox
-  tnt box events <box-name>             Show what happened to a sandbox
-  tnt box port-forward <box> [L:]R      Forward a local port to a port in the box
-  tnt box ssh-proxy <box> [port]        Proxy SSH into the box (for sshd ProxyCommand)
-`)
-	if admin {
-		fmt.Fprint(w, `  tnt fleet create <fleet-name>         Create a fleet. --idle-minutes <n>,
-                                         --cpus <n>, --memory-mib <n> and
-                                         --oversubscription-ratio <f>
-                                         say what its boxes are like
-  tnt fleet list                        List the fleets you can use
-  tnt fleet join <fleet-name>           Join a fleet
-  tnt fleet delete <fleet-name>         Delete a fleet you own
-  tnt fleet connect [--fleet <fleet>]   Join this machine to a fleet as a node
-  tnt fleet disconnect                  Take this machine out of the fleet
-  tnt fleet node                        Hold the node connection open
-  tnt fleet service install|start|stop|status
-                                         Manage the fleet node service
-`)
-	} else {
-		fmt.Fprint(w, `  (administrator commands are not listed here)
-`)
-	}
-	fmt.Fprint(w, `  tnt server [--addr <host:port>]       Serve the platform API locally
-  tnt server service install|start|stop|status
-                                         Manage the platform server service
-  tnt gateway [--addr <host:port>]      Serve the box gateway locally
-  tnt gateway service install|start|stop|status
-                                         Manage the gateway service
-  tnt version                           Print the version
-  tnt help                              Print this help
-
-Global flags:
-  --endpoint <url>       Platform API base URL. Empty: run a platform in this process
-  --gateway <addr>       Gateway address. Empty: run a gateway in this process
-  --token <token>        Use this token instead of the stored one
-  --output <text|json>   Output format (default text)
-  --json                 Shorthand for --output json
-
-Server flags (tnt server and tnt gateway only):
-  --addr <host:port>     Listen address (default `+DefaultServerAddr+`, or `+DefaultGatewayAddr+` for the gateway)
-  --node-addr <host:port>
-                         The gateway's address (tnt server only, default `+DefaultGatewayAddr+`)
-  --state <path>         State file to serve (default the platform's state file)
-  --quiet                Do not log the requests
-`)
-	if admin {
-		fmt.Fprint(w, `
-Fleet flags:
-  --fleet <fleet>        The fleet this machine joins ("tnt fleet connect")
-  --fleet-dir <dir>      Where the machine keeps the rootfs and the boxes
-  --sandbox <mode>       How the machine runs its boxes: auto, podman or stub
-`)
-	}
-	fmt.Fprint(w, `
-The client always speaks to a server: the platform API over HTTP, the
-gateway over TLS. Without --endpoint or --gateway it starts both inside
-this process, so tnt works with nothing set up. The real platform lives at
-`+api.DefaultEndpoint+`.
-
-Environment:
-  TNT_CONFIG_DIR         Directory holding credentials.json and state.json
-  TNT_BASE_URL           Same as --endpoint
-  TNT_GATEWAY            Same as --gateway
-  TNT_TOKEN              Token to use instead of the stored one
-  TNT_FLEET_DIR          Same as --fleet-dir
-  TNT_PODMAN             The podman CLI to use (default "podman" on PATH)
-`)
 }

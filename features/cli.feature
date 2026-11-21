@@ -9,12 +9,29 @@
     那么 退出码应该是 0
     并且 输出应该包含 tnt 0.1.0
 
+  场景: 版本号也可以当标志给
+    当 我执行 "tnt --version"
+    那么 退出码应该是 0
+    并且 输出应该包含 tnt 0.1.0
+
   场景: 打印帮助
     当 我执行 "tnt help"
     那么 退出码应该是 0
-    并且 输出应该包含 tnt box port-forward
-    并且 输出应该包含 tnt auth login
+    并且 输出应该包含 tnt box
+    并且 输出应该包含 tnt auth
     并且 输出应该包含 tnt server
+
+  场景: 子命令有自己的帮助
+    当 我执行 "tnt box --help"
+    那么 退出码应该是 0
+    并且 输出应该包含 tnt box port-forward
+    当 我执行 "tnt box create --help"
+    那么 退出码应该是 0
+    并且 输出应该包含 tnt box create <box-name>
+    当 我执行 "tnt box create web --help"
+    那么 退出码应该是 0
+    并且 输出应该包含 tnt box create <box-name>
+    并且 输出不应该包含 Box web created
 
   场景: 未知命令给出用法
     当 我执行 "tnt frobnicate"

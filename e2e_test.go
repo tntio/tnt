@@ -215,7 +215,7 @@ func (e *e2e) login() {
 func (e *e2e) createFleet() {
 	e.t.Helper()
 
-	out, errOut, code := e.run("fleet", "create", "team", "--endpoint", e.endpoint)
+	out, errOut, code := e.run("fleet", "create", "team")
 	if code != 0 {
 		e.t.Fatalf("建机群失败 (exit=%d)\n%s\n%s", code, out, errOut)
 	}
@@ -228,7 +228,7 @@ func (e *e2e) createFleet() {
 func (e *e2e) joinFleet() {
 	e.t.Helper()
 
-	out, errOut, code := e.run("fleet", "connect", "--fleet", "team", "--endpoint", e.endpoint)
+	out, errOut, code := e.run("fleet", "connect", "--fleet", "team")
 	if code != 0 {
 		e.t.Fatalf("接入机群失败 (exit=%d)\n%s\n%s", code, out, errOut)
 	}
@@ -246,7 +246,7 @@ func (e *e2e) runNode() {
 
 	// The stand-in sandbox stands in for the containers: the journey is
 	// about the protocol, and the podman sandbox needs a Linux machine.
-	lines, log := e.start("fleet node", "fleet", "node", "--endpoint", e.endpoint, "--sandbox", "stub")
+	lines, log := e.start("fleet node", "fleet", "node", "--sandbox", "stub")
 	e.nodeLog = log
 
 	banner := waitLines(e.t, lines, []string{"serving fleet team"}, e2eTimeout)["serving fleet team"]
@@ -272,7 +272,7 @@ func (e *e2e) runNode() {
 func (e *e2e) createBox() {
 	e.t.Helper()
 
-	out, errOut, code := e.run("box", "create", "web", "--endpoint", e.endpoint)
+	out, errOut, code := e.run("box", "create", "web")
 	if code != 0 {
 		e.t.Fatalf("建沙箱失败 (exit=%d)\n%s\n%s", code, out, errOut)
 	}
@@ -332,7 +332,7 @@ func (e *e2e) checkLocalData() {
 func (e *e2e) listBoxes() {
 	e.t.Helper()
 
-	out, errOut, code := e.run("box", "list", "--endpoint", e.endpoint)
+	out, errOut, code := e.run("box", "list")
 	if code != 0 {
 		e.t.Fatalf("列沙箱失败 (exit=%d)\n%s\n%s", code, out, errOut)
 	}
@@ -351,7 +351,6 @@ func (e *e2e) portForward() {
 	// says which one it got.
 	lines, _ := e.start("port-forward",
 		"box", "port-forward", "web", "0:80",
-		"--endpoint", e.endpoint,
 	)
 
 	banner := waitLines(e.t, lines, []string{"Forwarding from "}, e2eTimeout)["Forwarding from "]
@@ -393,7 +392,7 @@ func (e *e2e) portForward() {
 func (e *e2e) boxEvents() {
 	e.t.Helper()
 
-	out, errOut, code := e.run("box", "events", "web", "--endpoint", e.endpoint)
+	out, errOut, code := e.run("box", "events", "web")
 	if code != 0 {
 		e.t.Fatalf("看沙箱的事件失败 (exit=%d)\n%s\n%s", code, out, errOut)
 	}
@@ -418,7 +417,7 @@ func (e *e2e) boxEvents() {
 func (e *e2e) sshProxy() {
 	e.t.Helper()
 
-	cmd := exec.Command(e.bin, "box", "ssh-proxy", "web", "--endpoint", e.endpoint)
+	cmd := exec.Command(e.bin, "box", "ssh-proxy", "web")
 	cmd.Env = e.env()
 	cmd.Stdin = strings.NewReader("hello from the e2e test\n")
 
@@ -437,7 +436,7 @@ func (e *e2e) sshProxy() {
 func (e *e2e) deleteBox() {
 	e.t.Helper()
 
-	out, errOut, code := e.run("box", "delete", "web", "--endpoint", e.endpoint)
+	out, errOut, code := e.run("box", "delete", "web")
 	if code != 0 {
 		e.t.Fatalf("删沙箱失败 (exit=%d)\n%s\n%s", code, out, errOut)
 	}
@@ -446,7 +445,7 @@ func (e *e2e) deleteBox() {
 	}
 
 	// It is gone: the platform says so.
-	out, _, code = e.run("box", "list", "--endpoint", e.endpoint)
+	out, _, code = e.run("box", "list")
 	if code != 0 {
 		e.t.Fatalf("列沙箱失败 (exit=%d)\n%s", code, out)
 	}
@@ -459,7 +458,7 @@ func (e *e2e) deleteBox() {
 func (e *e2e) disconnect() {
 	e.t.Helper()
 
-	out, errOut, code := e.run("fleet", "disconnect", "--endpoint", e.endpoint)
+	out, errOut, code := e.run("fleet", "disconnect")
 	if code != 0 {
 		e.t.Fatalf("离开机群失败 (exit=%d)\n%s\n%s", code, out, errOut)
 	}

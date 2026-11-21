@@ -92,16 +92,23 @@ stripped, because a backslash has no business in an email address:
 ### Talking to another server
 
 ```bash
-tnt auth login --endpoint https://tnthub.com/api/v1
+tnt auth login --endpoint https://tnthub.com
 ```
 
-`--endpoint` picks the server; without it the client starts one of its own.
-`$TNT_BASE_URL` does the same.
+`--endpoint` picks the platform, and it is the **login's** flag: the address
+is remembered with the token, and later commands talk to the same platform
+without naming it again. Without it the client starts a platform of its own.
+
+The address is the host: the `/api/v1` prefix is part of the protocol, and
+the client adds it. `https://tnthub.com/api/v1` works too.
+
+`$TNT_BASE_URL` names a platform for a command that is not logged in — it
+is the unattended escape hatch, for CI and containers.
 
 ## `tnt server` — the platform API, locally
 
-The platform does not exist yet, so there is nothing to point `--endpoint`
-at. `tnt server` serves that API locally, so the CLI can be exercised over
+The platform does not exist yet, so there is nothing to log in to.
+`tnt server` serves that API locally, so the CLI can be exercised over
 real HTTP instead of against a hand-written fake:
 
 ```bash
@@ -115,13 +122,13 @@ state file: /Users/joshua/.config/tnt/state.json
 In another terminal:
 
 ```bash
-$ tnt auth login --endpoint http://127.0.0.1:8080/api/v1
+$ tnt auth login --endpoint http://127.0.0.1:8080
 Logged in as joshua
 
-$ tnt box create web --endpoint http://127.0.0.1:8080/api/v1
+$ tnt box create web
 Box web created (id=box_04bf35178985, state=running)
 
-$ tnt box list --endpoint http://127.0.0.1:8080/api/v1
+$ tnt box list
 NAME  ID                STATE
 web   box_04bf35178985  running
 ```
@@ -159,8 +166,10 @@ The whole contract — request bodies, answers, error codes — is written
 down in [`api/openapi.yaml`](api/openapi.yaml), and a test keeps that file
 and the server in step.
 
-The `/api/v1` prefix is optional, so `--endpoint http://127.0.0.1:8080`
-works too.
+The `/api/v1` prefix is optional on the client's endpoint:
+`--endpoint http://127.0.0.1:8080` and
+`--endpoint http://127.0.0.1:8080/api/v1` are the same platform. The
+client adds the prefix when it is missing.
 
 **Flags:**
 
@@ -223,8 +232,15 @@ unless you know what you are doing.
 
 ## Commands
 
+`tnt --help` lists the groups, not every command. Each group explains
+itself — `tnt box --help` — and each command explains its own flags —
+`tnt box create --help`.
+
 ```
-tnt auth login [--token <token>]   Log in. Without --token the platform issues a token.
+tnt auth login [--token <token>] [--endpoint <url>]
+                                    Log in. Without --token the platform
+                                    issues a token; the endpoint is
+                                    remembered for later commands.
 tnt auth whoami                    Show the account behind the stored token.
 tnt auth logout                    Revoke the certificates and remove the stored token.
 tnt box create <box>                Create a sandbox (the platform picks the fleet).
@@ -1177,11 +1193,12 @@ Service tnt-fleet started (pid=88169, log: /root/.config/tnt/services/tnt-fleet.
 ```
 
 The service needs a platform endpoint — it is a separate process, so it
-cannot start a platform inside itself and expect it to stay:
+cannot start a platform inside itself and expect it to stay. Log in to the
+platform first (the endpoint is remembered), or set `$TNT_BASE_URL`:
 
 ```
 $ tnt fleet service install
-tnt fleet service install: the fleet node needs a platform endpoint — pass --endpoint or set TNT_BASE_URL
+tnt fleet service install: the fleet node needs a platform endpoint — log in with `tnt auth login --endpoint <url>` or set TNT_BASE_URL
 ```
 
 ## Services
@@ -1488,7 +1505,7 @@ lingua franca.
 
 | Flag | Meaning |
 |---|---|
-| `--endpoint <url>` | Platform API base URL. Empty: run a platform in this process |
+| `--endpoint <url>` | The platform to log in to (`tnt auth login` only; remembered afterwards). Empty: run a platform in this process |
 | `--gateway <addr>` | Gateway address. Empty: run a gateway in this process |
 | `--token <token>` | Token to use instead of the stored one — `tnt auth` only |
 | `--output <text\|json>` | Output format (default `text`) |
@@ -1522,7 +1539,7 @@ Environment:
 | Variable | Meaning |
 |---|---|
 | `TNT_CONFIG_DIR` | Directory holding `credentials.json`, `state.json`, `pki/` and `services/` |
-| `TNT_BASE_URL` | Same as `--endpoint` |
+| `TNT_BASE_URL` | The platform to talk to, instead of the stored one (unattended runs) |
 | `TNT_GATEWAY` | Same as `--gateway` |
 | `TNT_TOKEN` | Token to use instead of the stored one |
 | `TNT_FLEET_DIR` | Same as `--fleet-dir` |
