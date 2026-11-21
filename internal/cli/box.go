@@ -338,7 +338,7 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 		reportAPIError(env, "tnt box port-forward", err)
 		return ExitError
 	}
-	defer conn.client.DeletePublish(ctx, publish.ID)
+	defer conn.client.DeletePublish(ctx, name, publish.ID)
 
 	dialer, cleanup, err := g.openTunnel(ctx, env, conn, g.gatewayAddress(publish.Gateway))
 	if err != nil {
@@ -447,7 +447,7 @@ func boxSSHProxy(ctx context.Context, g *globals, args []string, env *Env) int {
 		reportAPIError(env, "tnt box ssh-proxy", err)
 		return ExitError
 	}
-	defer platformConn.client.DeletePublish(ctx, publish.ID)
+	defer platformConn.client.DeletePublish(ctx, name, publish.ID)
 
 	dialer, cleanup, err := g.openTunnel(ctx, env, platformConn, g.gatewayAddress(publish.Gateway))
 	if err != nil {

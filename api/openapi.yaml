@@ -69,6 +69,8 @@ info:
     | `fleet_not_found` | 404 | No fleet of that name. |
     | `box_not_found` | 404 | No sandbox of that name. |
     | `node_not_found` | 404 | The machine is not in the fleet. |
+    | `account_not_found` | 404 | The account a member request names does not exist. |
+    | `member_not_found` | 404 | The account is not on the fleet's member list. |
     | `not_found` | 404 | No such endpoint. |
     | `method_not_allowed` | 405 | The endpoint exists, the method does not. |
     | `bad_request` | 400 | The request is not usable. |
@@ -357,8 +359,8 @@ paths:
       tags: [fleets]
       summary: Create a fleet
       description: |
-        A fleet is a pool of machines. The account that creates it owns it,
-        and only the owner may delete it.
+        A fleet is a pool of machines. It has no owner: it belongs to the
+        platform, and every administrator may manage it.
 
         Administrators only.
       requestBody:
@@ -395,12 +397,78 @@ paths:
                 $ref: "#/components/schemas/Error"
 
   /fleets/{name}:
+    get:
+      operationId: getFleet
+      tags: [fleets]
+      summary: One fleet
+      description: |
+        Administrators only.
+      parameters:
+        - $ref: "#/components/parameters/FleetName"
+      responses:
+        "200":
+          description: The fleet.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Fleet"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      operationId: updateFleet
+      tags: [fleets]
+      summary: Change a fleet's own properties
+      description: |
+        Today that is `public`: whether everybody may use the fleet.
+
+        Public is a property of the fleet, not a membership. It is a PATCH
+        on the fleet itself — there is no `join` verb, and no
+        `/fleets/{name}/join` path. The fleet keeps its member list either
+        way.
+
+        Administrators only.
+      parameters:
+        - $ref: "#/components/parameters/FleetName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                public:
+                  type: boolean
+                  description: Whether everybody may use the fleet.
+                  example: true
+            example:
+              public: true
+      responses:
+        "200":
+          description: The fleet, after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Fleet"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
     delete:
       operationId: deleteFleet
       tags: [fleets]
       summary: Delete a fleet
       description: |
-        Only the account that created the fleet may delete it.
+        Fleets have no owner: any administrator may delete any fleet.
 
         A fleet that still holds machines (`fleet_not_empty`) or sandboxes
         (`fleet_not_empty`) cannot be deleted — the machines have to leave
@@ -434,25 +502,108 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
-  /fleets/{name}/join:
-    post:
-      operationId: joinFleet
+  /fleets/{name}/members:
+    get:
+      operationId: listMembers
       tags: [fleets]
-      summary: Join a fleet
+      summary: The accounts on a fleet's member list
       description: |
-        The fleet has to be open for joining: public, or the account is on
-        its allow list.
+        Members are the ordinary accounts that may use the fleet. The list
+        is by account id; the login is resolved for display.
 
         Administrators only.
       parameters:
         - $ref: "#/components/parameters/FleetName"
       responses:
         "200":
-          description: The fleet, with the caller's access level.
+          description: The members.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemberList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    post:
+      operationId: addMember
+      tags: [fleets]
+      summary: Put an account on a fleet's member list
+      description: |
+        `tnt fleet join` is this call with the caller's own account: a
+        member of the collection, not a verb.
+
+        An empty `account` means the caller. Otherwise the account is named
+        by **id** — an id is the account's identity, and a login name can
+        name more than one account.
+
+        Adding an account that is already a member changes nothing.
+
+        Administrators only.
+      parameters:
+        - $ref: "#/components/parameters/FleetName"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                account:
+                  type: string
+                  description: |
+                    The account id. Empty means the caller — that is what
+                    `tnt fleet join` sends.
+                  example: u_6f54e07c
+            example:
+              account: ""
+      responses:
+        "201":
+          description: The fleet, with the member list changed.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Fleet"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /fleets/{name}/members/{id}:
+    delete:
+      operationId: removeMember
+      tags: [fleets]
+      summary: Take an account off a fleet's member list
+      description: |
+        Administrators only.
+      parameters:
+        - $ref: "#/components/parameters/FleetName"
+        - name: id
+          in: path
+          required: true
+          description: The account id.
+          schema:
+            type: string
+          example: u_6f54e07c
+      responses:
+        "200":
+          description: The account is off the list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed:
+                    type: string
+                    example: u_6f54e07c
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -525,12 +676,15 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
-  /fleets/{name}/nodes/{host}:
+  /fleets/{name}/nodes/{id}:
     delete:
       operationId: removeNode
       tags: [nodes]
       summary: Take a machine out of the fleet
       description: |
+        The machine is named by **id**, not by host: the id is the machine's
+        identity, and two machines may report the same host name.
+
         The machine leaves the pool: the platform forgets it. The sandboxes
         that ran on it keep their record — a workload does not vanish
         because its machine left.
@@ -538,13 +692,13 @@ paths:
         Administrators only.
       parameters:
         - $ref: "#/components/parameters/FleetName"
-        - name: host
+        - name: id
           in: path
           required: true
-          description: The machine's name.
+          description: The machine's id.
           schema:
             type: string
-          example: web-01
+          example: nod_647ca407b16c
       responses:
         "200":
           description: The machine has left.
@@ -556,7 +710,7 @@ paths:
                 properties:
                   removed:
                     type: string
-                    example: web-01
+                    example: nod_647ca407b16c
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -564,7 +718,28 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
-  /publishes:
+  /boxes/{name}/publishes:
+    get:
+      operationId: listPublishes
+      tags: [publishes]
+      summary: The caller's open publishes on a box
+      description: |
+        A publish is one client's way in, so the list is per account: two
+        clients asking for the same port hold two publishes.
+      parameters:
+        - $ref: "#/components/parameters/BoxName"
+      responses:
+        "200":
+          description: The open publishes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublishList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
     post:
       operationId: createPublish
       tags: [publishes]
@@ -575,30 +750,30 @@ paths:
         answers with a **name** — `<id>.tnthub.app` — which is what the
         client uses from then on.
 
+        A publish belongs to a box, so the collection lives under it. The
+        body only names the port inside the box.
+
         The name is per publish, not per box: two clients asking for the
         same port get two names, and one of them going away does not take
         the other one with it.
 
         The platform only answers once the machine has the port published:
         a name that leads nowhere is worse than no name at all.
+      parameters:
+        - $ref: "#/components/parameters/BoxName"
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [box, port]
+              required: [port]
               properties:
-                box:
-                  type: string
-                  description: The box's name.
-                  example: web
                 port:
                   type: integer
                   description: The port inside the box.
                   example: 22
             example:
-              box: web
               port: 22
       responses:
         "201":
@@ -627,15 +802,17 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
-  /publishes/{id}:
+  /boxes/{name}/publishes/{id}:
     delete:
       operationId: deletePublish
       tags: [publishes]
       summary: Close a publish
       description: |
         The machine stops publishing the port, and the name goes away with
-        it. Only the account that opened the publish may close it.
+        it. Only the account that opened the publish may close it, and the
+        box in the path has to be the one it opens.
       parameters:
+        - $ref: "#/components/parameters/BoxName"
         - name: id
           in: path
           required: true
@@ -657,8 +834,6 @@ paths:
                     example: pub-1a2b3c4d5e6f
         "401":
           $ref: "#/components/responses/Unauthenticated"
-        "403":
-          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -866,25 +1041,21 @@ components:
         name:
           type: string
           example: team
-        owner:
-          type: string
-          description: The id of the account that created the fleet.
-          example: u_6f54e07c
-        owner_login:
-          type: string
-          example: joshua
         access:
           type: string
           description: |
-            How the caller may use this fleet: `owner`, `member`,
-            `whitelist` or `public`.
-          enum: [owner, member, whitelist, public]
+            How the caller may use this fleet: `member` (on the member
+            list), `public` (everybody) or `administrator` (every
+            administrator may use every fleet — fleets have no owner).
+          enum: [member, public, administrator]
         public:
           type: boolean
-          description: Whether everybody may use the fleet.
+          description: |
+            Whether everybody may use the fleet. It is a property of the
+            fleet, changed with `PATCH /fleets/{name}`.
         members:
           type: integer
-          description: How many accounts joined the fleet.
+          description: How many accounts are on the fleet's member list.
         boxes:
           type: integer
           description: How many sandboxes the fleet holds.
@@ -903,6 +1074,30 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Fleet"
+
+    Member:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+          description: The account id — the identity, and what the list stores.
+          example: u_6f54e07c
+        login:
+          type: string
+          description: |
+            The account's login, for display. Empty when the id no longer
+            names an account.
+          example: joshua
+
+    MemberList:
+      type: object
+      required: [members]
+      properties:
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/Member"
 
     Node:
       type: object
@@ -969,6 +1164,15 @@ components:
           type: string
           description: ready once the machine has the port published.
           example: ready
+
+    PublishList:
+      type: object
+      required: [publishes]
+      properties:
+        publishes:
+          type: array
+          items:
+            $ref: "#/components/schemas/Publish"
 
     Error:
       type: object

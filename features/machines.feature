@@ -31,7 +31,7 @@
   场景: 普通用户的沙箱列表里没有机群也没有机器
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
-    并且 管理员把机群 team 的白名单设为 token tok_other
+    并且 管理员把 token tok_other 加进机群 team
     并且 另一个账号创建了沙箱 theirs
     当 我用另一个 token 执行 "tnt box list"
     那么 退出码应该是 0

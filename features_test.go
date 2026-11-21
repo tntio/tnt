@@ -96,9 +96,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.lastPath = r.URL.Path
 	f.mu.Unlock()
 
-	// A publish is the way into a port: the platform answers with a
-	// name and the gateway the machine published to.
-	if r.URL.Path == "/publishes" && r.Method == http.MethodPost {
+	// A publish is the way into a port of a box, so it lives under the
+	// box: /boxes/<name>/publishes. The platform answers with a name and
+	// the gateway the machine published to.
+	if strings.HasSuffix(r.URL.Path, "/publishes") && r.Method == http.MethodPost {
 		f.mu.Lock()
 		gateway := f.gateway
 		f.mu.Unlock()
@@ -110,12 +111,18 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, body)
 			return
 		}
+		box := "web"
+		if i := strings.Index(r.URL.Path, "/boxes/"); i >= 0 {
+			if name := strings.TrimSuffix(r.URL.Path[i+len("/boxes/"):], "/publishes"); name != "" {
+				box = name
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprintf(w, `{"id":"pub-test","host":"pub-test.tnthub.app","box":"web","port":22,"gateway":%q,"state":"ready"}`, gateway)
+		fmt.Fprintf(w, `{"id":"pub-test","host":"pub-test.tnthub.app","box":%q,"port":22,"gateway":%q,"state":"ready"}`, box, gateway)
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, "/publishes/") && r.Method == http.MethodDelete {
+	if strings.Contains(r.URL.Path, "/publishes/") && r.Method == http.MethodDelete {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, `{"deleted":true}`)
@@ -1069,6 +1076,32 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
+		sc.Step(`^token (.*) 和 token (.*) 是两个账号$`, func(ctx context.Context, one, two string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			// A token is an account. Two tokens are two accounts, even
+			// when the same person opened both: login and email are
+			// display names, and only the id is identity.
+			db := store.NewStore(st.statePath)
+			first, err := db.EnsureUserForToken(one)
+			if err != nil {
+				return ctx, err
+			}
+			second, err := db.EnsureUserForToken(two)
+			if err != nil {
+				return ctx, err
+			}
+
+			if first.ID == second.ID {
+				return ctx, fmt.Errorf("two tokens share the account %q", first.ID)
+			}
+			if first.Login != second.Login || first.Email != second.Email {
+				return ctx, fmt.Errorf("the two accounts should share a display name: (%q, %q) vs (%q, %q)",
+					first.Login, first.Email, second.Login, second.Email)
+			}
+			return ctx, nil
+		})
+
 		sc.Step(`^状态文件 (.*) 里有账号$`, func(ctx context.Context, path string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 
@@ -1286,7 +1319,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
-		sc.Step(`^管理员把机群 (.*) 的白名单设为 token (.*)$`, func(ctx context.Context, name, token string) (context.Context, error) {
+		sc.Step(`^管理员把 token (.*) 加进机群 (.*)$`, func(ctx context.Context, token, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			// The platform only knows the tokens it issued, so the
 			// account has to exist before it can be put on a list.
@@ -1294,8 +1327,9 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 				return ctx, err
 			}
 
-			// The allow list holds account ids, and the token is how a
-			// scenario names an account.
+			// The member list holds account ids, and the token is how a
+			// scenario names an account. Members are managed by an
+			// administrator, which is the move being made here.
 			var userID string
 			err := editState(st.statePath, func(state *stateFile) {
 				for _, u := range state.Users {
@@ -1310,7 +1344,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 					if state.Fleets[i].Name != name {
 						continue
 					}
-					state.Fleets[i].AllowedUsers = append(state.Fleets[i].AllowedUsers, userID)
+					state.Fleets[i].Members = append(state.Fleets[i].Members, userID)
 				}
 			})
 			if err != nil {

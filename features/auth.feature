@@ -79,6 +79,11 @@
     那么 退出码应该是 0
     并且 输出应该包含当前系统用户
 
+  场景: 同一个系统用户的 token 是两个账号
+    假如 平台认识这个 token tok_aaa
+    并且 平台认识这个 token tok_bbb
+    那么 token tok_aaa 和 token tok_bbb 是两个账号
+
   场景: 邮箱里不带 Windows 的域名前缀
     假如 我已经登录了 token tok_abc
     当 我执行 "tnt auth whoami"

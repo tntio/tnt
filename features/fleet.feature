@@ -32,7 +32,7 @@
     并且 输出应该包含 NAME
     并且 输出应该包含 ACCESS
     并且 输出应该包含 team
-    并且 输出应该包含 owner
+    并且 输出应该包含 administrator
 
   场景: 没有机群时列出空列表
     假如 我已经登录了 token tok_abc
@@ -64,13 +64,14 @@
     那么 退出码应该是 1
     并且 错误输出应该包含 still holds
 
-  场景: 管理员也不能删除别人的机群
+  场景: 任何管理员都能删除机群
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
+    当 我把机器移出机群 team
     并且 管理员把账号 token tok_other 设置成管理员
     当 我用另一个 token 执行 "tnt fleet delete team"
-    那么 退出码应该是 1
-    并且 错误输出应该包含 not allowed to delete
+    那么 退出码应该是 0
+    并且 输出应该包含 Fleet team deleted
 
   场景: 普通用户不能建机群
     假如 我已经登录了 token tok_abc
@@ -107,22 +108,22 @@
     那么 退出码应该是 0
     并且 输出应该包含 Joined fleet team
 
-  场景: 别人的机群不能加入
+  场景: 另一个管理员也能加入
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
     并且 管理员把账号 token tok_other 设置成管理员
     当 我用另一个 token 执行 "tnt fleet join team"
-    那么 退出码应该是 1
-    并且 错误输出应该包含 is not yours to join
+    那么 退出码应该是 0
+    并且 输出应该包含 Joined fleet team
 
-  场景: 公开的机群也不能加入
+  场景: 公开的机群也能加入
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
     并且 管理员把机群 team 设置成公开
     并且 管理员把账号 token tok_other 设置成管理员
     当 我用另一个 token 执行 "tnt fleet join team"
-    那么 退出码应该是 1
-    并且 错误输出应该包含 is not yours to join
+    那么 退出码应该是 0
+    并且 输出应该包含 Joined fleet team
 
   场景: 公开的机群只给使用权
     假如 我已经登录了 token tok_abc
@@ -137,16 +138,16 @@
   场景: 管理员把机群开放给指定用户
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
-    并且 管理员把机群 team 的白名单设为 token tok_other
+    并且 管理员把 token tok_other 加进机群 team
     当 我用另一个 token 执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
     并且 输出不应该包含 fleet=
 
-  场景: 白名单给使用权不给管理员身份
+  场景: 成员给使用权不给管理员身份
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
-    并且 管理员把机群 team 的白名单设为 token tok_other
+    并且 管理员把 token tok_other 加进机群 team
     当 我用另一个 token 执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
@@ -155,11 +156,11 @@
     那么 退出码应该是 2
     并且 错误输出应该包含 unknown command "fleet"
 
-  场景: 白名单里的用户能删除机群里的沙箱
+  场景: 成员能删除机群里的沙箱
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
     并且 我已经创建了沙箱 web
-    并且 管理员把机群 team 的白名单设为 token tok_other
+    并且 管理员把 token tok_other 加进机群 team
     当 我用另一个 token 执行 "tnt box delete web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web deleted
@@ -170,4 +171,4 @@
     当 我执行 "tnt fleet list --json"
     那么 退出码应该是 0
     并且 输出应该包含 "name": "team"
-    并且 输出应该包含 "access": "owner"
+    并且 输出应该包含 "access": "administrator"

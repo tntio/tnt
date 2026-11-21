@@ -70,6 +70,12 @@ const (
 	CodeFleetNotEmpty = "fleet_not_empty"
 	// CodeNodeNotFound means the machine is not in the fleet.
 	CodeNodeNotFound = "node_not_found"
+	// CodeAccountNotFound means the account named in a member request does
+	// not exist.
+	CodeAccountNotFound = "account_not_found"
+	// CodeMemberNotFound means the account is not on the fleet's member
+	// list.
+	CodeMemberNotFound = "member_not_found"
 	// CodeNoNode means the fleet has no machine to run the box on.
 	CodeNoNode = "no_node"
 	// CodeNoFleet means the caller may use no fleet at all. Only an

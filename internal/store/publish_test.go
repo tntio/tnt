@@ -161,3 +161,44 @@ func TestPublishName_是域名(t *testing.T) {
 		t.Errorf("PublishName = %q, want %q", name, "pub-1a2b3c.tnthub.app")
 	}
 }
+
+func TestListPublishes_只列这个箱子的(t *testing.T) {
+	backend := setupPublish(t)
+	ctx := context.Background()
+
+	port80, err := backend.CreatePublish(ctx, "web", 80)
+	if err != nil {
+		t.Fatalf("CreatePublish failed: %v", err)
+	}
+	port22, err := backend.CreatePublish(ctx, "web", 22)
+	if err != nil {
+		t.Fatalf("CreatePublish failed: %v", err)
+	}
+
+	publishes, err := backend.ListPublishes(ctx, "web")
+	if err != nil {
+		t.Fatalf("ListPublishes failed: %v", err)
+	}
+	if len(publishes) != 2 {
+		t.Fatalf("publishes = %v, want 2", publishes)
+	}
+	if publishes[0].Port != 22 || publishes[1].Port != 80 {
+		t.Errorf("ports = %d, %d, want 22 then 80", publishes[0].Port, publishes[1].Port)
+	}
+	if publishes[0].Host != PublishName(port22.ID) {
+		t.Errorf("Host = %q, want %q", publishes[0].Host, PublishName(port22.ID))
+	}
+	_ = port80
+}
+
+func TestListPublishes_箱子不存在(t *testing.T) {
+	backend := setupPublish(t)
+
+	_, err := backend.ListPublishes(context.Background(), "ghost")
+	if err == nil {
+		t.Fatal("listing publishes of a box that does not exist should have failed")
+	}
+	if fault, ok := api.AsFault(err); !ok || fault.Code != api.CodeBoxNotFound {
+		t.Errorf("error = %v, want a box_not_found fault", err)
+	}
+}

@@ -37,14 +37,24 @@ import (
 
 // User is a local account.
 //
+// Only the id is identity. The login is the OS user name captured when the
+// token was first seen, and the email is derived from it; both are display
+// names, and neither is unique. Two tokens opened by the same person are
+// two accounts that share a login and an email — which is what makes a
+// second account possible at all, and why nothing may be keyed by either.
+//
 // Admin marks the accounts that may run the platform's administrative
 // commands — the fleet ones. An administrator is appointed by editing the
 // state file, which is what an operator will do in the database it will
 // become.
 type User struct {
-	ID    string `json:"id"`
+	// ID is the account's identity, derived from the token.
+	ID string `json:"id"`
+	// Login is the display name: the OS user name at first use.
 	Login string `json:"login"`
+	// Email is the display address, `<login>@tnthub.local`.
 	Email string `json:"email"`
+	// Token is the credential that names the account.
 	Token string `json:"token"`
 	// Admin says whether the account is an administrator. The field is
 	// always written, so an operator can see it and flip it.

@@ -19,6 +19,8 @@
 //	DELETE /api/v1/auth/certificates  revoke the certificates the token bought
 //	GET    /api/v1/boxes              the boxes you own
 //	POST   /api/v1/boxes             create a box
+//	POST   /api/v1/boxes/{name}/publishes   open a way into a port
+//	GET    /api/v1/fleets/...         fleets, their members and nodes
 //
 // The /api/v1 prefix is optional, so both
 //
@@ -318,10 +320,6 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.createFleet(w, r)
 	case strings.HasPrefix(path, "/fleets/"):
 		s.routeFleet(w, r, strings.TrimPrefix(path, "/fleets/"))
-	case path == "/publishes" && r.Method == http.MethodPost:
-		s.createPublish(w, r)
-	case strings.HasPrefix(path, "/publishes/"):
-		s.routePublish(w, r, strings.TrimPrefix(path, "/publishes/"))
 	case path == "/nodes/connect" && r.Method == http.MethodGet:
 		s.hub.ServeHTTP(w, r)
 	default:
@@ -331,34 +329,39 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 }
 
 // routeBox handles the paths under /boxes.
+//
+// A publish is a way into a box's port, so the collection lives under the
+// box: `/boxes/{name}/publishes`.
 func (s *Server) routeBox(w http.ResponseWriter, r *http.Request, rest string) {
-	if strings.Contains(rest, "/") {
+	parts := strings.Split(rest, "/")
+	if len(parts) == 0 || parts[0] == "" {
 		writeError(r, w, http.StatusNotFound, "not_found",
 			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
 		return
 	}
-	switch {
-	case r.Method == http.MethodDelete:
-		s.deleteBox(w, r, rest)
-	default:
-		writeError(r, w, http.StatusMethodNotAllowed, "method_not_allowed",
-			fmt.Sprintf("%s is not allowed on %s", r.Method, r.URL.Path))
+	name, err := url.PathUnescape(parts[0])
+	if err != nil {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "the box name is not valid")
+		return
 	}
-}
 
-// routePublish handles the paths under /publishes.
-func (s *Server) routePublish(w http.ResponseWriter, r *http.Request, rest string) {
-	if strings.Contains(rest, "/") {
+	switch {
+	case len(parts) == 1 && r.Method == http.MethodDelete:
+		s.deleteBox(w, r, name)
+	case len(parts) == 2 && parts[1] == "publishes" && r.Method == http.MethodGet:
+		s.listPublishes(w, r, name)
+	case len(parts) == 2 && parts[1] == "publishes" && r.Method == http.MethodPost:
+		s.createPublish(w, r, name)
+	case len(parts) == 3 && parts[1] == "publishes" && r.Method == http.MethodDelete:
+		id, err := url.PathUnescape(parts[2])
+		if err != nil {
+			writeError(r, w, http.StatusBadRequest, "bad_request", "the publish id is not valid")
+			return
+		}
+		s.deletePublish(w, r, name, id)
+	default:
 		writeError(r, w, http.StatusNotFound, "not_found",
 			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
-		return
-	}
-	switch {
-	case r.Method == http.MethodDelete:
-		s.deletePublish(w, r, rest)
-	default:
-		writeError(r, w, http.StatusMethodNotAllowed, "method_not_allowed",
-			fmt.Sprintf("%s is not allowed on %s", r.Method, r.URL.Path))
 	}
 }
 
@@ -377,21 +380,34 @@ func (s *Server) routeFleet(w http.ResponseWriter, r *http.Request, rest string)
 	}
 
 	switch {
+	case len(parts) == 1 && r.Method == http.MethodGet:
+		s.getFleet(w, r, name)
+	case len(parts) == 1 && r.Method == http.MethodPatch:
+		s.updateFleet(w, r, name)
 	case len(parts) == 1 && r.Method == http.MethodDelete:
 		s.deleteFleet(w, r, name)
-	case len(parts) == 2 && parts[1] == "join" && r.Method == http.MethodPost:
-		s.joinFleet(w, r, name)
+	case len(parts) == 2 && parts[1] == "members" && r.Method == http.MethodGet:
+		s.listMembers(w, r, name)
+	case len(parts) == 2 && parts[1] == "members" && r.Method == http.MethodPost:
+		s.addMember(w, r, name)
+	case len(parts) == 3 && parts[1] == "members" && r.Method == http.MethodDelete:
+		account, err := url.PathUnescape(parts[2])
+		if err != nil {
+			writeError(r, w, http.StatusBadRequest, "bad_request", "the account id is not valid")
+			return
+		}
+		s.removeMember(w, r, name, account)
 	case len(parts) == 2 && parts[1] == "nodes" && r.Method == http.MethodGet:
 		s.listNodes(w, r, name)
 	case len(parts) == 2 && parts[1] == "nodes" && r.Method == http.MethodPost:
 		s.registerNode(w, r, name)
 	case len(parts) == 3 && parts[1] == "nodes" && r.Method == http.MethodDelete:
-		host, err := url.PathUnescape(parts[2])
+		nodeID, err := url.PathUnescape(parts[2])
 		if err != nil {
-			writeError(r, w, http.StatusBadRequest, "bad_request", "the machine name is not valid")
+			writeError(r, w, http.StatusBadRequest, "bad_request", "the machine id is not valid")
 			return
 		}
-		s.removeNode(w, r, name, host)
+		s.removeNode(w, r, name, nodeID)
 	default:
 		writeError(r, w, http.StatusNotFound, "not_found",
 			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
@@ -705,7 +721,7 @@ func (s *Server) createFleet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, fleet)
 }
 
-// deleteFleet deletes a fleet the caller owns.
+// deleteFleet deletes a fleet.
 func (s *Server) deleteFleet(w http.ResponseWriter, r *http.Request, name string) {
 	token, ok := s.requireToken(w, r)
 	if !ok {
@@ -726,8 +742,8 @@ func (s *Server) deleteFleet(w http.ResponseWriter, r *http.Request, name string
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": name})
 }
 
-// joinFleet joins the caller to a fleet.
-func (s *Server) joinFleet(w http.ResponseWriter, r *http.Request, name string) {
+// getFleet answers with one fleet.
+func (s *Server) getFleet(w http.ResponseWriter, r *http.Request, name string) {
 	token, ok := s.requireToken(w, r)
 	if !ok {
 		return
@@ -740,7 +756,7 @@ func (s *Server) joinFleet(w http.ResponseWriter, r *http.Request, name string) 
 	noteUser(r, user.Login)
 
 	backend := store.NewBackend(s.store, token)
-	fleet, err := backend.JoinFleet(r.Context(), name)
+	fleet, err := backend.GetFleet(r.Context(), name)
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -748,8 +764,51 @@ func (s *Server) joinFleet(w http.ResponseWriter, r *http.Request, name string) 
 	writeJSON(w, http.StatusOK, fleet)
 }
 
-// removeNode takes a machine out of a fleet.
-func (s *Server) removeNode(w http.ResponseWriter, r *http.Request, fleet, host string) {
+// updateFleet changes a fleet's own properties.
+//
+// Today that is `public`: whether everybody may use the fleet. It is a
+// property of the fleet, not a membership, so this is a PATCH on the fleet
+// itself — there is no `join` verb.
+func (s *Server) updateFleet(w http.ResponseWriter, r *http.Request, name string) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	var body struct {
+		Public *bool `json:"public"`
+	}
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "could not read the request body")
+		return
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "the request body is not valid JSON")
+		return
+	}
+	if body.Public == nil {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "the request names no fleet property to change")
+		return
+	}
+
+	backend := store.NewBackend(s.store, token)
+	fleet, err := backend.SetFleetPublic(r.Context(), name, *body.Public)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, fleet)
+}
+
+// listMembers answers with the accounts on a fleet's member list.
+func (s *Server) listMembers(w http.ResponseWriter, r *http.Request, name string) {
 	token, ok := s.requireToken(w, r)
 	if !ok {
 		return
@@ -762,11 +821,100 @@ func (s *Server) removeNode(w http.ResponseWriter, r *http.Request, fleet, host 
 	noteUser(r, user.Login)
 
 	backend := store.NewBackend(s.store, token)
-	if err := backend.RemoveNode(r.Context(), fleet, host); err != nil {
+	members, err := backend.ListMembers(r.Context(), name)
+	if err != nil {
 		writeFault(r, w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"removed": host})
+	if members == nil {
+		members = []api.Member{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"members": members})
+}
+
+// addMember puts an account on a fleet's member list.
+//
+// An empty account means the caller. That is how `tnt fleet join` is
+// spelled in the API: a member of the collection, not a verb.
+func (s *Server) addMember(w http.ResponseWriter, r *http.Request, name string) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	var body struct {
+		Account string `json:"account"`
+	}
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "could not read the request body")
+		return
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			writeError(r, w, http.StatusBadRequest, "bad_request", "the request body is not valid JSON")
+			return
+		}
+	}
+
+	backend := store.NewBackend(s.store, token)
+	fleet, err := backend.AddMember(r.Context(), name, body.Account)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, fleet)
+}
+
+// removeMember takes an account off a fleet's member list.
+func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, name, account string) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	backend := store.NewBackend(s.store, token)
+	if err := backend.RemoveMember(r.Context(), name, account); err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"removed": account})
+}
+
+// removeNode takes a machine out of a fleet.
+//
+// The machine is named by id: the id is its identity, and two machines may
+// report the same host name.
+func (s *Server) removeNode(w http.ResponseWriter, r *http.Request, fleet, nodeID string) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	backend := store.NewBackend(s.store, token)
+	if err := backend.RemoveNode(r.Context(), fleet, nodeID); err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"removed": nodeID})
 }
 
 // listNodes answers with the machines serving a fleet.

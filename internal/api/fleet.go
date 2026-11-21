@@ -12,23 +12,20 @@ import (
 // Fleet is a group of sandboxes.
 //
 // A box always lives in exactly one fleet. The fleet decides who may
-// create boxes in it — its owner, its members, everybody if it is public,
-// and the users on its allow list.
+// create boxes in it: its members, everybody when it is public, and every
+// administrator. It has no owner — fleets are the platform's
+// administrative layer, and any administrator manages them.
 type Fleet struct {
 	// ID is the fleet's identifier.
 	ID string `json:"id"`
 	// Name is the fleet's name, unique across the platform.
 	Name string `json:"name"`
-	// Owner is the id of the account that created the fleet.
-	Owner string `json:"owner"`
-	// OwnerLogin is the owner's login name, for display.
-	OwnerLogin string `json:"owner_login,omitempty"`
-	// Access says how the caller may use this fleet: "owner", "member",
-	// "whitelist" or "public".
+	// Access says how the caller may use this fleet: "member", "public"
+	// or "administrator".
 	Access string `json:"access"`
 	// Public reports whether everybody may use the fleet.
 	Public bool `json:"public"`
-	// Members is the number of accounts that joined the fleet.
+	// Members is the number of accounts on the fleet's member list.
 	Members int `json:"members"`
 	// Boxes is the number of sandboxes in the fleet.
 	Boxes int `json:"boxes"`
@@ -36,6 +33,15 @@ type Fleet struct {
 	Nodes int `json:"nodes"`
 	// CreatedAt is when the fleet was created.
 	CreatedAt string `json:"created_at,omitempty"`
+}
+
+// Member is an account on a fleet's member list.
+type Member struct {
+	// ID is the account id — the identity, and what the list stores.
+	ID string `json:"id"`
+	// Login is the account's login name, for display. It is empty when
+	// the id no longer names an account.
+	Login string `json:"login,omitempty"`
 }
 
 // Node is a machine that serves a fleet.
@@ -54,14 +60,14 @@ type Node struct {
 
 // Fleet access levels, as the platform reports them.
 const (
-	// AccessOwner means the caller created the fleet.
-	AccessOwner = "owner"
-	// AccessMember means the caller joined the fleet.
+	// AccessMember means the caller is on the fleet's member list.
 	AccessMember = "member"
-	// AccessWhitelist means the caller is on the fleet's allow list.
-	AccessWhitelist = "whitelist"
 	// AccessPublic means the fleet is open to everybody.
 	AccessPublic = "public"
+	// AccessAdmin means the caller may use the fleet because it is an
+	// administrator. Fleets have no owner, and administrators can use
+	// every fleet.
+	AccessAdmin = "administrator"
 )
 
 // CreateFleet creates a fleet owned by the current account.
@@ -129,16 +135,90 @@ func decodeFleets(raw json.RawMessage) ([]Fleet, error) {
 // Only the account that created a fleet may delete it; everybody else who
 // can use the fleet may still create and delete boxes in it.
 func (c *Client) DeleteFleet(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodDelete, fleetPath(pathDeleteFleet, name), nil, nil)
+	return c.do(ctx, http.MethodDelete, fleetPath(pathFleet, name), nil, nil)
 }
 
-// JoinFleet joins the current account to a fleet.
+// AddFleetMember puts an account on a fleet's member list.
 //
-// The fleet must be open for joining: public, or the account is on its
-// allow list.
-func (c *Client) JoinFleet(ctx context.Context, name string) (*Fleet, error) {
+// An empty account adds the caller — that is `tnt fleet join`. Otherwise
+// the account is named by id.
+func (c *Client) AddFleetMember(ctx context.Context, fleet, account string) (*Fleet, error) {
+	body, err := json.Marshal(map[string]string{"account": account})
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+
 	var f Fleet
-	if err := c.do(ctx, http.MethodPost, fleetPath(pathJoinFleet, name), nil, &f); err != nil {
+	if err := c.do(ctx, http.MethodPost, fleetPath(pathFleetMembers, fleet), body, &f); err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// RemoveFleetMember takes an account off a fleet's member list.
+func (c *Client) RemoveFleetMember(ctx context.Context, fleet, account string) error {
+	return c.do(ctx, http.MethodDelete, fleetPath(pathFleetMember, fleet, account), nil, nil)
+}
+
+// ListFleetMembers returns the accounts on a fleet's member list.
+func (c *Client) ListFleetMembers(ctx context.Context, fleet string) ([]Member, error) {
+	var raw json.RawMessage
+	if err := c.do(ctx, http.MethodGet, fleetPath(pathFleetMembers, fleet), nil, &raw); err != nil {
+		return nil, err
+	}
+
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return []Member{}, nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var members []Member
+		if err := json.Unmarshal(raw, &members); err != nil {
+			return nil, fmt.Errorf("decode member list: %w", err)
+		}
+		if members == nil {
+			return []Member{}, nil
+		}
+		return members, nil
+	}
+
+	var env struct {
+		Members []Member `json:"members"`
+		Items   []Member `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, fmt.Errorf("decode member list: %w", err)
+	}
+	switch {
+	case env.Members != nil:
+		return env.Members, nil
+	case env.Items != nil:
+		return env.Items, nil
+	}
+	return []Member{}, nil
+}
+
+// SetFleetPublic opens or closes a fleet to everybody.
+//
+// Public is a property of the fleet, not a membership: the fleet keeps its
+// member list either way.
+func (c *Client) SetFleetPublic(ctx context.Context, fleet string, public bool) (*Fleet, error) {
+	body, err := json.Marshal(map[string]bool{"public": public})
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+
+	var f Fleet
+	if err := c.do(ctx, http.MethodPatch, fleetPath(pathFleet, fleet), body, &f); err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// GetFleet returns one fleet.
+func (c *Client) GetFleet(ctx context.Context, fleet string) (*Fleet, error) {
+	var f Fleet
+	if err := c.do(ctx, http.MethodGet, fleetPath(pathFleet, fleet), nil, &f); err != nil {
 		return nil, err
 	}
 	return &f, nil
@@ -162,9 +242,10 @@ func (c *Client) RegisterNode(ctx context.Context, fleet, host string) (*Node, e
 }
 
 // RemoveNode takes a machine out of a fleet.
-func (c *Client) RemoveNode(ctx context.Context, fleet, host string) error {
-	path := fleetPath(pathFleetNodes, fleet) + "/" + url.PathEscape(host)
-	return c.do(ctx, http.MethodDelete, path, nil, nil)
+//
+// The machine is named by id: two machines may report the same host name.
+func (c *Client) RemoveNode(ctx context.Context, fleet, nodeID string) error {
+	return c.do(ctx, http.MethodDelete, fleetPath(pathFleetNode, fleet, nodeID), nil, nil)
 }
 
 // ListNodes returns the machines serving a fleet.
@@ -205,7 +286,11 @@ func (c *Client) ListNodes(ctx context.Context, fleet string) ([]Node, error) {
 	return []Node{}, nil
 }
 
-// fleetPath fills a fleet path template with an escaped fleet name.
-func fleetPath(format, name string) string {
-	return fmt.Sprintf(format, url.PathEscape(name))
+// fleetPath fills a fleet path template with escaped path segments.
+func fleetPath(format string, args ...string) string {
+	escaped := make([]any, len(args))
+	for i, arg := range args {
+		escaped[i] = url.PathEscape(arg)
+	}
+	return fmt.Sprintf(format, escaped...)
 }

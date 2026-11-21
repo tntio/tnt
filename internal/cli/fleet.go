@@ -12,8 +12,9 @@ import (
 // runFleet dispatches the fleet subcommands.
 //
 // A fleet is a group of sandboxes. It is also the unit of access: the
-// accounts that may use a fleet may create and delete boxes in it, and
-// only the account that created it may delete the fleet itself.
+// accounts on its member list — and everybody, when it is public — may
+// create and delete boxes in it. A fleet has no owner: it belongs to the
+// platform, and every administrator manages it.
 //
 // The whole group belongs to administrators, and Run only gets here for
 // one: for anybody else `tnt fleet` is an unknown command.
@@ -161,19 +162,16 @@ func fleetList(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 
 	// NODES is the size of the pool — the machines serving it — and
-	// BOXES is the work running on them.
+	// BOXES is the work running on them. There is no owner column: a
+	// fleet belongs to the platform, and every administrator manages it.
 	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tID\tOWNER\tACCESS\tNODES\tBOXES")
+	fmt.Fprintln(w, "NAME\tID\tACCESS\tMEMBERS\tNODES\tBOXES")
 	for _, f := range fleets {
-		owner := f.OwnerLogin
-		if owner == "" {
-			owner = f.Owner
-		}
 		access := f.Access
 		if access == "" {
 			access = "unknown"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%d\n", f.Name, f.ID, owner, access, f.Nodes, f.Boxes)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%d\n", f.Name, f.ID, access, f.Members, f.Nodes, f.Boxes)
 	}
 	if err := w.Flush(); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet list: %v\n", err)
@@ -182,7 +180,7 @@ func fleetList(ctx context.Context, g *globals, args []string, env *Env) int {
 	return ExitOK
 }
 
-// fleetDelete deletes a fleet the current account owns.
+// fleetDelete deletes a fleet.
 func fleetDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet delete: %v\n", err)
@@ -250,7 +248,9 @@ func fleetJoin(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	defer conn.close()
 
-	fleet, err := conn.client.JoinFleet(ctx, args[0])
+	// Joining is adding yourself to the fleet's member list: a member of
+	// the collection, not a verb.
+	fleet, err := conn.client.AddFleetMember(ctx, args[0], "")
 	if err != nil {
 		reportAPIError(env, "tnt fleet join", err)
 		return ExitError

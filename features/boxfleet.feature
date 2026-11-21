@@ -62,11 +62,20 @@
   场景: 普通用户不选机群，平台替他选
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
-    并且 管理员把机群 team 的白名单设为 token tok_other
+    并且 管理员把 token tok_other 加进机群 team
     当 我用另一个 token 执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
     并且 输出不应该包含 fleet=
+
+  场景: 不同账号可以有同名沙箱
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 管理员把 token tok_other 加进机群 team
+    并且 我已经创建了沙箱 web
+    当 我用另一个 token 执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
 
   场景: 沙箱列表里有机群这一列
     假如 我已经登录了 token tok_abc
@@ -80,7 +89,7 @@
   场景: 普通用户的沙箱列表里没有机群
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
-    并且 管理员把机群 team 的白名单设为 token tok_other
+    并且 管理员把 token tok_other 加进机群 team
     并且 另一个账号创建了沙箱 theirs
     当 我用另一个 token 执行 "tnt box list"
     那么 退出码应该是 0

@@ -2,9 +2,9 @@ package platform
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
-	"strings"
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/store"
@@ -19,7 +19,7 @@ import (
 // The name is per publish, not per box: two clients asking for the same
 // port get two names, and one of them going away does not take the other
 // one with it.
-func (s *Server) createPublish(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName string) {
 	token, ok := s.requireToken(w, r)
 	if !ok {
 		return
@@ -31,9 +31,9 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request) {
 	}
 	noteUser(r, user.Login)
 
+	// The box is in the path; the body only says which port inside it.
 	var body struct {
-		Box  string `json:"box"`
-		Port int    `json:"port"`
+		Port int `json:"port"`
 	}
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -46,10 +46,6 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if strings.TrimSpace(body.Box) == "" {
-		writeError(r, w, http.StatusBadRequest, "bad_request", "the box name is required")
-		return
-	}
 	if body.Port < 1 || body.Port > 65535 {
 		writeError(r, w, http.StatusBadRequest, "bad_request",
 			"the port is required — it is the port inside the box")
@@ -57,7 +53,7 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request) {
 	}
 
 	backend := store.NewBackend(s.store, token)
-	publish, err := backend.CreatePublish(r.Context(), body.Box, body.Port)
+	publish, err := backend.CreatePublish(r.Context(), boxName, body.Port)
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -66,7 +62,7 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request) {
 	// Tell the machine to publish it, and wait for it to say it has. A
 	// name that leads nowhere is worse than no name at all, so the
 	// publish is only handed out once the tunnel is open.
-	if err := s.hub.Assign(publish.Node, publish.ID, body.Box, publish.Port); err != nil {
+	if err := s.hub.Assign(publish.Node, publish.ID, boxName, publish.Port); err != nil {
 		backend.DeletePublish(r.Context(), publish.ID)
 		writeFault(r, w, err)
 		return
@@ -75,17 +71,18 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, api.Publish{
 		ID:      publish.ID,
 		Host:    store.PublishName(publish.ID),
-		Box:     body.Box,
+		Box:     boxName,
 		Port:    publish.Port,
 		Gateway: s.hub.gateway(),
 		State:   api.PublishReady,
 	})
 }
 
-// deletePublish closes a publish.
+// listPublishes answers with the caller's open publishes on a box.
 //
-// The machine stops publishing the port, and the name goes away with it.
-func (s *Server) deletePublish(w http.ResponseWriter, r *http.Request, id string) {
+// A publish is one client's way in, so the list is the account's own: two
+// clients asking for the same port hold two publishes.
+func (s *Server) listPublishes(w http.ResponseWriter, r *http.Request, boxName string) {
 	token, ok := s.requireToken(w, r)
 	if !ok {
 		return
@@ -97,11 +94,52 @@ func (s *Server) deletePublish(w http.ResponseWriter, r *http.Request, id string
 	}
 	noteUser(r, user.Login)
 
+	backend := store.NewBackend(s.store, token)
+	publishes, err := backend.ListPublishes(r.Context(), boxName)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	for i := range publishes {
+		publishes[i].Gateway = s.hub.gateway()
+	}
+	if publishes == nil {
+		publishes = []api.Publish{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"publishes": publishes})
+}
+
+// deletePublish closes a publish.
+//
+// The machine stops publishing the port, and the name goes away with it.
+//
+// The box is part of the path, so it has to be the box the publish
+// actually opens: a publish id does not become a way into a different box
+// by naming it under that box.
+func (s *Server) deletePublish(w http.ResponseWriter, r *http.Request, boxName, id string) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	box, ok := s.store.BoxByOwner(user.ID, boxName)
+	if !ok {
+		writeError(r, w, http.StatusNotFound, "box_not_found",
+			fmt.Sprintf("box %q does not exist", boxName))
+		return
+	}
+
 	// Find it first: the machine has to be told to stop publishing.
 	publish, found := s.store.FindPublish(id)
-	if !found {
+	if !found || publish.Owner != user.ID || publish.Box != box.ID {
 		writeError(r, w, http.StatusNotFound, "publish_not_found",
-			"there is no publish with that id")
+			fmt.Sprintf("there is no publish with that id on box %q", boxName))
 		return
 	}
 

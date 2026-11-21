@@ -113,7 +113,13 @@ func fleetDisconnect(ctx context.Context, g *globals, args []string, env *Env) i
 	}
 	defer conn.close()
 
-	if err := conn.client.RemoveNode(ctx, cfg.Fleet, cfg.Host); err != nil {
+	// The node is named by id, not by host: the id is its identity, and
+	// two machines may report the same host name.
+	if cfg.NodeID == "" {
+		fmt.Fprintln(env.Stderr, "tnt fleet disconnect: the node file has no node id — run `tnt fleet connect` again")
+		return ExitError
+	}
+	if err := conn.client.RemoveNode(ctx, cfg.Fleet, cfg.NodeID); err != nil {
 		reportAPIError(env, "tnt fleet disconnect", err)
 		return ExitError
 	}
@@ -244,9 +250,12 @@ func nodeFleet(ctx context.Context, client *api.Client, requested string) (*api.
 		return nil, fmt.Errorf("fleet %q does not exist", requested)
 	}
 
+	// A machine serves a fleet the account is a member of. An
+	// administrator may serve any fleet, but only by naming it: "the
+	// fleet I joined" is still what an unnamed fleet means.
 	joined := []api.Fleet{}
 	for _, f := range fleets {
-		if f.Access == api.AccessOwner || f.Access == api.AccessMember {
+		if f.Access == api.AccessMember {
 			joined = append(joined, f)
 		}
 	}

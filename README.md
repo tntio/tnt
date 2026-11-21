@@ -137,15 +137,20 @@ The endpoints it serves:
 | `GET` | `/api/v1/boxes` | The boxes the token owns |
 | `POST` | `/api/v1/boxes` | Create a box |
 | `DELETE` | `/api/v1/boxes/<name>` | Delete a box |
-| `GET` | `/api/v1/fleets` | The fleets the account can use |
+| `GET` | `/api/v1/boxes/<name>/publishes` | The open publishes on a box |
+| `POST` | `/api/v1/boxes/<name>/publishes` | Open a way into a port of a box |
+| `DELETE` | `/api/v1/boxes/<name>/publishes/<id>` | Close a publish |
+| `GET` | `/api/v1/fleets` | The fleets the account can see |
 | `POST` | `/api/v1/fleets` | Create a fleet |
-| `DELETE` | `/api/v1/fleets/<name>` | Delete a fleet you own |
-| `POST` | `/api/v1/fleets/<name>/join` | Join a fleet |
+| `GET` | `/api/v1/fleets/<name>` | One fleet |
+| `PATCH` | `/api/v1/fleets/<name>` | Change its properties (today: `public`) |
+| `DELETE` | `/api/v1/fleets/<name>` | Delete a fleet |
+| `GET` | `/api/v1/fleets/<name>/members` | The accounts on its member list |
+| `POST` | `/api/v1/fleets/<name>/members` | Put an account on the list (empty = you) |
+| `DELETE` | `/api/v1/fleets/<name>/members/<id>` | Take an account off the list |
 | `GET` | `/api/v1/fleets/<name>/nodes` | The machines serving the fleet |
 | `POST` | `/api/v1/fleets/<name>/nodes` | Register this machine as a node |
-| `DELETE` | `/api/v1/fleets/<name>/nodes/<host>` | Take a machine out of the fleet |
-| `POST` | `/api/v1/publishes` | Open a way into a port of a box |
-| `DELETE` | `/api/v1/publishes/<id>` | Close a publish |
+| `DELETE` | `/api/v1/fleets/<name>/nodes/<id>` | Take a machine out of the fleet |
 | `GET` | `/api/v1/nodes/connect` | The machine's control channel (WebSocket) |
 | `GET` | `/healthz` | Liveness check |
 
@@ -228,7 +233,7 @@ tnt box port-forward <box> [L:]R   Forward a local port to a port inside the box
 tnt box ssh-proxy <box> [port]     Proxy SSH into the box (for an sshd ProxyCommand).
 tnt fleet create <name>            Create a fleet.
 tnt fleet list                     List the fleets you can use.
-tnt fleet join <name>              Join a fleet.
+tnt fleet join <name>              Put yourself on a fleet's member list.
 tnt fleet delete <name>            Delete a fleet you own.
 tnt fleet connect [--fleet <f>]     Join this machine to a fleet as a node.
 tnt fleet disconnect                Take this machine out of the fleet.
@@ -313,8 +318,8 @@ stream and expects the SSH protocol. Every diagnostic goes to stderr.
 
 ## Fleets
 
-A **fleet** is a pool of **machines**. The machines are its members: they
-join it with `tnt fleet connect`, and they leave it with `tnt fleet
+A **fleet** is a pool of **machines**. The machines are its **nodes**:
+they join it with `tnt fleet connect`, and they leave it with `tnt fleet
 disconnect`. A sandbox is a workload, and it runs on one of the machines in
 the pool — so a box is placed on a **node**, and the node belongs to a
 fleet.
@@ -336,8 +341,8 @@ $ tnt fleet connect --fleet team
 Connected to fleet team as node nod_b2b2cc831d3d (host=web-01)
 
 $ tnt fleet list
-NAME  ID                OWNER   ACCESS  NODES  BOXES
-team  flt_25671f528c0a  joshua  owner   1      1
+NAME  ID                ACCESS         MEMBERS  NODES  BOXES
+team  flt_25671f528c0a  administrator  0        1      1
 ```
 
 The shape is the one Loop uses: a managed fleet is a pool of nodes, and
@@ -412,42 +417,36 @@ Two things follow from the rule:
 
 | Right | Who has it |
 |---|---|
-| Put boxes on the fleet's machines | The owner, the members, everybody when it is public, the accounts on its allow list |
-| Delete the fleet itself | **Only** the owner |
-| Join the fleet (be on its roster) | **Only** the owner — it is your own fleet |
+| Put boxes on the fleet's machines | The members, everybody when it is public, and every administrator |
+| Manage the fleet (members, machines, delete) | **Every administrator** — a fleet has no owner |
 | Run `tnt fleet …` at all | **Only** administrators |
 | See which fleet and which machine a box landed on | **Only** administrators |
 | Choose the fleet or the machine for a new box | **Nobody** — the platform picks |
 
-The accounts that may use a fleet may clear it out — that is what a shared
-place is for — but they can never delete the fleet, and they are never
-administrators. The **machines** in a pool are the owner's business alone:
-who may add one, who may take one out, is decided by the administrator.
+A fleet belongs to the platform, not to whoever created it. Any
+administrator may change its member list, take its machines out, or delete
+it — and any administrator may use it.
 
-### Two ways into a fleet, and they never overlap
-
-```
-your own fleet        →  tnt fleet join
-somebody else's fleet →  the owner makes it public, or puts you on its allow list
-```
-
-`join` is a self-service act, so it only makes sense on a fleet you
-created. A fleet somebody else created is a different thing: there you get
-**usage rights** — the right to put boxes on its machines — and the owner
-hands them over by making the fleet public or by putting your account on
-its allow list.
-
-Usage rights are not membership. An account with usage rights is not on
-the fleet's roster, and it cannot join:
+### Two ways into a fleet
 
 ```
-$ tnt fleet join team
-tnt fleet join: fleet_forbidden: fleet "team" is not yours to join — its owner can make it public or add you to its allow list
+an account   →  it is on the fleet's member list
+everybody    →  the fleet is public
 ```
 
-For the administrator, the `ACCESS` column of `tnt fleet list` says which
-of the two an account has: `owner`, `member` (on the roster), `whitelist`
-(usage rights by name) or `public` (usage rights for everybody).
+`tnt fleet join <name>` is the self-service half of the member list: it
+POSTs to `/fleets/{name}/members` with the caller's own account. With the
+id in the body it adds somebody else. The list is a collection — there is
+no `/join` verb — and it is managed by administrators, which is who may
+run the fleet commands at all.
+
+`public` is a property of the fleet itself, not a membership: it is
+changed with `PATCH /fleets/{name}` and the fleet keeps its member list
+either way.
+
+The `ACCESS` column of `tnt fleet list` says why an account may use a
+fleet: `member` (on the list), `public` (everybody), or `administrator`
+(an administrator, for whom every fleet is usable).
 
 ### Placing a box: the platform picks the fleet and the machine
 
@@ -530,39 +529,53 @@ an administrator:
 - `admin: false` — an ordinary account: it gets usage rights, nothing
   more.
 
-The **fleets** section decides who may use which fleet. Three fields
-matter:
+Only the `id` is identity. `login` is the OS user name captured when the
+token was first seen, and `email` is derived from it — both are display
+names, and **neither is unique**. Two tokens opened by the same person are
+two accounts with the same login and the same email; nothing is keyed by
+either, and nothing should be. A box name, on the other hand, is unique
+per owner: two accounts may each own a `web`.
+
+The **fleets** section decides who may use which fleet. There is no owner:
+a fleet belongs to the platform, and every administrator manages it.
 
 ```json
 {
   "id": "flt_25671f528c0a",
   "name": "team",
-  "owner": "u_d9a41b98",
   "public": true,
-  "members": [],
-  "allowed_users": ["joshua"],
+  "members": ["u_6f54e07c"],
   "seq": 3
 }
 ```
 
-- `public: true` — everybody gets usage rights in the fleet.
-- `allowed_users` — the accounts on the allow list. An entry is either an
-  account id (`u_…`) or a **login name**, because a login name is what an
-  administrator can read off a ticket.
-- `members` — the roster: the accounts that are *in* the fleet rather than
-  merely allowed to use it. An account id goes here.
+- `public: true` — everybody may use the fleet.
+- `members` — the accounts that may use it. An **account id** goes here:
+  an id is the account's identity, and a login name is not unique.
 - `seq` — the creation order. The platform puts a new box into the newest
   fleet an account may use, and `seq` is what "newest" means: no guessing
   from the clock, no ties. A fleet added to the file by hand has no `seq`,
   which makes it the oldest — the platform did not create it.
+
+Administrators may use every fleet whether they are on the list or not,
+so the list is about ordinary accounts.
 
 The platform re-reads the file before every operation, so an edit takes
 effect immediately — nothing has to be restarted.
 
 ### Joining
 
-`tnt fleet join <name>` puts your account on the roster of a fleet **you
-own**. Joining a fleet you already joined succeeds and changes nothing.
+`tnt fleet join <name>` puts **your** account on the fleet's member list:
+`POST /fleets/{name}/members` with an empty account. Any administrator may
+join any fleet — there is no ownership to get in the way. Joining a fleet
+you already joined succeeds and changes nothing.
+
+To add somebody else, name their account id in the body:
+
+```
+POST /api/v1/fleets/team/members   {"account": "u_6f54e07c"}
+DELETE /api/v1/fleets/team/members/u_6f54e07c
+```
 
 ### Joining a fleet: the machine as a node
 
@@ -741,18 +754,19 @@ The client asks the platform for it, and the platform answers with a name.
 the platform before they do anything else:
 
 ```
-POST /api/v1/publishes                 Authorization: Bearer <token>
-{"box": "web", "port": 80}
+POST /api/v1/boxes/web/publishes       Authorization: Bearer <token>
+{"port": 80}
 → {"id": "pub-1a2b3c4d5e6f",
    "host": "pub-1a2b3c4d5e6f.tnthub.app",
    "gateway": "127.0.0.1:8443", …}
 ```
 
-The platform picks the machine carrying the box, tells it to publish the
-port to the gateway, and waits for it to say it has. The name is per
-publish, not per box: two clients asking for the same port get two names,
-and closing one does not close the other. The name goes away when the
-command does (`DELETE /api/v1/publishes/<id>`).
+A publish is a way into a box's port, so it lives under the box. The
+platform picks the machine carrying the box, tells it to publish the port
+to the gateway, and waits for it to say it has. The name is per publish,
+not per box: two clients asking for the same port get two names, and
+closing one does not close the other. The name goes away when the command
+does (`DELETE /api/v1/boxes/web/publishes/<id>`).
 
 **Then, the ticket.** The client presents its token to the platform and
 gets a **client certificate** back:

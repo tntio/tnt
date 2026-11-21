@@ -34,12 +34,16 @@ const (
 	pathCreateBox        = "/boxes"
 	pathListBoxes        = "/boxes"
 	pathDeleteBox        = "/boxes/%s"
+	pathBoxPublishes     = "/boxes/%s/publishes"
+	pathBoxPublish       = "/boxes/%s/publishes/%s"
 
-	pathListFleets  = "/fleets"
-	pathCreateFleet = "/fleets"
-	pathDeleteFleet = "/fleets/%s"
-	pathJoinFleet   = "/fleets/%s/join"
-	pathFleetNodes  = "/fleets/%s/nodes"
+	pathListFleets   = "/fleets"
+	pathCreateFleet  = "/fleets"
+	pathFleet        = "/fleets/%s"
+	pathFleetMembers = "/fleets/%s/members"
+	pathFleetMember  = "/fleets/%s/members/%s"
+	pathFleetNodes   = "/fleets/%s/nodes"
+	pathFleetNode    = "/fleets/%s/nodes/%s"
 )
 
 // Client calls the platform API.

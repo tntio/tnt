@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"time"
 
@@ -117,6 +118,55 @@ func (b *Backend) DeletePublish(ctx context.Context, id string) error {
 		return b.store.save()
 	}
 	return api.NewFault(404, "publish_not_found", "publish %q does not exist", id)
+}
+
+// ListPublishes returns the caller's open publishes on a box.
+//
+// A publish is one client's way in, so the list is per account: two
+// clients asking for the same port hold two publishes.
+func (b *Backend) ListPublishes(ctx context.Context, boxName string) ([]api.Publish, error) {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	owner, err := b.store.userForToken(b.token)
+	if err != nil {
+		return nil, err
+	}
+
+	var box Box
+	found := false
+	for _, candidate := range b.store.data.Boxes {
+		if candidate.Owner == owner.ID && candidate.Name == boxName {
+			box = candidate
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxName)
+	}
+
+	publishes := []api.Publish{}
+	for _, publish := range b.store.data.Publishes {
+		if publish.Box != box.ID || publish.Owner != owner.ID {
+			continue
+		}
+		publishes = append(publishes, api.Publish{
+			ID:    publish.ID,
+			Host:  PublishName(publish.ID),
+			Box:   box.Name,
+			Port:  publish.Port,
+			State: api.PublishReady,
+		})
+	}
+	sort.Slice(publishes, func(i, j int) bool {
+		if publishes[i].Port == publishes[j].Port {
+			return publishes[i].ID < publishes[j].ID
+		}
+		return publishes[i].Port < publishes[j].Port
+	})
+	return publishes, nil
 }
 
 // FindPublish returns a publish by its id.

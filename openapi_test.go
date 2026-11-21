@@ -91,13 +91,18 @@ var serverRoutes = []string{
 	"DELETE /boxes/{name}",
 	"GET /fleets",
 	"POST /fleets",
+	"GET /fleets/{name}",
+	"PATCH /fleets/{name}",
 	"DELETE /fleets/{name}",
-	"POST /fleets/{name}/join",
+	"GET /fleets/{name}/members",
+	"POST /fleets/{name}/members",
+	"DELETE /fleets/{name}/members/{id}",
 	"GET /fleets/{name}/nodes",
 	"POST /fleets/{name}/nodes",
-	"DELETE /fleets/{name}/nodes/{host}",
-	"POST /publishes",
-	"DELETE /publishes/{id}",
+	"DELETE /fleets/{name}/nodes/{id}",
+	"GET /boxes/{name}/publishes",
+	"POST /boxes/{name}/publishes",
+	"DELETE /boxes/{name}/publishes/{id}",
 	"GET /nodes/connect",
 }
 
@@ -144,6 +149,10 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 	token := ""
 	// The publish the platform opened, used by the delete below.
 	publishID := ""
+	// The account and the machine the platform registered, used by the
+	// deletes below.
+	selfID := ""
+	nodeID := ""
 
 	ops := []op{
 		{
@@ -183,9 +192,29 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			},
 		},
 		{
-			method: "POST", path: "/fleets/{name}/join", want: 200,
+			method: "GET", path: "/fleets/{name}", want: 200,
 			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodPost, base+"/fleets/team/join", token, nil)
+				return request(t, http.MethodGet, base+"/fleets/team", token, nil)
+			},
+		},
+		{
+			// Public is a property of the fleet, so it is a PATCH on the
+			// fleet itself — there is no `join` verb.
+			method: "PATCH", path: "/fleets/{name}", want: 200,
+			run: func(t *testing.T, base, token string) (int, []byte) {
+				return request(t, http.MethodPatch, base+"/fleets/team", token, map[string]bool{"public": true})
+			},
+		},
+		{
+			method: "POST", path: "/fleets/{name}/members", want: 201,
+			run: func(t *testing.T, base, token string) (int, []byte) {
+				return request(t, http.MethodPost, base+"/fleets/team/members", token, map[string]string{"account": ""})
+			},
+		},
+		{
+			method: "GET", path: "/fleets/{name}/members", want: 200,
+			run: func(t *testing.T, base, token string) (int, []byte) {
+				return request(t, http.MethodGet, base+"/fleets/team/members", token, nil)
 			},
 		},
 		{
@@ -229,14 +258,14 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			},
 		},
 		{
-			method: "POST", path: "/publishes", want: 201,
+			method: "POST", path: "/boxes/{name}/publishes", want: 201,
 			run: func(t *testing.T, base, token string) (int, []byte) {
 				// The machine's connection is a moment behind the
 				// record, so the publish is retried while it settles.
 				deadline := time.Now().Add(5 * time.Second)
 				for {
-					status, body := request(t, http.MethodPost, base+"/publishes", token, map[string]any{
-						"box": "web", "port": 22,
+					status, body := request(t, http.MethodPost, base+"/boxes/web/publishes", token, map[string]any{
+						"port": 22,
 					})
 					if status != http.StatusConflict || time.Now().After(deadline) {
 						return status, body
@@ -246,9 +275,15 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			},
 		},
 		{
-			method: "DELETE", path: "/publishes/{id}", want: 200,
+			method: "GET", path: "/boxes/{name}/publishes", want: 200,
 			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodDelete, base+"/publishes/"+publishID, token, nil)
+				return request(t, http.MethodGet, base+"/boxes/web/publishes", token, nil)
+			},
+		},
+		{
+			method: "DELETE", path: "/boxes/{name}/publishes/{id}", want: 200,
+			run: func(t *testing.T, base, token string) (int, []byte) {
+				return request(t, http.MethodDelete, base+"/boxes/web/publishes/"+publishID, token, nil)
 			},
 		},
 		{
@@ -258,9 +293,15 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			},
 		},
 		{
-			method: "DELETE", path: "/fleets/{name}/nodes/{host}", want: 200,
+			method: "DELETE", path: "/fleets/{name}/nodes/{id}", want: 200,
 			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodDelete, base+"/fleets/team/nodes/web-01", token, nil)
+				return request(t, http.MethodDelete, base+"/fleets/team/nodes/"+nodeID, token, nil)
+			},
+		},
+		{
+			method: "DELETE", path: "/fleets/{name}/members/{id}", want: 200,
+			run: func(t *testing.T, base, token string) (int, []byte) {
+				return request(t, http.MethodDelete, base+"/fleets/team/members/"+selfID, token, nil)
 			},
 		},
 		{
@@ -310,9 +351,32 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			continue
 		}
 
+		// The account behind the token — the member delete needs it.
+		if o.path == "/auth/whoami" {
+			var user struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(body, &user); err != nil {
+				t.Fatalf("解析 whoami 失败: %v\n%s", err, body)
+			}
+			selfID = user.ID
+		}
+
+		// The machine the platform just registered — the delete below
+		// needs its id, not its host name.
+		if o.method == "POST" && o.path == "/fleets/{name}/nodes" {
+			var node struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(body, &node); err != nil {
+				t.Fatalf("解析 node 失败: %v\n%s", err, body)
+			}
+			nodeID = node.ID
+		}
+
 		// The publish the platform just opened — the delete below needs
 		// its id.
-		if o.path == "/publishes" {
+		if o.method == http.MethodPost && o.path == "/boxes/{name}/publishes" {
 			var opened struct {
 				ID string `json:"id"`
 			}
