@@ -20,11 +20,19 @@
 //	platform -> node:  {"type":"unassign","id":"pub-x"}
 //	platform -> node:  {"type":"remove","box_id":"box_y","box":"web"}
 //	node -> platform:  {"type":"state","box_id":"box_y","state":"suspend"}
+//	node -> platform:  {"type":"running","boxes":["box_y","box_z"]}
 //	platform -> node:  {"type":"release","box_id":"box_y","box":"web"}
 //	platform -> node:  {"type":"sleep","box_id":"box_y","box":"web","idle_seconds":300}
 //	platform -> node:  {"type":"ping"}
 //	node -> platform:  {"type":"pong"}
 //	platform -> node:  {"type":"error","error":"…"}
+//
+// **What the machine says is running.** The machine reports the boxes it
+// has running, and that list is the truth: the platform's own picture is
+// kept up to date by the state frames, and it goes stale the moment a
+// machine restarts and comes back without its containers. A box the
+// machine does not have is a box that is not running, and the platform
+// takes it back.
 //
 // **Who is asking.** The node presents its account's token in the
 // handshake, the same way every other request does. The token buys a
@@ -76,6 +84,13 @@ const (
 	// told: a box that is asleep is a box that has to be woken before
 	// it can be reached.
 	TypeState = "state"
+	// TypeRunning says which boxes the machine has running.
+	//
+	// It is the machine's own list, and it is the truth: a box that is
+	// not on it is not running, whatever the platform thinks. The
+	// machine says it when it connects, when a box comes up or goes to
+	// sleep, and from time to time.
+	TypeRunning = "running"
 	// TypeRelease tells the node to let a box go.
 	//
 	// The box has moved to another machine of the fleet, and the
@@ -164,6 +179,13 @@ type Message struct {
 	// state: why, when there is a why. What went wrong, or what the
 	// box did. The platform writes it down with the event.
 	Message string `json:"message,omitempty"`
+
+	// running: the boxes the machine has running.
+	//
+	// The machine's own list. It is what the platform checks its own
+	// picture against, so it has to name the boxes the way the platform
+	// knows them — by their ids.
+	Boxes []string `json:"boxes,omitempty"`
 
 	// published: what went wrong, if anything.
 	Error string `json:"error,omitempty"`

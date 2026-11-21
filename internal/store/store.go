@@ -342,6 +342,9 @@ func (b *Backend) CreateToken(ctx context.Context) (*api.Token, error) {
 // client's: "no fleet at all" and "no machine to run it on" are errors,
 // not defaults. To an ordinary account they are reported as a plain lack
 // of permission, because the fleet is not its business.
+//
+// A machine that is full is not an error either: the box waits for one
+// that has room, and it says so in its state.
 func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
@@ -357,7 +360,10 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 		return nil, err
 	}
 
-	node, err := b.store.pickNode(owner, fleet)
+	// The machine the box runs on. There may be none: every machine of
+	// the fleet may be full. That is not a failure — the box waits for
+	// capacity.
+	node, placed, err := b.store.pickNode(owner, fleet)
 	if err != nil {
 		return nil, err
 	}
@@ -376,8 +382,22 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 	// A box is made running: it is a machine that has to be booted, and
 	// the platform tells a machine to boot it right away. Nobody has to
 	// come along to wake it up — the first connection finds it awake.
-	box := Box{ID: id, Name: name, State: api.BoxStateRunning, Owner: owner.ID, Fleet: fleet.ID, Node: node.ID}
+	//
+	// A box that has no machine to run on is not made running: it waits
+	// for one that has room.
+	state := api.BoxStateRunning
+	if !placed {
+		state = api.BoxStateWaitingCapacity
+	}
+	box := Box{ID: id, Name: name, State: state, Owner: owner.ID, Fleet: fleet.ID}
+	if placed {
+		box.Node = node.ID
+	}
 	addEvent(&box, api.EventCreated, "the box was created")
+	if !placed {
+		addEvent(&box, api.BoxStateWaitingCapacity,
+			"the box is waiting for a machine with room")
+	}
 	b.store.data.Boxes = append(b.store.data.Boxes, box)
 
 	if err := b.store.save(); err != nil {

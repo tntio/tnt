@@ -90,6 +90,8 @@ type Manager struct {
 type box struct {
 	mu sync.Mutex
 
+	// id is the box's id, the way the platform names it.
+	id string
 	// name is the container's name.
 	name string
 	// dir is the box's directory.
@@ -301,6 +303,40 @@ func (m *Manager) limits() (int, int) {
 	return m.opts.CPUs, m.opts.MemoryMiB
 }
 
+// boxLabel is the label every container of a box carries.
+//
+// The container's name is derived from the box's and carries a hash of
+// it, so the name cannot be read back. The label can: it is the box's id
+// itself, and that is what the platform knows the box by.
+const boxLabel = "tnt.box"
+
+// Running asks the runtime which boxes are running.
+//
+// The runtime is the truth: a container that is up is a box that is
+// running, whether or not this process started it. That is what makes a
+// machine that restarted and came back without its containers say so —
+// and a machine that kept its containers through a restart keep them.
+func (m *Manager) Running(ctx context.Context) ([]string, error) {
+	out, err := m.podman(ctx, "ps",
+		"--filter", "label="+boxLabel,
+		"--format", "{{.Label \""+boxLabel+"\"}}")
+	if err != nil {
+		return nil, fmt.Errorf("ask the podman runtime what is running: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+
+	boxes := []string{}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		id := strings.TrimSpace(line)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		boxes = append(boxes, id)
+	}
+	return boxes, nil
+}
+
 // boxFor returns what the machine knows about a box, making it up if the
 // box is new.
 func (m *Manager) boxFor(name string) *box {
@@ -312,6 +348,7 @@ func (m *Manager) boxFor(name string) *box {
 	}
 	dir := filepath.Join(m.opts.BoxesDir, boxDir(name))
 	b := &box{
+		id:     name,
 		name:   containerName(name),
 		dir:    dir,
 		rootfs: filepath.Join(dir, "rootfs"),
@@ -406,9 +443,9 @@ func (m *Manager) start(ctx context.Context, b *box) (string, error) {
 // before it fell over — and the container is taken away afterwards.
 func (m *Manager) run(ctx context.Context, b *box, remove bool) (string, error) {
 	cpus, memoryMiB := m.limits()
-	argv := runArgv(b.name, b.rootfs, cpus, memoryMiB)
+	argv := runArgv(b.id, b.name, b.rootfs, cpus, memoryMiB)
 	if !remove {
-		argv = runArgvKeep(b.name, b.rootfs, cpus, memoryMiB)
+		argv = runArgvKeep(b.id, b.name, b.rootfs, cpus, memoryMiB)
 	}
 
 	out, err := m.podman(ctx, argv...)
@@ -611,22 +648,22 @@ func (b *box) remember(ip string) {
 // The container's PID namespace is never the host's: a rootfs that boots
 // an init needs that init to be PID 1. The runtime is whatever podman is
 // configured with; the sandbox does not pass --runtime.
-func runArgv(name, rootfs string, cpus, memoryMiB int) []string {
-	return runArgvWith(name, rootfs, cpus, memoryMiB, true)
+func runArgv(id, name, rootfs string, cpus, memoryMiB int) []string {
+	return runArgvWith(id, name, rootfs, cpus, memoryMiB, true)
 }
 
 // runArgvKeep assembles `podman run -d …` for one box, without --rm.
 //
 // It is for the one run that has to say why a box did not come up: a
 // container that is kept can be read after it has fallen over.
-func runArgvKeep(name, rootfs string, cpus, memoryMiB int) []string {
-	return runArgvWith(name, rootfs, cpus, memoryMiB, false)
+func runArgvKeep(id, name, rootfs string, cpus, memoryMiB int) []string {
+	return runArgvWith(id, name, rootfs, cpus, memoryMiB, false)
 }
 
 // runArgvWith assembles `podman run -d …` for one box.
 //
 // remove says whether the container is taken away when it exits.
-func runArgvWith(name, rootfs string, cpus, memoryMiB int, remove bool) []string {
+func runArgvWith(id, name, rootfs string, cpus, memoryMiB int, remove bool) []string {
 	args := []string{"run", "-d", "--name", name}
 	if remove {
 		args = append(args, "--rm")
@@ -637,6 +674,10 @@ func runArgvWith(name, rootfs string, cpus, memoryMiB int, remove bool) []string
 	if memoryMiB > 0 {
 		args = append(args, "--memory="+strconv.Itoa(memoryMiB)+"m")
 	}
+	// The box's id is on the container: the machine asks the runtime
+	// what it has running, and the answer has to name the boxes the
+	// way the platform knows them.
+	args = append(args, "--label", boxLabel+"="+id)
 	args = append(args, "--network", "bridge", "--stop-signal=SIGTERM")
 	args = append(args, "--rootfs", rootfs)
 	return append(args, initBinary)

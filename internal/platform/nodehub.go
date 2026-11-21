@@ -24,14 +24,6 @@ import (
 // awake and short enough that a broken one does not hang the client.
 const publishTimeout = 5 * time.Second
 
-// nodeWaitTimeout is how long the platform waits for a machine to
-// connect.
-//
-// A machine that is on its way back — restarting, or coming up after a
-// reboot — takes a moment. A client that wants to reach a box waits for
-// it, because the alternative is a box that is nowhere.
-const nodeWaitTimeout = 30 * time.Second
-
 // upgrader turns an HTTP request into a WebSocket.
 //
 // The origin check is wide open on purpose: the client is a daemon on a
@@ -57,10 +49,6 @@ type NodeHub struct {
 	mu sync.Mutex
 	// nodes maps a node id to the connection that holds it open.
 	nodes map[string]*nodeConn
-	// arriving holds the callers waiting for a machine to connect, one
-	// channel per node id. The channel is closed when the machine
-	// arrives.
-	arriving map[string]chan struct{}
 	// waiting holds the callers waiting for a publish to be ready,
 	// keyed by the publish id.
 	waiting map[string]chan error
@@ -81,15 +69,57 @@ type nodeConn struct {
 	// writeMu serialises the writes: a WebSocket allows one writer at
 	// a time.
 	writeMu sync.Mutex
+
+	// pendingMu guards pending.
+	pendingMu sync.Mutex
+	// pending holds the boxes the platform has told the machine about
+	// and has not heard back on yet.
+	//
+	// A machine that is starting a box does not have it yet, and one
+	// that is stopping a box still has it. The machine's running set is
+	// the truth about the boxes that are up — but not about the ones on
+	// their way.
+	pending map[string]bool
+}
+
+// markPending records that the platform told the machine about a box and
+// has not heard back.
+func (c *nodeConn) markPending(boxID string) {
+	if boxID == "" {
+		return
+	}
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+
+	if c.pending == nil {
+		c.pending = map[string]bool{}
+	}
+	c.pending[boxID] = true
+}
+
+// clearPending drops what the platform was waiting to hear about a box.
+func (c *nodeConn) clearPending(boxID string) {
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+
+	delete(c.pending, boxID)
+}
+
+// isPending says whether the machine is in the middle of doing something
+// to a box.
+func (c *nodeConn) isPending(boxID string) bool {
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+
+	return c.pending[boxID]
 }
 
 // NewNodeHub returns a hub over the store at hand.
 func NewNodeHub(st *store.Store) *NodeHub {
 	return &NodeHub{
-		store:    st,
-		nodes:    map[string]*nodeConn{},
-		arriving: map[string]chan struct{}{},
-		waiting:  map[string]chan error{},
+		store:   st,
+		nodes:   map[string]*nodeConn{},
+		waiting: map[string]chan error{},
 	}
 }
 
@@ -156,17 +186,15 @@ func (h *NodeHub) HostOnline(host string) bool {
 // gateway, so the caller waits: a client that connected before the tunnel
 // was up would get nothing.
 //
-// The machine may not be there yet: it may be restarting, or coming up
-// after a reboot. The platform waits for it, because a box that is
-// coming back is a box that is coming back.
+// A machine that is not connected does not make the caller wait. The box
+// waits instead — it is left for a machine with room — and the client is
+// told at once, rather than sitting on a connection that may never come
+// back.
 func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int) error {
-	conn, err := h.waitForNode(nodeID)
-	if err != nil {
-		// The machine never came. The box is still asleep — it was
-		// never even tried — but the attempt is written down, so the
-		// box's history says why the client got nothing.
-		h.recordEvent(boxID, "the box could not be woken: "+err.Error())
-		return err
+	conn, ok := h.connection(nodeID)
+	if !ok {
+		return api.NewFault(409, api.CodeWaitingCapacity,
+			"the machine carrying this box is not connected — the box waits for a machine")
 	}
 
 	// One waiter per publish: the second caller for the same publish
@@ -175,6 +203,12 @@ func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int) error {
 	h.mu.Lock()
 	h.waiting[publishID] = ch
 	h.mu.Unlock()
+
+	// The machine is about to make the box runnable, and that takes a
+	// moment: the box may be asleep, and waking it is a boot. Until it
+	// says the box is up, what the machine reports as running does not
+	// include it — and that is not the box being lost.
+	conn.markPending(boxID)
 
 	defer func() {
 		h.mu.Lock()
@@ -221,6 +255,8 @@ func (h *NodeHub) Start(nodeID, boxID, box string) error {
 		return fmt.Errorf("the machine carrying this box is not connected")
 	}
 
+	conn.markPending(boxID)
+
 	raw, err := node.Encode(node.Message{
 		Type:  node.TypeStart,
 		BoxID: boxID,
@@ -250,6 +286,8 @@ func (h *NodeHub) Sleep(nodeID, boxID, box string, idleSeconds int) error {
 		return fmt.Errorf("the machine carrying this box is not connected")
 	}
 
+	conn.markPending(boxID)
+
 	raw, err := node.Encode(node.Message{
 		Type:        node.TypeSleep,
 		BoxID:       boxID,
@@ -272,58 +310,6 @@ func (h *NodeHub) connection(nodeID string) (*nodeConn, bool) {
 	defer h.mu.Unlock()
 	conn, ok := h.nodes[nodeID]
 	return conn, ok
-}
-
-// waitForNode returns the machine's connection, waiting for it if the
-// machine is on its way.
-//
-// A machine that is not connected yet may be restarting: the platform
-// waits for it, because the caller wants to reach a box and the box is
-// on that machine.
-func (h *NodeHub) waitForNode(nodeID string) (*nodeConn, error) {
-	h.mu.Lock()
-	conn, ok := h.nodes[nodeID]
-	if ok {
-		h.mu.Unlock()
-		return conn, nil
-	}
-	arriving, ok := h.arriving[nodeID]
-	if !ok {
-		arriving = make(chan struct{})
-		h.arriving[nodeID] = arriving
-	}
-	h.mu.Unlock()
-
-	select {
-	case <-arriving:
-	case <-time.After(nodeWaitTimeout):
-		return nil, api.NewFault(504, "node_timeout",
-			"the machine carrying this box did not connect in time — it may be busy or gone")
-	}
-
-	h.mu.Lock()
-	conn, ok = h.nodes[nodeID]
-	h.mu.Unlock()
-	if !ok {
-		return nil, api.NewFault(409, api.CodeNoNode,
-			"the machine carrying this box is not connected")
-	}
-	return conn, nil
-}
-
-// recordEvent writes one thing that happened to a box.
-//
-// The box's history is written by the machine, which is the one that
-// knows. The platform writes one line of its own when a client could not
-// be served at all — the machine was not there — because a client that
-// got nothing should find out why.
-func (h *NodeHub) recordEvent(boxID, message string) {
-	if boxID == "" {
-		return
-	}
-	if err := h.store.RecordEvent(boxID, api.BoxStateError, message); err != nil {
-		h.logf("could not write the event of the box %s: %v", boxID, err)
-	}
 }
 
 // Unassign tells a machine to stop publishing.
@@ -362,6 +348,9 @@ func (h *NodeHub) Remove(nodeID, boxID, box string) {
 		return
 	}
 	conn.write(raw)
+	// The box is gone: what the platform was waiting to hear about it
+	// will never come.
+	conn.clearPending(boxID)
 }
 
 // Release tells a machine to let a box go.
@@ -380,6 +369,8 @@ func (h *NodeHub) Release(nodeID, boxID, box string) bool {
 	if !ok {
 		return false
 	}
+
+	conn.markPending(boxID)
 
 	raw, err := node.Encode(node.Message{Type: node.TypeRelease, BoxID: boxID, Box: box})
 	if err != nil {
@@ -475,12 +466,6 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	h.mu.Lock()
 	h.nodes[registered.ID] = nc
-	// Somebody may be waiting for this machine: the box they want is
-	// on it.
-	if arriving, ok := h.arriving[registered.ID]; ok {
-		delete(h.arriving, registered.ID)
-		close(arriving)
-	}
 	h.mu.Unlock()
 
 	defer func() {
@@ -571,6 +556,11 @@ func (h *NodeHub) serve(conn *websocket.Conn, nc *nodeConn) {
 			// The machine says what state a box is in: a box that
 			// nobody is using is asleep, and the platform has to
 			// know, because a sleeping box has to be woken.
+			//
+			// The answer also ends whatever the platform was waiting
+			// to hear about the box: it started it, or put it to
+			// sleep, and the machine has done it.
+			nc.clearPending(msg.BoxID)
 			if msg.BoxID == "" {
 				continue
 			}
@@ -581,12 +571,99 @@ func (h *NodeHub) serve(conn *websocket.Conn, nc *nodeConn) {
 			if err := h.store.ReportState(nc.id, msg.BoxID, msg.State, msg.Message); err != nil {
 				h.logf("could not record the state of the box %s: %v", msg.BoxID, err)
 			}
+		case node.TypeRunning:
+			// The machine says what it has running, and that is the
+			// truth: the platform brings its own picture into line.
+			h.reconcileRunning(nc, msg.Boxes)
 		case node.TypePong:
 			// The machine is alive. Nothing to do.
 		default:
 			h.logf("the machine sent %q, which the platform does not know", msg.Type)
 		}
 	}
+}
+
+// reconcileRunning takes the machine's word for what is running on it.
+//
+// The machine is the only one that knows: the platform's picture is kept
+// up to date by the state frames, and it goes stale the moment a machine
+// restarts and comes back without its containers.
+//
+// So the machine's list is the truth, in both directions:
+//
+//   - A box the platform believes is running on this machine and that
+//     the machine does not have is a box that was lost. The platform
+//     takes it back and puts it to sleep: its files are still there, and
+//     the next connection puts it on a machine again.
+//   - A box the machine has and the platform does not have it there is
+//     an orphan — the box moved, or the machine lost track of it. The
+//     machine is told to let it go, so no two machines write to one
+//     box's files.
+//
+// A box the platform is in the middle of starting or stopping is left
+// alone: the machine has not made its mind up about it yet.
+func (h *NodeHub) reconcileRunning(nc *nodeConn, reported []string) {
+	have := make(map[string]bool, len(reported))
+	for _, id := range reported {
+		if id != "" {
+			have[id] = true
+		}
+	}
+
+	boxes := h.store.BoxesOnNode(nc.id)
+	known := make(map[string]bool, len(boxes))
+	for _, box := range boxes {
+		known[box.ID] = true
+	}
+
+	for _, box := range boxes {
+		if have[box.ID] {
+			continue
+		}
+		if box.State != api.BoxStateRunning || nc.isPending(box.ID) {
+			continue
+		}
+		if err := h.store.ReclaimBox(box.ID,
+			"the machine does not have the box any more — it is put to sleep"); err != nil {
+			h.logf("could not take the box %s back from the machine %s: %v", box.Name, nc.host, err)
+			continue
+		}
+		h.logf("the box %s is not on the machine %s any more — it is put to sleep", box.Name, nc.host)
+	}
+
+	for _, id := range reported {
+		if id == "" || known[id] || nc.isPending(id) {
+			continue
+		}
+		h.letGo(nc, id)
+	}
+}
+
+// letGo tells a machine to stop a box it has that the platform does not
+// have it on.
+//
+// The box moved to another machine, or the platform took it back: the
+// container here has to stop, or two machines would write to one box's
+// files. The files stay: the box is asleep here.
+func (h *NodeHub) letGo(nc *nodeConn, boxID string) {
+	nc.markPending(boxID)
+
+	// The name is for the machine's log. A box the platform does not
+	// know at all has none.
+	name := ""
+	if box, ok := h.store.BoxByID(boxID); ok {
+		name = box.Name
+	}
+
+	raw, err := node.Encode(node.Message{Type: node.TypeSleep, BoxID: boxID, Box: name})
+	if err != nil {
+		return
+	}
+	if err := nc.write(raw); err != nil {
+		h.logf("could not tell the machine %s to let the box %s go: %v", nc.host, boxID, err)
+		return
+	}
+	h.logf("the machine %s has the box %s, which is not its own — it is let go", nc.host, boxID)
 }
 
 // write sends one frame.

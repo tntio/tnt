@@ -36,9 +36,12 @@ func TestNodeLoad_负载是箱子和机器的比例(t *testing.T) {
 
 	// A machine that has not said how big it is is measured against the
 	// default, and a box whose fleet has not said is sized like the
-	// default box.
-	if got := nodeLoad(1, 0, 0, 0, 0); got != 1 {
-		t.Errorf("load = %v, want 1 (one default box on one default machine)", got)
+	// default box. The default box is a quarter of the default machine:
+	// the platform guesses that a box is worth 1 CPU and 1 GiB, and a
+	// machine is worth 4 CPUs and 8 GiB. A guess that said one box was
+	// the whole machine would mean a machine could never hold two.
+	if got := nodeLoad(1, 0, 0, 0, 0); got != 0.25 {
+		t.Errorf("load = %v, want 0.25 (one default box on one default machine)", got)
 	}
 }
 

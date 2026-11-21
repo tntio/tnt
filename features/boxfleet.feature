@@ -122,8 +122,9 @@
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
     并且 我把机器接入机群 team
-    当 我执行 "tnt box create web"
     并且 我启动 "tnt fleet node --sandbox stub"
+    并且 节点已经连上平台
+    当 我执行 "tnt box create web"
     并且 我执行 "tnt box delete web"
     那么 退出码应该是 0
     并且 错误输出最终应该包含 "removed the box"

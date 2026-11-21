@@ -56,6 +56,25 @@ func (s *countingSandbox) Stop(_ context.Context, box string) error {
 
 func (s *countingSandbox) SetLimits(int, int) {}
 
+// Running says what the machine has running: the boxes it started and
+// that it has not stopped.
+func (s *countingSandbox) Running(context.Context) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	stopped := map[string]bool{}
+	for _, box := range s.stopped {
+		stopped[box] = true
+	}
+	boxes := []string{}
+	for _, box := range s.started {
+		if !stopped[box] {
+			boxes = append(boxes, box)
+		}
+	}
+	return boxes, nil
+}
+
 // TestCreateBox_新箱子会被机器启动 is a box that was just made.
 //
 // A box is a machine: it is not asleep, it has to be booted. The platform
@@ -138,6 +157,10 @@ func (brokenSandbox) Stop(context.Context, string) error { return nil }
 
 // SetLimits says how much of the machine the box may use.
 func (brokenSandbox) SetLimits(int, int) {}
+
+// Running says what the machine has running: nothing, because the box
+// never came up.
+func (brokenSandbox) Running(context.Context) ([]string, error) { return nil, nil }
 
 // TestNodeHub_箱子起不来平台记成error is the whole way round.
 //

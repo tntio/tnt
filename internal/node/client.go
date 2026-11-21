@@ -105,6 +105,11 @@ type Client struct {
 	conn    *websocket.Conn
 	writeMu sync.Mutex
 
+	// runningMu guards the running set's report: it is asked of the
+	// runtime and written to the platform from the machine's own
+	// goroutines, one at a time.
+	runningMu sync.Mutex
+
 	// idle is how long a box of this fleet may sit idle before it is put
 	// to sleep.
 	//
@@ -113,6 +118,13 @@ type Client struct {
 	// so it can say what the fleet's rule is.
 	idle time.Duration
 }
+
+// runningEvery is how often the machine says what it has running.
+//
+// The list is sent whenever a box comes up or goes to sleep, and this is
+// the rest of the story: a container that fell over on its own would
+// otherwise stay in the platform's picture as a box that is running.
+const runningEvery = time.Minute
 
 // Run holds the control connection open, until the context is cancelled.
 //
@@ -231,6 +243,16 @@ func (c *Client) session(ctx context.Context) error {
 	c.connMu.Unlock()
 	c.logf("connected fleet=%s host=%s node=%s", c.Fleet, c.Host, welcome.NodeID)
 
+	// The machine says what it has running. The platform checks its own
+	// picture against that list, and the first report after a restart is
+	// the one that matters most: the machine may have come back without
+	// its containers, and the platform has to know.
+	c.reportRunning(conn)
+
+	stop := make(chan struct{})
+	defer close(stop)
+	go c.keepRunning(conn, stop)
+
 	for {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
@@ -292,6 +314,7 @@ func (c *Client) start(conn *websocket.Conn, msg Message) {
 
 		c.logf("started the box %s", msg.Box)
 		c.ReportState(msg.BoxID, api.BoxStateRunning, "the box came up")
+		c.reportRunningNow()
 	}()
 }
 
@@ -320,6 +343,7 @@ func (c *Client) sleep(msg Message) {
 
 		c.logf("put the box %s to sleep", msg.Box)
 		c.ReportState(msg.BoxID, api.BoxStateSuspend, sleepMessage(msg.IdleSeconds))
+		c.reportRunningNow()
 	}()
 }
 
@@ -378,6 +402,7 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 	// The box is running: the platform is told, so it knows the box
 	// is awake.
 	c.ReportState(msg.BoxID, api.BoxStateRunning, "the box came up")
+	c.reportRunningNow()
 
 	if err := c.Publisher.Publish(ctx, msg.ID, msg.BoxID, msg.Port, resolver); err != nil {
 		c.logf("could not publish %s:%d: %v", msg.Box, msg.Port, err)
@@ -427,6 +452,7 @@ func (c *Client) removeBox(msg Message) {
 			return
 		}
 		c.logf("removed the box %s", name)
+		c.reportRunningNow()
 	}()
 }
 
@@ -461,6 +487,7 @@ func (c *Client) releaseBox(msg Message) {
 		// The box is asleep here. It runs on another machine now.
 		c.ReportState(box, api.BoxStateSuspend, "the box runs on another machine now")
 		c.logf("let the box %s go — it runs on another machine now", name)
+		c.reportRunningNow()
 	}()
 }
 
@@ -496,12 +523,81 @@ func (c *Client) ReportState(box, state, message string) {
 
 }
 
+// runningTimeout is how long the runtime may take to say what it has
+// running.
+//
+// It is a question for the machine's own runtime, so it should be quick;
+// a runtime that hangs must not hold the machine still.
+const runningTimeout = 10 * time.Second
+
+// reportRunning tells the platform which boxes the machine has running.
+//
+// The runtime is asked every time: the machine's own memory is not good
+// enough, because what matters is what is up now, not what the machine
+// meant to start.
+func (c *Client) reportRunning(conn *websocket.Conn) {
+	if conn == nil || c.Sandbox == nil {
+		return
+	}
+
+	c.runningMu.Lock()
+	defer c.runningMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), runningTimeout)
+	defer cancel()
+	boxes, err := c.Sandbox.Running(ctx)
+	if err != nil {
+		c.logf("could not say what this machine is running: %v", err)
+		return
+	}
+
+	raw, err := Encode(Message{Type: TypeRunning, Boxes: boxes})
+	if err != nil {
+		return
+	}
+	c.writeMu.Lock()
+	conn.WriteMessage(websocket.TextMessage, raw)
+	c.writeMu.Unlock()
+}
+
+// reportRunningNow reports the running set on the current connection.
+func (c *Client) reportRunningNow() {
+	c.connMu.Lock()
+	conn := c.conn
+	c.connMu.Unlock()
+
+	c.reportRunning(conn)
+}
+
+// keepRunning reports the running set from time to time.
+//
+// A container can fall over on its own, and nothing tells the machine
+// when it does. So the machine says what it has every so often, and the
+// platform finds out.
+func (c *Client) keepRunning(conn *websocket.Conn, stop <-chan struct{}) {
+	ticker := time.NewTicker(runningEvery)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			c.reportRunning(conn)
+		}
+	}
+}
+
 // reply sends one frame back to the platform.
 func (c *Client) reply(conn *websocket.Conn, msg Message) {
 	raw, err := Encode(msg)
 	if err != nil {
 		return
 	}
+	// A WebSocket allows one writer at a time, and the state and
+	// running frames are written from the machine's own goroutines.
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	conn.WriteMessage(websocket.TextMessage, raw)
 }
 

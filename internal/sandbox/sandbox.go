@@ -77,6 +77,14 @@ type Sandbox interface {
 	// The fleet says how big its boxes are, and the machine tells the
 	// runtime. Zero leaves it to the runtime.
 	SetLimits(cpus, memoryMiB int)
+
+	// Running returns the boxes the machine has running.
+	//
+	// It is the machine's own answer, and it is the truth: the runtime
+	// is asked what it has, not what the machine remembers. The platform
+	// checks its own picture against it, so a box the machine does not
+	// have is a box that is not running — whatever the platform thought.
+	Running(ctx context.Context) ([]string, error)
 }
 
 // initBinary is the container's PID 1: the rootfs's own init.

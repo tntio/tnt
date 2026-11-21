@@ -237,7 +237,8 @@ tnt box ssh-proxy <box> [port]     Proxy SSH into the box (for an sshd ProxyComm
 tnt fleet create <name>            Create a fleet. --idle-minutes <n> says
                                     how long its boxes may sit idle;
                                     --cpus and --memory-mib say how big
-                                    they are.
+                                    they are; --oversubscription-ratio <f>
+                                    says how full a machine may get.
 tnt fleet list                     List the fleets you can use.
 tnt fleet join <name>              Put yourself on a fleet's member list.
 tnt fleet delete <name>            Delete a fleet you own.
@@ -563,7 +564,8 @@ administrator. The platform does both steps:
 
 1. the **fleet** — the newest one the account may use, which is the one
    an administrator had in mind when the account was given access;
-2. the **machine** inside it — a connected node, and the least busy one.
+2. the **machine** inside it — a connected node that still has room, and
+   the least busy of those.
 
 | Situation | What happens |
 |---|---|
@@ -572,6 +574,21 @@ administrator. The platform does both steps:
 | An administrator has no fleet | `no_fleet` — `no fleet is available — create one with tnt fleet create` |
 | The fleet has no machine | `no_node` — `no machine is serving fleet "team" — connect one with tnt fleet connect` |
 | An ordinary account, no machine | `no_permission` — `no machine is available to run the box — ask an administrator for access` |
+| Every machine is full | The box is created in **`waiting_capacity`**, and the platform puts it on a machine as soon as one has room |
+
+**A machine has a line.** A machine is full when the boxes on it ask for
+as much as it has — or as much as the fleet allows, when the fleet is
+oversubscribed. The platform does not stack a box on a machine that is
+full: the box waits instead. That is what `waiting_capacity` means: the
+box exists, it has no machine, and it is not an error.
+
+The line is a factor, set when the fleet is made:
+
+```
+$ tnt fleet create team --oversubscription-ratio 2
+Fleet team created (id=flt_9f0c1d2a3b4e)
+a machine is full at 2.00 times its size
+```
 
 The whole thing is decided by the platform, not by the command line: a
 client that names a fleet anyway gets the flag refused before it ever
@@ -723,9 +740,11 @@ say how it got there:
 }
 ```
 
-- `state` — `running`, `suspend` or `error`. The machine says which, and
-  the platform keeps the answer. A box that was just made is `running`:
-  it is a machine, and the platform tells a machine to boot it.
+- `state` — `running`, `suspend`, `error` or `waiting_capacity`. The
+  machine says which, and the platform keeps the answer. A box that was
+  just made is `running` — it is a machine, and the platform tells a
+  machine to boot it — unless the fleet has no room for it, and then it
+  waits in `waiting_capacity` until one has.
 - `events` — the last ten things that happened to the box, oldest first.
   The platform writes one line whenever the state changes, one line when a
   client asks for the box, and one of its own when a client could not be
@@ -806,6 +825,15 @@ the platform and keeps it open. While the connection is there the node is
 **online**; when it drops the platform marks the node lost. There is no
 heartbeat to send and no timer to tune: the connection *is* the heartbeat.
 
+A machine that is gone for good does not hold its boxes forever. The
+platform waits **90 seconds** after the connection drops — a machine that
+is restarting comes back, and its boxes should not have moved — and then
+takes the boxes it was running back: they are put to sleep, and they have
+no machine. When the machine comes back, it says what it has running, and
+the platform takes its word for it: a box the machine lost is a box that
+is not running, and a box the machine still has that the platform does not
+have on it is let go.
+
 ```
 $ tnt fleet node
 node web-01 serving fleet team, control ws://127.0.0.1:8080/api/v1/nodes/connect
@@ -874,6 +902,20 @@ that is deleted leaves no container and no files behind.
 the runtime takes it away when it exits: a box that sleeps — or that
 dies — leaves nothing behind on the machine, and there is no corpse to
 look at later. What is left is the box's files, which are the box.
+
+**What the machine has running is the truth.** The container carries the
+box's id in a label, so the machine can ask the runtime — not its own
+memory — what it has up:
+
+```
+$ podman ps --filter label=tnt.box --format '{{.Label "tnt.box"}}'
+box_86becf1fbe40
+box_f74ddb85504c
+```
+
+That list is what the machine reports to the platform. It is what makes a
+machine that restarted and came back without its containers say so, and a
+machine that kept them through a restart keep them.
 
 When a box does not come up, the machine says why: the container is run
 once more without `--rm`, so the runtime's own words — the exit code and
@@ -1013,15 +1055,41 @@ is somewhere it can run:
 - **The machine that carries it is there.** The box is started if it is
   asleep, and the client waits for the tunnel to open.
 - **The machine that carries it is gone.** The box goes to the fleet's
-  **least loaded machine** — the one with the most room left — and the
-  platform waits for that machine to connect. A machine that is on its
-  way back (restarting, or coming up after a reboot) is waited for: a
-  box that is coming back is a box that is coming back.
+  **least loaded machine that still has room**.
+- **Nowhere has room.** The box waits. It is put in the
+  **`waiting_capacity`** state, the client is told at once, and the
+  platform puts the box on a machine as soon as one has room. The client
+  does not sit on a connection for a machine that may never come back.
 
 A box that moves is not asleep: it is being started on the machine it
 moved to, and that machine says whether it came up (`running`) or not
 (`error`). It is never `suspend` because it moved — a move happens
 because somebody asked for the box.
+
+**The machine's word is the truth about what it is running.** The machine
+says which boxes it has — when it connects, whenever a box comes up or
+goes to sleep, and from time to time — and the platform brings its own
+picture into line:
+
+- A box the platform believes is running on a machine and that the
+  machine does not have was **lost** — the machine restarted, or its
+  container went with it. The platform takes it back: the box is put to
+  sleep, and it has no machine.
+- A box the machine is running and the platform does not have on it is
+  an **orphan** — the box moved, or the machine lost track of it. The
+  machine is told to let it go, because two machines must not write to
+  one box's files.
+
+The platform's own picture goes stale the moment a machine restarts
+without its containers, and this is what makes it true again.
+
+**A machine that is gone is waited for, and then given up on.** When a
+machine's connection drops, the platform waits **90 seconds** before it
+takes the machine's boxes away: a machine that is restarting comes back,
+and its boxes should not have moved. Past the grace, the boxes it was
+running are put to sleep — they are not running, and their files are
+still there — and they have no machine. A box that was already asleep
+keeps its machine.
 
 The load of a machine is the bigger of its two shares: the CPUs the
 boxes ask for against the CPUs the machine has, and the memory against
@@ -1032,13 +1100,33 @@ load = max(boxes × box CPUs ÷ machine CPUs, boxes × box memory ÷ machine mem
 ```
 
 Every box of a fleet is the same size, so the boxes on the machine are
-counted and multiplied by that size. A machine that has not said how big
-it is is measured as if it were 4 CPUs and 8 GiB, and a fleet that has
-not said how big its boxes are has boxes of that size too.
+counted and multiplied by that size. A box is counted whether it is
+running or asleep: a sleeping box keeps its place on the machine, because
+waking it is a boot, and the room has to be there when it does. A machine
+that has not said how big it is is measured as if it were 4 CPUs and
+8 GiB. A fleet that has not said how big its boxes are has boxes of **1
+CPU and 1 GiB** — the platform's guess at what a box is worth, not a
+limit the runtime enforces. It is a guess that lets one machine hold four
+boxes: a guess that said one box was the whole machine would mean a
+machine could never hold two, and the pool would be no pool at all.
 
 The machine tells the platform how big it is when it connects, and the
 platform keeps that: it is what makes one machine's load comparable with
 another's.
+
+**A machine is full at the fleet's oversubscription ratio.** The load
+above is the fraction of the machine the boxes ask for; a machine stops
+taking boxes when the load reaches the ratio. The default is `1.0` — no
+oversubscription, the machine is full when the boxes ask for all of it.
+A fleet that wants its machines asked for more says so:
+
+```
+tnt fleet create team --oversubscription-ratio 2
+```
+
+A machine is then full only when the boxes on it ask for twice what it
+has. The ratio is the line between "there is room" and "this machine is
+full", and a box is only ever put on a machine that is still under it.
 
 ### Publishing a port: the machine's half of the gateway
 
@@ -1322,6 +1410,7 @@ then the bytes of that one client
 {"type":"release","box_id":"box_y","box":"web"}
 {"type":"sleep","box_id":"box_y","box":"web","idle_seconds":300}
 {"type":"state","box_id":"box_y","state":"suspend","message":"the box fell asleep — nobody used it for 5m0s"}
+{"type":"running","boxes":["box_y","box_z"]}
 {"type":"error","error":"the fleet \"team\" already has a machine…"}
 ```
 
@@ -1330,6 +1419,15 @@ long they may sit idle. The rule is not repeated on every box: the
 platform decides when a box falls asleep, and it tells the machine what to
 do, not when. The state frame is the machine saying where its box is —
 `running`, `suspend` or `error` — and why, when there is a why.
+
+The running frame is the machine saying which boxes it has running. That
+list is the truth: the platform checks its own picture against it. A box
+the platform believes is running on the machine and that the machine does
+not have was lost — the machine restarted, or its container went with it —
+so the platform takes it back and puts it to sleep. A box the machine is
+running and the platform does not have on it is an orphan, and the machine
+is told to let it go. The machine says it when it connects, whenever a box
+comes up or goes to sleep, and once a minute besides.
 
 The start frame is the platform saying that a box was made: a new box is
 not asleep, it is a machine that has to be booted. The machine starts it
@@ -1398,6 +1496,7 @@ lingua franca.
 | `--idle-minutes <n>` | How long a new fleet's boxes may sit idle before they sleep (`tnt fleet create`) |
 | `--cpus <n>` | How many CPUs each box of a new fleet gets (`tnt fleet create`) |
 | `--memory-mib <n>` | How much memory each box of a new fleet gets (`tnt fleet create`) |
+| `--oversubscription-ratio <f>` | How full a machine of a new fleet may get before it takes no more boxes (`tnt fleet create`) |
 
 There is no `--local` / `--remote` switch any more: the client always talks
 to a server, and the flags say *which* one. Without them it starts the

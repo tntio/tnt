@@ -42,6 +42,13 @@ type Fleet struct {
 	// MemoryMiB is how much memory each box of this fleet gets, in
 	// MiB. Zero leaves it to the runtime.
 	MemoryMiB int `json:"memory_mib,omitempty"`
+	// OversubscriptionRatio is how full a machine of the fleet may get.
+	//
+	// It is a factor: 1.0 means the machine is full when the boxes on
+	// it ask for everything it has, and 2.0 means it may be asked for
+	// twice as much. Zero means the default, which is 1.0 — no
+	// oversubscription at all.
+	OversubscriptionRatio float64 `json:"oversubscription_ratio,omitempty"`
 }
 
 // FleetSettings are the parts of a fleet an administrator chooses.
@@ -58,6 +65,9 @@ type FleetSettings struct {
 	// MemoryMiB is how much memory each box of the fleet gets, in MiB.
 	// Zero leaves it to the runtime.
 	MemoryMiB int `json:"memory_mib,omitempty"`
+	// OversubscriptionRatio is how full a machine of the fleet may get.
+	// Zero means the default, which is 1.0.
+	OversubscriptionRatio float64 `json:"oversubscription_ratio,omitempty"`
 }
 
 // Member is an account on a fleet's member list.

@@ -49,6 +49,15 @@ type Fleet struct {
 	// MemoryMiB is how much memory each box of this fleet gets, in
 	// MiB. Zero leaves it to the container runtime.
 	MemoryMiB int `json:"memory_mib"`
+	// OversubscriptionRatio is how full a machine of this fleet may get.
+	//
+	// It is a factor: 1.0 means a machine is full when the boxes on it
+	// ask for everything it has, and 2.0 means it may be asked for twice
+	// as much. Zero means the default — 1.0, no oversubscription.
+	//
+	// The ratio is the line between "there is room" and "this machine
+	// is full": a box is only put on a machine that is still under it.
+	OversubscriptionRatio float64 `json:"oversubscription_ratio"`
 }
 
 // Node is a machine that serves a fleet.
@@ -63,6 +72,13 @@ type Node struct {
 	State string `json:"state"`
 	// LastSeen is when the node last checked in.
 	LastSeen string `json:"last_seen"`
+	// DisconnectedAt is when the node's connection went away.
+	//
+	// It is empty while the node is connected. The platform waits a
+	// while before it takes the node's boxes away — a machine that is
+	// restarting comes back, and its boxes should not have moved — and
+	// this is when the wait started.
+	DisconnectedAt string `json:"disconnected_at,omitempty"`
 	// CPUs is how many CPUs the machine said it has. Zero means it has
 	// not said, and the platform measures it as if it had the default.
 	CPUs int `json:"cpus"`
@@ -98,17 +114,43 @@ const (
 // like this. The numbers are the ones the fleet layer has always used;
 // what matters is that they are the same everywhere, so a load means
 // the same thing on every machine.
+//
+// The box is much smaller than the machine on purpose. The numbers are
+// the platform's guess at what a box is worth — the runtime may give a
+// box more than that, and an operator who wants the boxes to be bigger
+// says so on the fleet, or lets the machines be asked for more than they
+// have with the fleet's oversubscription ratio. A guess that said "one
+// box is the whole machine" would mean a machine could never hold two
+// boxes, and the pool would be no pool at all.
 const (
 	// defaultNodeCPUs is the CPU count of a machine that has not said.
 	defaultNodeCPUs = 4
 	// defaultNodeMemoryMiB is the memory of a machine that has not said.
 	defaultNodeMemoryMiB = 8192
 	// defaultBoxCPUs is the CPU count of a box whose fleet has not said.
-	defaultBoxCPUs = 4
+	defaultBoxCPUs = 1
 	// defaultBoxMemoryMiB is the memory of a box whose fleet has not
 	// said, in MiB.
-	defaultBoxMemoryMiB = 8192
+	defaultBoxMemoryMiB = 1024
 )
+
+// The default oversubscription ratio.
+//
+// A machine is full when the boxes on it ask for everything it has: no
+// oversubscription at all. A fleet that wants its machines asked for
+// more says so.
+const defaultOversubscriptionRatio = 1.0
+
+// fleetRatio is how full a machine of the fleet may get.
+//
+// A ratio that is not a number — zero, or something an administrator
+// typed wrongly — is no oversubscription: the platform does not guess.
+func fleetRatio(fleet Fleet) float64 {
+	if fleet.OversubscriptionRatio <= 0 {
+		return defaultOversubscriptionRatio
+	}
+	return fleet.OversubscriptionRatio
+}
 
 // requireAdmin refuses the operation when the account is not an
 // administrator.
@@ -176,17 +218,22 @@ func (b *Backend) CreateFleet(ctx context.Context, name string, settings api.Fle
 		return nil, api.NewFault(400, "bad_request",
 			"the memory of a box cannot be negative")
 	}
+	if settings.OversubscriptionRatio < 0 {
+		return nil, api.NewFault(400, "bad_request",
+			"the oversubscription ratio cannot be negative — it is a factor")
+	}
 
 	fleet := Fleet{
-		ID:          id,
-		Name:        name,
-		Public:      false,
-		Members:     []string{},
-		Seq:         seq + 1,
-		IdleMinutes: settings.IdleMinutes,
-		CPUs:        settings.CPUs,
-		MemoryMiB:   settings.MemoryMiB,
-		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
+		ID:                    id,
+		Name:                  name,
+		Public:                false,
+		Members:               []string{},
+		Seq:                   seq + 1,
+		IdleMinutes:           settings.IdleMinutes,
+		CPUs:                  settings.CPUs,
+		MemoryMiB:             settings.MemoryMiB,
+		OversubscriptionRatio: settings.OversubscriptionRatio,
+		CreatedAt:             time.Now().UTC().Format(time.RFC3339),
 	}
 	b.store.data.Fleets = append(b.store.data.Fleets, fleet)
 
@@ -571,6 +618,8 @@ func (s *Store) registerNodeLocked(user User, fleetName, host string, cpus, memo
 		}
 		s.data.Nodes[i].LastSeen = now
 		s.data.Nodes[i].State = NodeStateReady
+		// The machine is here again: the wait for it is over.
+		s.data.Nodes[i].DisconnectedAt = ""
 		// The machine says where it keeps its boxes: it knows, and
 		// the platform does not.
 		s.data.Nodes[i].SharedFS = sharedFS
@@ -658,7 +707,9 @@ func (s *Store) checkFleetMachines(fleet Fleet, host string, sharedFS bool) erro
 // MarkNodeLost records that a node's connection is gone.
 //
 // The node is not deleted: it keeps its identity, so the next connection is
-// the same node again. Only its state changes — from ready to lost.
+// the same node again. Only its state changes — from ready to lost — and
+// the moment it went is written down: the platform waits a while before
+// it takes the machine's boxes away, and this is when the wait started.
 func (s *Store) MarkNodeLost(fleetName, host string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -669,6 +720,7 @@ func (s *Store) MarkNodeLost(fleetName, host string) error {
 		return nil
 	}
 	host = strings.TrimSpace(host)
+	now := time.Now().UTC().Format(time.RFC3339)
 	for i, node := range s.data.Nodes {
 		if node.Fleet != fleet.ID || node.Host != host {
 			continue
@@ -677,10 +729,112 @@ func (s *Store) MarkNodeLost(fleetName, host string) error {
 			return nil
 		}
 		s.data.Nodes[i].State = NodeStateLost
-		s.data.Nodes[i].LastSeen = time.Now().UTC().Format(time.RFC3339)
+		s.data.Nodes[i].LastSeen = now
+		s.data.Nodes[i].DisconnectedAt = now
 		return s.save()
 	}
 	return nil
+}
+
+// AllNodes returns every machine the platform knows about.
+//
+// The reconciler looks at them all: a machine that has been gone for a
+// while has to have its boxes taken away.
+func (s *Store) AllNodes() []Node {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	nodes := make([]Node, 0, len(s.data.Nodes))
+	nodes = append(nodes, s.data.Nodes...)
+	return nodes
+}
+
+// BoxesOnNode returns the boxes a machine carries.
+//
+// It is the platform's picture of the machine, and the machine's own
+// report of what it has running is checked against it.
+func (s *Store) BoxesOnNode(nodeID string) []Box {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	boxes := []Box{}
+	for _, box := range s.data.Boxes {
+		if box.Node == nodeID {
+			boxes = append(boxes, box)
+		}
+	}
+	return boxes
+}
+
+// ReclaimBox takes a box back from a machine.
+//
+// The box is not running any more — the machine does not have it, or the
+// machine is gone — so it is put to sleep and left without a machine.
+// Its files stay where they are, and the next connection to the box puts
+// it on a machine again.
+func (s *Store) ReclaimBox(boxID, message string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	idx := s.boxIndex(boxID)
+	if idx < 0 {
+		return nil
+	}
+	box := &s.data.Boxes[idx]
+	if box.Node == "" {
+		return nil
+	}
+	box.State = api.BoxStateSuspend
+	box.Node = ""
+	box.Release = ""
+	if message == "" {
+		message = "the machine does not have the box any more"
+	}
+	addEvent(box, api.BoxStateSuspend, message)
+	return s.save()
+}
+
+// ReclaimNodeBoxes takes back the boxes of a machine that is gone.
+//
+// The machine is not there, so the boxes it was running are not running
+// either: they are put to sleep and left without a machine. The boxes
+// that were already asleep keep their machine — the machine may come
+// back, and the box's files are there.
+//
+// The boxes that were taken back are returned, so the caller can say what
+// happened.
+func (s *Store) ReclaimNodeBoxes(nodeID string) ([]Box, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	taken := []Box{}
+	for i := range s.data.Boxes {
+		box := &s.data.Boxes[i]
+		if box.Node != nodeID {
+			continue
+		}
+		if box.State != api.BoxStateRunning {
+			// The box is already asleep. It keeps its machine.
+			continue
+		}
+		box.State = api.BoxStateSuspend
+		box.Node = ""
+		box.Release = ""
+		addEvent(box, api.BoxStateSuspend,
+			"the machine is gone — the box fell asleep")
+		taken = append(taken, *box)
+	}
+	if len(taken) == 0 {
+		return taken, nil
+	}
+	if err := s.save(); err != nil {
+		return nil, err
+	}
+	return taken, nil
 }
 
 // RemoveNode takes a machine out of a fleet.
@@ -810,35 +964,81 @@ func (s *Store) pickFleet(user User) (Fleet, error) {
 // there cannot run anything — and the least busy one gets it, so a pool of
 // two spreads the work instead of stacking everything on the first.
 //
+// One rule narrows it down further: **room.** A machine that is already
+// full is not asked to take another box. The fleet says how full a
+// machine may get, and the line is the fleet's oversubscription ratio.
+//
+// When every machine of the fleet is full there is no machine to pick:
+// the box waits for capacity, and that is not an error — the platform
+// puts it on a machine as soon as one has room.
+//
 // The caller must hold the lock.
-func (s *Store) pickNode(user User, fleet Fleet) (Node, error) {
-	nodes := s.nodesOfFleet(fleet)
+func (s *Store) pickNode(user User, fleet Fleet) (Node, bool, error) {
+	nodes := s.readyNodes(fleet)
 
 	// Only a machine that is connected can take a new box: a box on a
 	// machine that is not there is a box that does not run.
-	best := Node{}
-	found := false
-	for _, node := range nodes {
-		if node.State != NodeStateReady {
-			continue
-		}
-		best = node
-		found = true
-		break
-	}
-
-	if !found {
+	if len(nodes) == 0 {
 		if user.Admin {
-			return Node{}, api.NewFault(409, api.CodeNoNode,
+			return Node{}, false, api.NewFault(409, api.CodeNoNode,
 				"no machine is serving fleet %q — connect one with `tnt fleet connect`", fleet.Name)
 		}
 		// The account is not told about fleets, and the machine is part
 		// of that layer, so the platform says the only thing that
 		// matters to the user: no permission.
-		return Node{}, api.NewFault(403, api.CodeNoPermission,
+		return Node{}, false, api.NewFault(403, api.CodeNoPermission,
 			"no machine is available to run the box — ask an administrator for access")
 	}
-	return best, nil
+
+	free := s.withRoom(nodes, fleet)
+	if len(free) == 0 {
+		// Every machine is full. The box waits.
+		return Node{}, false, nil
+	}
+
+	return free[0], true, nil
+}
+
+// readyNodes returns the fleet's machines that are connected.
+//
+// The caller must hold the lock.
+func (s *Store) readyNodes(fleet Fleet) []Node {
+	nodes := []Node{}
+	for _, node := range s.nodesOfFleet(fleet) {
+		if node.State != NodeStateReady {
+			continue
+		}
+		nodes = append(nodes, node)
+	}
+	return nodes
+}
+
+// withRoom keeps the machines that still have room for another box.
+//
+// The order is kept: the caller picks the first one it wants, and the
+// first one is the least loaded.
+//
+// The caller must hold the lock.
+func (s *Store) withRoom(nodes []Node, fleet Fleet) []Node {
+	free := make([]Node, 0, len(nodes))
+	for _, node := range nodes {
+		if s.nodeAccepts(node, fleet) {
+			free = append(free, node)
+		}
+	}
+	return free
+}
+
+// nodeAccepts says whether a machine still has room for another box.
+//
+// The fleet says how full a machine may get, and the ratio is the line:
+// a machine whose load has reached it is full. The load is measured
+// against the machine's own size, so a machine that has not said how
+// big it is is measured against the default.
+//
+// The caller must hold the lock.
+func (s *Store) nodeAccepts(node Node, fleet Fleet) bool {
+	return s.nodeLoad(node, fleet) < fleetRatio(fleet)
 }
 
 // nodesOfFleet returns the fleet's machines, ordered by load.
@@ -918,30 +1118,22 @@ func nodeLoad(boxes, nodeCPUs, nodeMemoryMiB, boxCPUs, boxMemoryMiB int) float64
 // placeBox picks the machine a box that is not running should run on.
 //
 // It is the wake-up path: the machine that carried the box is gone, so
-// the box is put on the fleet's least loaded machine.
+// the box is put on the fleet's least loaded machine that still has
+// room.
 //
-// A machine that is not connected is picked only when no connected
-// machine is left: the caller waits for it to come back, and a box that
-// is waiting is better than a box that is nowhere.
+// A machine that is not connected is not picked at all. The platform
+// does not wait for a machine to come back — the box waits for capacity
+// instead, and the client is told at once.
 //
 // The caller must hold the lock.
 func (s *Store) placeBox(fleet Fleet) (Node, bool) {
-	nodes := s.nodesOfFleet(fleet)
-	if len(nodes) == 0 {
+	// A box never crosses a fleet: the machine it goes to is a
+	// machine of the fleet the box was placed in, and of no other.
+	free := s.withRoom(s.readyNodes(fleet), fleet)
+	if len(free) == 0 {
 		return Node{}, false
 	}
-	for _, node := range nodes {
-		// A box never crosses a fleet: the machine it goes to is a
-		// machine of the fleet the box was placed in, and of no
-		// other.
-		if node.Fleet != fleet.ID {
-			continue
-		}
-		if node.State == NodeStateReady {
-			return node, true
-		}
-	}
-	return nodes[0], true
+	return free[0], true
 }
 
 // boxesOnNode counts the boxes running on a machine.
@@ -980,8 +1172,12 @@ const maxBoxEvents = 10
 //
 // It is the wake-up path. The machine that carried the box is kept when
 // it is connected; when it is not, the box goes to the fleet's least
-// loaded machine — the one with the most room left — and the caller
-// waits for that machine to connect.
+// loaded machine — the one with the most room left.
+//
+// When no machine has room the box **waits**: it is left without a
+// machine, in the waiting_capacity state, and the caller is told so.
+// Nobody waits with the platform — the client is told at once, and the
+// box goes on a machine as soon as one has room.
 //
 // The box and the machine are returned: the box because its machine may
 // have changed, the machine because the caller has to talk to it.
@@ -990,18 +1186,11 @@ func (s *Store) PlaceBox(boxID string) (Box, Node, error) {
 	defer s.mu.Unlock()
 	s.reloadLocked()
 
-	var box Box
-	found := false
-	for _, candidate := range s.data.Boxes {
-		if candidate.ID == boxID {
-			box = candidate
-			found = true
-			break
-		}
-	}
-	if !found {
+	idx := s.boxIndex(boxID)
+	if idx < 0 {
 		return Box{}, Node{}, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
 	}
+	box := &s.data.Boxes[idx]
 
 	fleet, ok := s.fleetByID(box.Fleet)
 	if !ok {
@@ -1013,17 +1202,44 @@ func (s *Store) PlaceBox(boxID string) (Box, Node, error) {
 	// files are on that machine, and a box that comes back somewhere
 	// else comes back without them.
 	if node, ok := s.nodeByID(box.Node); ok && node.State == NodeStateReady {
-		return box, node, nil
+		return *box, node, nil
 	}
-
-	previous := box.Node
 
 	// The machine is one of the fleet's own: a box never crosses a
 	// fleet, and the fleet is what says where a box may run.
+	node, ok := s.placeBoxOn(box, fleet)
+	if !ok {
+		// There is nowhere for the box to go: it waits for a machine
+		// with room, and the caller is told at once.
+		s.waitForCapacity(box)
+		if err := s.save(); err != nil {
+			return Box{}, Node{}, err
+		}
+		return *box, Node{}, api.NewFault(409, api.CodeWaitingCapacity,
+			"the box %q is waiting for a machine with room — every machine of fleet %q is full or gone",
+			box.Name, fleet.Name)
+	}
+
+	if err := s.save(); err != nil {
+		return Box{}, Node{}, err
+	}
+	return *box, node, nil
+}
+
+// placeBoxOn puts a box on a machine of its fleet.
+//
+// The box is changed in place: the machine it is on, the note that the
+// machine it left still has to let it go, the state and the history.
+//
+// The machine is returned when there was one to put it on.
+//
+// The caller holds the lock.
+func (s *Store) placeBoxOn(box *Box, fleet Fleet) (Node, bool) {
+	previous := box.Node
+
 	node, ok := s.placeBox(fleet)
 	if !ok {
-		return Box{}, Node{}, api.NewFault(409, api.CodeNoNode,
-			"no machine is serving fleet %q — connect one with `tnt fleet connect`", fleet.Name)
+		return Node{}, false
 	}
 
 	box.Node = node.ID
@@ -1034,26 +1250,132 @@ func (s *Store) PlaceBox(boxID string) (Box, Node, error) {
 		// machines would write to one box's files.
 		box.Release = previous
 	}
-	for i := range s.data.Boxes {
-		if s.data.Boxes[i].ID == boxID {
-			s.data.Boxes[i].Node = node.ID
-			s.data.Boxes[i].Release = box.Release
-			if previous != "" && previous != node.ID {
-				// The box has moved. A move happens because somebody
-				// asked for the box, and the machine it moved to is
-				// starting it right now — so it is not asleep, and it
-				// is not an error either. The machine says which it
-				// is when it is done.
-				s.data.Boxes[i].State = api.BoxStateRunning
-				addEvent(&s.data.Boxes[i], api.EventMoved,
-					fmt.Sprintf("the box moved to the machine %s", node.Host))
-			}
+	if previous != node.ID {
+		// The box is on a machine now, and the machine it moved to is
+		// starting it right now — so it is not asleep, and it is not
+		// an error either. The machine says which it is when it is
+		// done.
+		box.State = api.BoxStateRunning
+		if previous == "" {
+			// It had no machine at all: it was waiting for one.
+			addEvent(box, api.EventMoved,
+				fmt.Sprintf("the box is on the machine %s now", node.Host))
+		} else {
+			addEvent(box, api.EventMoved,
+				fmt.Sprintf("the box moved to the machine %s", node.Host))
 		}
 	}
-	if err := s.save(); err != nil {
-		return Box{}, Node{}, err
+	return node, true
+}
+
+// waitForCapacity puts a box in the waiting state.
+//
+// The box has no machine to run on: every machine of the fleet is full,
+// or none of them is there. It waits — the platform puts it on a
+// machine as soon as one has room — and the client is told at once.
+//
+// The caller holds the lock.
+func (s *Store) waitForCapacity(box *Box) {
+	box.Node = ""
+	box.Release = ""
+	if box.State == api.BoxStateWaitingCapacity {
+		return
 	}
-	return box, node, nil
+	box.State = api.BoxStateWaitingCapacity
+	addEvent(box, api.BoxStateWaitingCapacity,
+		"the box is waiting for a machine with room")
+}
+
+// PromoteWaitingBox puts a box that was waiting for capacity on a
+// machine.
+//
+// It is what the platform does when a machine has room again. The box
+// and the machine are returned when there was room; the third answer is
+// false when there is still no room anywhere, and the box keeps waiting.
+//
+// The caller holds the lock.
+func (s *Store) PromoteWaitingBox(boxID string) (Box, Node, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	idx := s.boxIndex(boxID)
+	if idx < 0 {
+		return Box{}, Node{}, false, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
+	}
+	box := &s.data.Boxes[idx]
+
+	fleet, ok := s.fleetByID(box.Fleet)
+	if !ok {
+		return Box{}, Node{}, false, api.NewFault(404, api.CodeFleetNotFound,
+			"the fleet of the box %q does not exist", box.Name)
+	}
+
+	node, ok := s.placeBoxOn(box, fleet)
+	if !ok {
+		return *box, Node{}, false, nil
+	}
+	if err := s.save(); err != nil {
+		return Box{}, Node{}, false, err
+	}
+	return *box, node, true, nil
+}
+
+// WaitForCapacity puts a box back in the waiting state.
+//
+// It is what happens when a machine that was to carry the box does not
+// take it after all: the box has no machine again, so it waits, and the
+// reconciler tries somewhere else.
+func (s *Store) WaitForCapacity(boxID, message string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	idx := s.boxIndex(boxID)
+	if idx < 0 {
+		return nil
+	}
+	box := &s.data.Boxes[idx]
+	box.Node = ""
+	box.Release = ""
+	if box.State == api.BoxStateWaitingCapacity {
+		return nil
+	}
+	box.State = api.BoxStateWaitingCapacity
+	if message == "" {
+		message = "the box is waiting for a machine with room"
+	}
+	addEvent(box, api.BoxStateWaitingCapacity, message)
+	return s.save()
+}
+
+// WaitingBoxes returns the boxes that are waiting for a machine.//
+// They are the boxes the platform could not place: every machine of
+// their fleet is full, or none of them is there.
+func (s *Store) WaitingBoxes() []Box {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	boxes := []Box{}
+	for _, box := range s.data.Boxes {
+		if box.State == api.BoxStateWaitingCapacity {
+			boxes = append(boxes, box)
+		}
+	}
+	return boxes
+}
+
+// boxIndex returns where the box is in the store, or -1.
+//
+// The caller holds the lock.
+func (s *Store) boxIndex(id string) int {
+	for i := range s.data.Boxes {
+		if s.data.Boxes[i].ID == id {
+			return i
+		}
+	}
+	return -1
 }
 
 // BoxesToRelease returns the boxes a machine still has to let go.
@@ -1130,7 +1452,7 @@ func (s *Store) setBoxStateLocked(boxID, state, message string) error {
 		return nil
 	}
 	switch state {
-	case api.BoxStateRunning, api.BoxStateSuspend, api.BoxStateError:
+	case api.BoxStateRunning, api.BoxStateSuspend, api.BoxStateError, api.BoxStateWaitingCapacity:
 	default:
 		return fmt.Errorf("the state %q is not a state of a box", state)
 	}
@@ -1221,7 +1543,7 @@ func (s *Store) RecordEvent(boxID, kind, message string) error {
 // to the box, and they are news every time they happen.
 func isStateKind(kind string) bool {
 	switch kind {
-	case api.BoxStateRunning, api.BoxStateSuspend, api.BoxStateError:
+	case api.BoxStateRunning, api.BoxStateSuspend, api.BoxStateError, api.BoxStateWaitingCapacity:
 		return true
 	}
 	return false
@@ -1377,17 +1699,18 @@ func (s *Store) fleetView(fleet Fleet, user User) (*api.Fleet, bool) {
 	}
 
 	view := &api.Fleet{
-		ID:          fleet.ID,
-		Name:        fleet.Name,
-		Access:      access,
-		Public:      fleet.Public,
-		Members:     len(fleet.Members),
-		Boxes:       s.countBoxes(fleet.ID),
-		Nodes:       s.countNodes(fleet.ID),
-		CreatedAt:   fleet.CreatedAt,
-		IdleMinutes: fleet.IdleMinutes,
-		CPUs:        fleet.CPUs,
-		MemoryMiB:   fleet.MemoryMiB,
+		ID:                    fleet.ID,
+		Name:                  fleet.Name,
+		Access:                access,
+		Public:                fleet.Public,
+		Members:               len(fleet.Members),
+		Boxes:                 s.countBoxes(fleet.ID),
+		Nodes:                 s.countNodes(fleet.ID),
+		CreatedAt:             fleet.CreatedAt,
+		IdleMinutes:           fleet.IdleMinutes,
+		CPUs:                  fleet.CPUs,
+		MemoryMiB:             fleet.MemoryMiB,
+		OversubscriptionRatio: fleetRatio(fleet),
 	}
 	return view, true
 }

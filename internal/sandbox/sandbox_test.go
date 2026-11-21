@@ -137,7 +137,7 @@ func TestMaterialize_拷贝是完整的(t *testing.T) {
 }
 
 func TestRunArgv_一号进程是rootfs自己的init(t *testing.T) {
-	argv := runArgv("tnt-web-1234abcd", "/srv/tnt/boxes/web/rootfs", 2, 512)
+	argv := runArgv("box_1234abcd", "tnt-web-1234abcd", "/srv/tnt/boxes/web/rootfs", 2, 512)
 
 	joined := strings.Join(argv, " ")
 	if !strings.Contains(joined, "--rootfs /srv/tnt/boxes/web/rootfs") {
@@ -170,7 +170,7 @@ func TestRunArgv_一号进程是rootfs自己的init(t *testing.T) {
 // it the reason it exited. The run that finds out why a box did not come
 // up keeps the container, so what it said can still be read.
 func TestRunArgvKeep_留着容器是为了看它说了什么(t *testing.T) {
-	argv := runArgvKeep("tnt-web-1234abcd", "/srv/tnt/boxes/web/rootfs", 2, 512)
+	argv := runArgvKeep("box_1234abcd", "tnt-web-1234abcd", "/srv/tnt/boxes/web/rootfs", 2, 512)
 
 	joined := strings.Join(argv, " ")
 	if strings.Contains(joined, "--rm") {

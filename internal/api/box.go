@@ -27,6 +27,14 @@ const (
 	// It is a suspended box that says so. The reason is in the box's
 	// events.
 	BoxStateError = "error"
+	// BoxStateWaitingCapacity means the box has no machine to run on.
+	//
+	// Every machine of the fleet is full — or none of them is there —
+	// so the box waits instead of being put on a machine that has no
+	// room for it. It is not an error: the platform puts the box on a
+	// machine as soon as one has room, and the box says so when it
+	// comes up.
+	BoxStateWaitingCapacity = "waiting_capacity"
 )
 
 // The kinds of event a box has.

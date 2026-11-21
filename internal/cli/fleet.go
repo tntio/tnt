@@ -103,9 +103,10 @@ func fleetCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	defer conn.close()
 
 	settings := api.FleetSettings{
-		IdleMinutes: g.idleMinutes,
-		CPUs:        g.cpus,
-		MemoryMiB:   g.memoryMiB,
+		IdleMinutes:           g.idleMinutes,
+		CPUs:                  g.cpus,
+		MemoryMiB:             g.memoryMiB,
+		OversubscriptionRatio: g.oversubscriptionRatio,
 	}
 	fleet, err := conn.client.CreateFleet(ctx, name, settings)
 	if err != nil {
@@ -122,6 +123,9 @@ func fleetCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	if fleet.CPUs > 0 || fleet.MemoryMiB > 0 {
 		fmt.Fprintf(env.Stdout, "each box gets %d CPUs and %d MiB\n", fleet.CPUs, fleet.MemoryMiB)
+	}
+	if fleet.OversubscriptionRatio > 0 {
+		fmt.Fprintf(env.Stdout, "a machine is full at %.2f times its size\n", fleet.OversubscriptionRatio)
 	}
 	return ExitOK
 }

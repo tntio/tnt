@@ -22,11 +22,29 @@ type Stub struct {
 	mu sync.Mutex
 	// listeners holds the box's listeners, by box and by port.
 	listeners map[string]map[int]net.Listener
+	// running holds the boxes that are up: the stand-in has no
+	// container, so "running" is "it was started and not stopped".
+	running map[string]bool
 }
 
 // NewStub returns a stand-in sandbox.
 func NewStub() *Stub {
-	return &Stub{listeners: map[string]map[int]net.Listener{}}
+	return &Stub{
+		listeners: map[string]map[int]net.Listener{},
+		running:   map[string]bool{},
+	}
+}
+
+// Running returns the boxes the stand-in has running.
+func (s *Stub) Running(_ context.Context) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	boxes := []string{}
+	for name := range s.running {
+		boxes = append(boxes, name)
+	}
+	return boxes, nil
 }
 
 // Ensure opens a listener for the box's port and returns its address.
@@ -46,6 +64,10 @@ func (s *Stub) Ensure(_ context.Context, name string, port int) (string, error) 
 	if s.listeners == nil {
 		s.listeners = map[string]map[int]net.Listener{}
 	}
+	if s.running == nil {
+		s.running = map[string]bool{}
+	}
+	s.running[name] = true
 	if s.listeners[name] == nil {
 		s.listeners[name] = map[int]net.Listener{}
 	}
@@ -65,8 +87,17 @@ func (s *Stub) Ensure(_ context.Context, name string, port int) (string, error) 
 // Start says the box is up.
 //
 // The stand-in has nothing to boot: it answers on the ports it is asked
-// for, whenever it is asked. So there is nothing to do here.
-func (s *Stub) Start(_ context.Context, _ string) error {
+// for, whenever it is asked. It is remembered as running all the same —
+// the machine reports what it has running, and a stand-in that never said
+// so would look like a machine that lost all its boxes.
+func (s *Stub) Start(_ context.Context, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.running == nil {
+		s.running = map[string]bool{}
+	}
+	s.running[name] = true
 	return nil
 }
 
@@ -88,6 +119,7 @@ func (s *Stub) Stop(_ context.Context, name string) error {
 		delete(s.listeners[name], port)
 	}
 	delete(s.listeners, name)
+	delete(s.running, name)
 	return nil
 }
 
@@ -110,6 +142,7 @@ func (s *Stub) Close() error {
 		}
 	}
 	s.listeners = map[string]map[int]net.Listener{}
+	s.running = map[string]bool{}
 	return nil
 }
 
@@ -123,6 +156,7 @@ func (s *Stub) Remove(_ context.Context, name string) error {
 		delete(s.listeners[name], port)
 	}
 	delete(s.listeners, name)
+	delete(s.running, name)
 	return nil
 }
 

@@ -103,6 +103,11 @@ type Server struct {
 	// It is the platform that decides: it knows which boxes have
 	// connections and what has happened to them.
 	keeper *BoxKeeper
+
+	// reconciler takes back the boxes of machines that are gone, and
+	// puts the boxes that were waiting for capacity on machines that
+	// have room.
+	reconciler *Reconciler
 }
 
 // SetGatewayAddr records where the gateway listens.
@@ -119,6 +124,7 @@ func NewServer(store *store.Store) *Server {
 	s := &Server{store: store}
 	s.hub = NewNodeHub(store)
 	s.keeper = NewBoxKeeper(store, s.hub)
+	s.reconciler = NewReconciler(store, s.hub)
 	return s
 }
 
@@ -165,6 +171,7 @@ func (s *Server) SetLogger(w io.Writer) {
 	// call.
 	s.hub.SetLogger(w)
 	s.keeper.SetLogger(w)
+	s.reconciler.SetLogger(w)
 
 	if w == nil {
 		s.logger = nil
@@ -180,6 +187,7 @@ func (s *Server) SetLogger(w io.Writer) {
 // too.
 func (s *Server) Start(ctx context.Context) {
 	go s.keeper.Run(ctx)
+	go s.reconciler.Run(ctx)
 }
 
 // Handler returns the HTTP handler.
@@ -665,14 +673,20 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 	//
 	// The client does not wait for the boot: the box is on its way up,
 	// and the state says so.
-	if err := s.hub.Start(box.Node, box.ID, box.Name); err != nil {
-		s.hub.logf("could not start the box %s: %v", box.ID, err)
-		// The machine that should have started it was not there. The
-		// box is not asleep — nobody has put it to sleep — but it is
-		// not up either, and the history says why.
-		if err := s.store.RecordEvent(box.ID, api.BoxStateError,
-			"the box could not be started: "+err.Error()); err != nil {
-			s.hub.logf("could not record the event of the box %s: %v", box.ID, err)
+	//
+	// A box that has no machine waits for capacity: there is nothing to
+	// boot, and the reconciler puts it on a machine as soon as one has
+	// room.
+	if box.Node != "" {
+		if err := s.hub.Start(box.Node, box.ID, box.Name); err != nil {
+			s.hub.logf("could not start the box %s: %v", box.ID, err)
+			// The machine that should have started it was not there.
+			// The box is not asleep — nobody has put it to sleep — but
+			// it is not up either, and the history says why.
+			if err := s.store.RecordEvent(box.ID, api.BoxStateError,
+				"the box could not be started: "+err.Error()); err != nil {
+				s.hub.logf("could not record the event of the box %s: %v", box.ID, err)
+			}
 		}
 	}
 

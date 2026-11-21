@@ -98,12 +98,13 @@ func TestPublish_机器没了箱子换个机器(t *testing.T) {
 	}
 }
 
-// TestPublish_机器还没连上就等着 is the other half.
+// TestPublish_机器不在就立刻说等着 is the other half.
 //
-// The machine that carries the box is on its way back: the platform
-// waits for it, because a box that is coming back is a box that is
-// coming back.
-func TestPublish_机器还没连上就等着(t *testing.T) {
+// The machine that carries the box is away. The platform does not make
+// the client sit on a connection waiting for it: the box waits for
+// capacity, the answer comes at once, and the box goes on a machine when
+// there is one.
+func TestPublish_机器不在就立刻说等着(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	// One machine, connected.
@@ -111,7 +112,8 @@ func TestPublish_机器还没连上就等着(t *testing.T) {
 	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
 
 	backend := storeBackend(t, statePath, "tok_abc")
-	if _, err := backend.CreateBox(context.Background(), "web"); err != nil {
+	box, err := backend.CreateBox(context.Background(), "web")
+	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
@@ -119,27 +121,43 @@ func TestPublish_机器还没连上就等着(t *testing.T) {
 	cancel()
 	waitNodeState(t, statePath, "team", "web-01", store.NodeStateLost)
 
-	// The client asks for a way in while the machine is still away.
-	type answer struct {
-		body string
+	// The client asks for a way in while the machine is away. The answer
+	// is immediate: nobody waits with the platform.
+	started := time.Now()
+	code, body := postPublish(t, ts, "tok_abc", "web", 80)
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("the platform made the client wait %s", elapsed)
 	}
-	answers := make(chan answer, 1)
-	go func() {
-		_, body := postPublish(t, ts, "tok_abc", "web", 80)
-		answers <- answer{body: body}
-	}()
+	if code == http.StatusCreated {
+		t.Fatalf("the publish was handed out while the box had no machine: %s", body)
+	}
+	if !strings.Contains(body, api.CodeWaitingCapacity) {
+		t.Fatalf("the answer does not say the box is waiting for capacity: %s", body)
+	}
 
-	// The machine comes back.
-	time.Sleep(300 * time.Millisecond)
+	waiting, ok := srv.store.BoxByID(box.ID)
+	if !ok {
+		t.Fatal("the box is gone")
+	}
+	if waiting.State != api.BoxStateWaitingCapacity || waiting.Node != "" {
+		t.Errorf("the box is %q on %q, want %q on no machine",
+			waiting.State, waiting.Node, api.BoxStateWaitingCapacity)
+	}
+
+	// The machine comes back: the reconciler puts the box on it, and the
+	// box is on its way up again.
 	startMachine(t, srv, ts, "tok_abc", "team", "web-01", true, nil)
+	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
 
-	select {
-	case got := <-answers:
-		if strings.Contains(got.body, "did not connect") {
-			t.Fatalf("the platform did not wait for the machine: %s", got.body)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("the platform did not wait for the machine")
+	srv.reconciler.Sweep()
+
+	placed, ok := srv.store.BoxByID(box.ID)
+	if !ok {
+		t.Fatal("the box is gone")
+	}
+	if placed.State != api.BoxStateRunning || placed.Node == "" {
+		t.Errorf("the box is %q on %q, want %q on the machine that came back",
+			placed.State, placed.Node, api.BoxStateRunning)
 	}
 }
 
@@ -236,6 +254,10 @@ func (s *recordingSandbox) Refresh(string) {}
 func (s *recordingSandbox) Remove(context.Context, string) error { return nil }
 
 func (s *recordingSandbox) Stop(context.Context, string) error { return nil }
+
+// Running says what the machine has running. This stand-in has no
+// container, and the tests that use it do not put boxes on a machine.
+func (s *recordingSandbox) Running(context.Context) ([]string, error) { return nil, nil }
 
 func (s *recordingSandbox) SetLimits(cpus, memoryMiB int) {
 	s.mu.Lock()

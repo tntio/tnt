@@ -144,6 +144,9 @@ type globals struct {
 	// cpus and memoryMiB are how big the boxes of a new fleet are.
 	cpus      int
 	memoryMiB int
+	// oversubscriptionRatio is how full a machine of a new fleet may
+	// get.
+	oversubscriptionRatio float64
 	// fleetSettingsSet records whether any of the fleet's settings was
 	// given, so that they can be refused where they mean nothing.
 	fleetSettingsSet bool
@@ -293,6 +296,17 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 			}
 			g.memoryMiB = n
 			g.fleetSettingsSet = true
+		case "--oversubscription-ratio":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			n, err := strconv.ParseFloat(v, 64)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("--oversubscription-ratio must be a factor, like 1.0 or 2.0")
+			}
+			g.oversubscriptionRatio = n
+			g.fleetSettingsSet = true
 		default:
 			g.unknown = append(g.unknown, arg)
 		}
@@ -407,7 +421,7 @@ func rejectServerFlags(g *globals) error {
 // makes a fleet.
 func rejectFleetSettings(g *globals) error {
 	if g.fleetSettingsSet {
-		return fmt.Errorf("--idle-minutes, --cpus and --memory-mib belong to `tnt fleet create`")
+		return fmt.Errorf("--idle-minutes, --cpus, --memory-mib and --oversubscription-ratio belong to `tnt fleet create`")
 	}
 	return nil
 }
@@ -467,7 +481,10 @@ Usage:
   tnt box ssh-proxy <box> [port]        Proxy SSH into the box (for sshd ProxyCommand)
 `)
 	if admin {
-		fmt.Fprint(w, `  tnt fleet create <fleet-name>         Create a fleet
+		fmt.Fprint(w, `  tnt fleet create <fleet-name>         Create a fleet. --idle-minutes <n>,
+                                         --cpus <n>, --memory-mib <n> and
+                                         --oversubscription-ratio <f>
+                                         say what its boxes are like
   tnt fleet list                        List the fleets you can use
   tnt fleet join <fleet-name>           Join a fleet
   tnt fleet delete <fleet-name>         Delete a fleet you own

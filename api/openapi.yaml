@@ -265,13 +265,18 @@ paths:
         The request names the sandbox and nothing else.
 
         The platform picks the fleet — the newest one the account may use —
-        and then picks a machine in it: a machine that is ready, and the
-        least busy of those. The answer says which fleet and which machine
-        it picked.
+        and then picks a machine in it: a machine that is ready, that still
+        has room under the fleet's oversubscription ratio, and the least
+        busy of those. The answer says which fleet and which machine it
+        picked.
 
         A sandbox cannot be created when the account may use no fleet at
         all. An administrator is told `no_fleet`; an ordinary account is
         told `no_permission`, because it is not told that fleets exist.
+
+        When every machine of the fleet is full, the sandbox is created in
+        the `waiting_capacity` state and the platform puts it on a machine
+        as soon as one has room.
       requestBody:
         required: true
         content:
@@ -388,11 +393,18 @@ paths:
                   type: integer
                   description: |
                     How much memory each box of this fleet gets, in MiB.
+                oversubscription_ratio:
+                  type: number
+                  format: double
+                  description: |
+                    How full a machine of the fleet may get. Zero means the
+                    default, which is 1.0 — no oversubscription.
             example:
               name: team
               idle_minutes: 5
               cpus: 2
               memory_mib: 1024
+              oversubscription_ratio: 1.0
       responses:
         "201":
           description: The fleet.
@@ -1114,14 +1126,19 @@ components:
           description: |
             Where the box is.
 
-            - `running` — the box is running. A new box is running: it
-              is a machine that has to be booted, and the platform boots
-              it as soon as it is made.
+            - `running` — the box is running. A new box is running when a
+              machine of its fleet has room for it: it is a machine that
+              has to be booted, and the platform boots it as soon as it is
+              made.
             - `suspend` — the box is asleep: its container is gone, its
               files are kept, and the next connection wakes it.
             - `error` — the box could not be started. It is asleep like a
               suspended box, and the reason is in its events.
-          enum: [running, suspend, error]
+            - `waiting_capacity` — the box has no machine to run on: every
+              machine of its fleet is full, or none of them is there. It
+              is not an error: the platform puts the box on a machine as
+              soon as one has room.
+          enum: [running, suspend, error, waiting_capacity]
           example: running
         fleet:
           type: string
@@ -1163,9 +1180,11 @@ components:
             - `running` — the box came up.
             - `suspend` — the box fell asleep.
             - `error` — the box could not be started.
+            - `waiting_capacity` — the box is waiting for a machine with
+              room.
             - `moved` — the box moved to another machine.
             - `asked` — a client asked for a way into the box.
-          enum: [created, running, suspend, error, moved, asked]
+          enum: [created, running, suspend, error, waiting_capacity, moved, asked]
           example: running
         message:
           type: string
@@ -1273,6 +1292,14 @@ components:
           description: |
             How much memory each box of this fleet gets, in MiB. Zero
             leaves it to the container runtime.
+        oversubscription_ratio:
+          type: number
+          format: double
+          description: |
+            How full a machine of the fleet may get. It is a factor: 1.0
+            means the machine is full when the boxes on it ask for
+            everything it has, and 2.0 means it may be asked for twice as
+            much. A box is only put on a machine that is still under it.
         created_at:
           type: string
           format: date-time
@@ -1456,6 +1483,8 @@ x-tnt-node-control:
       frame: '{"type":"sleep","box_id":"box_y","box":"web","idle_seconds":300}'
     - direction: machine -> platform
       frame: '{"type":"state","box_id":"box_y","state":"suspend","message":"the box fell asleep"}'
+    - direction: machine -> platform
+      frame: '{"type":"running","boxes":["box_y","box_z"]}'
     - direction: platform -> machine
       frame: '{"type":"error","error":"the fleet \"team\" already has a machine…"}'
   notes: |
@@ -1490,6 +1519,14 @@ x-tnt-node-control:
     The release frame is the machine being told to let a box go: the box
     has moved to another machine of the fleet, the files are the same
     files, and the container left behind has to stop.
+
+    The running frame is the machine saying which boxes it has running.
+    That list is the truth: the platform checks its own picture against
+    it, and a box the machine does not have is a box that is not running —
+    the platform takes it back and puts it to sleep. A box the machine has
+    and the platform does not have there is an orphan, and the machine is
+    told to let it go. The machine says it when it connects, whenever a
+    box comes up or goes to sleep, and from time to time.
 
     The error frame is the last frame on a connection the platform will
     not have. It says why, and the machine stops instead of dialing

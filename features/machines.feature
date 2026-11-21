@@ -88,3 +88,27 @@
     当 我执行 "tnt box create web"
     那么 退出码应该是 1
     并且 错误输出应该包含 no machine is serving fleet
+
+  场景: 机器满了新箱子就等着
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    当 我执行 "tnt box create one"
+    并且 我执行 "tnt box create two"
+    并且 我执行 "tnt box create three"
+    并且 我执行 "tnt box create four"
+    那么 退出码应该是 0
+    并且 输出应该包含 state=running
+    当 我执行 "tnt box create five"
+    那么 退出码应该是 0
+    并且 输出应该包含 waiting_capacity
+
+  场景: 超卖比让一台机器接更多箱子
+    假如 我已经登录了 token tok_abc
+    并且 我创建了超卖比是 2 的机群 team
+    当 我执行 "tnt box create one"
+    并且 我执行 "tnt box create two"
+    并且 我执行 "tnt box create three"
+    并且 我执行 "tnt box create four"
+    并且 我执行 "tnt box create five"
+    那么 退出码应该是 0
+    并且 输出应该包含 state=running

@@ -1630,6 +1630,24 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
+		sc.Step(`^我创建了超卖比是 ([0-9.]+) 的机群 (.*)$`, func(ctx context.Context, ratio, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// A machine is full at this many times its own size: the
+			// fleet's line between "there is room" and "it is full".
+			st.mu.Lock()
+			st.discard = true
+			st.mu.Unlock()
+			runCLI(ctx, st, "tnt fleet create "+name+" --oversubscription-ratio "+ratio, apiURL, gw, gwTLS)
+			st.mu.Lock()
+			st.discard = false
+			st.mu.Unlock()
+
+			if err := ensureMachine(st, name); err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
 		sc.Step(`^我创建了空机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			// A pool with no machine in it: the fleet is created, but

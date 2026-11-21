@@ -54,8 +54,11 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 
 	// The box has to be on a machine that can carry it. A box whose
 	// machine is gone — it is down, or it was taken out of the fleet —
-	// is put on the fleet's least loaded machine, and the platform
-	// waits for that machine to connect.
+	// is put on the fleet's least loaded machine.
+	//
+	// A box that has nowhere to go waits for capacity: the client is
+	// told at once, and the platform puts the box on a machine as soon
+	// as one has room.
 	box, found := s.store.BoxByOwner(user.ID, boxName)
 	if !found {
 		writeError(r, w, http.StatusNotFound, "box_not_found",
@@ -104,10 +107,17 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 	// name that leads nowhere is worse than no name at all, so the
 	// publish is only handed out once the tunnel is open.
 	//
-	// The machine may not be there yet: it is waited for. A box that
-	// is coming back is a box that is coming back.
+	// The machine may not be there after all. The box waits for a
+	// machine then, and the client is told at once rather than waiting
+	// for one that may never come back.
 	if err := s.hub.Assign(publish.Node, publish.ID, publish.Box, boxName, publish.Port); err != nil {
 		backend.DeletePublish(r.Context(), publish.ID)
+		if fault, ok := api.AsFault(err); ok && fault.Code == api.CodeWaitingCapacity {
+			if err := s.store.WaitForCapacity(placed.ID,
+				"the machine that was to run the box is not there"); err != nil {
+				s.hub.logf("could not put the box %s back to waiting: %v", placed.ID, err)
+			}
+		}
 		writeFault(r, w, err)
 		return
 	}
