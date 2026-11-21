@@ -1,6 +1,11 @@
 # tnt
 
-TNTHUB platform CLI. Go module, lives in `tnt/` at the repo root.
+TNTHUB platform CLI. Go module, and a repository of its own.
+
+It used to live inside the site repository (`tnthub.com/`, the Hugo site)
+as `tnt/`. It is split out now: the site is a website and this is a
+command line tool, and they have no business sharing a history. The
+directory is still `tnt/` on disk, so the paths below are unchanged.
 
 Module path: `tnthub.com/tnt` (this repo is local-only; there is no
 `github.com/gamesence/tnt`).
