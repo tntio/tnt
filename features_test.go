@@ -853,6 +853,20 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
+		sc.Step(`^错误输出最终应该包含 "(.*)"$`, func(ctx context.Context, want string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// 后台跑的命令（节点）说的话不会正好赶上断言：这个步骤
+			// 等它一会儿。
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				if strings.Contains(st.errOut(), want) {
+					return ctx, nil
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			return ctx, fmt.Errorf("the error output does not say %q: %q", want, st.errOut())
+		})
+
 		sc.Step(`^输出应该包含当前系统用户$`, func(ctx context.Context) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			want := currentOSUser()
