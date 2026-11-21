@@ -97,6 +97,12 @@ type Server struct {
 
 	// hub holds the node control connections.
 	hub *NodeHub
+
+	// keeper puts the boxes nobody is using to sleep.
+	//
+	// It is the platform that decides: it knows which boxes have
+	// connections and what has happened to them.
+	keeper *BoxKeeper
 }
 
 // SetGatewayAddr records where the gateway listens.
@@ -112,6 +118,7 @@ func (s *Server) SetGatewayAddr(addr string) {
 func NewServer(store *store.Store) *Server {
 	s := &Server{store: store}
 	s.hub = NewNodeHub(store)
+	s.keeper = NewBoxKeeper(store, s.hub)
 	return s
 }
 
@@ -157,12 +164,22 @@ func (s *Server) SetLogger(w io.Writer) {
 	// platform, and a machine connecting is as much a request as an API
 	// call.
 	s.hub.SetLogger(w)
+	s.keeper.SetLogger(w)
 
 	if w == nil {
 		s.logger = nil
 		return
 	}
 	s.logger = log.New(w, "", log.LstdFlags|log.Lmicroseconds)
+}
+
+// Start runs the platform's background work until the context is done.
+//
+// It is separate from Serve so that a caller serving the API itself — a
+// test, or a platform inside somebody else's process — can start the work
+// too.
+func (s *Server) Start(ctx context.Context) {
+	go s.keeper.Run(ctx)
 }
 
 // Handler returns the HTTP handler.
@@ -366,6 +383,8 @@ func (s *Server) routeBox(w http.ResponseWriter, r *http.Request, rest string) {
 		s.createPublish(w, r, name)
 	case len(parts) == 2 && parts[1] == "events" && r.Method == http.MethodGet:
 		s.listBoxEvents(w, r, name)
+	case len(parts) == 2 && parts[1] == "connections" && r.Method == http.MethodGet:
+		s.listBoxConnections(w, r, name)
 	case len(parts) == 3 && parts[1] == "publishes" && r.Method == http.MethodDelete:
 		id, err := url.PathUnescape(parts[2])
 		if err != nil {
@@ -743,6 +762,46 @@ func (s *Server) listBoxEvents(w http.ResponseWriter, r *http.Request, name stri
 		events = []api.Event{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": events})
+}
+
+// listBoxConnections answers with the connections that are open into a box.
+//
+// The list is the platform's picture of who is in the box right now: the
+// gateway writes the connections down as the clients arrive and go. A box
+// somebody is connected to is a box that stays awake, so the list is what
+// the keeper looks at before it puts a box to sleep.
+func (s *Server) listBoxConnections(w http.ResponseWriter, r *http.Request, name string) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	box, found := s.store.BoxByOwner(user.ID, name)
+	if !found {
+		writeError(r, w, http.StatusNotFound, "box_not_found",
+			fmt.Sprintf("box %q does not exist", name))
+		return
+	}
+
+	connections := []api.Connection{}
+	for _, c := range s.store.BoxConnections(box.ID) {
+		connections = append(connections, api.Connection{
+			ID:      c.ID,
+			Box:     c.Box,
+			BoxName: c.BoxName,
+			Publish: c.Publish,
+			Account: c.Account,
+			Client:  c.Client,
+			Since:   c.Since,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"connections": connections})
 }
 
 // eventLimit is how many events the caller wants.
@@ -1144,6 +1203,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+
+	// The keeper looks after the boxes while the platform is up.
+	s.Start(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {

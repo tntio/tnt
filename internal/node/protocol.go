@@ -21,6 +21,7 @@
 //	platform -> node:  {"type":"remove","box_id":"box_y","box":"web"}
 //	node -> platform:  {"type":"state","box_id":"box_y","state":"suspend"}
 //	platform -> node:  {"type":"release","box_id":"box_y","box":"web"}
+//	platform -> node:  {"type":"sleep","box_id":"box_y","box":"web","idle_seconds":300}
 //	platform -> node:  {"type":"ping"}
 //	node -> platform:  {"type":"pong"}
 //	platform -> node:  {"type":"error","error":"…"}
@@ -63,6 +64,12 @@ const (
 	TypeUnassign = "unassign"
 	// TypeRemove tells the node to take a box away.
 	TypeRemove = "remove"
+	// TypeSleep tells the node to put a box to sleep.
+	//
+	// The platform decides: it knows which boxes nobody is connected to
+	// and what has happened to them. The machine carries it out — it is
+	// the one that has the container.
+	TypeSleep = "sleep"
 	// TypeState says what state a box is in.
 	//
 	// A box that nobody is using is put to sleep, and the platform is
@@ -132,10 +139,11 @@ type Message struct {
 	BoxMemoryMiB int `json:"box_memory_mib,omitempty"`
 
 	// welcome and assign: how long a box of this fleet may sit idle
-	// before the machine puts it to sleep. Zero means it never sleeps.
+	// before it is put to sleep. Zero means it never sleeps.
 	//
 	// The welcome says what the fleet's rule is; the assign says what
-	// the rule is right now, for this box.
+	// the rule is right now, for this box; the sleep says how long the
+	// box sat idle before the platform put it to sleep.
 	IdleSeconds int `json:"idle_seconds,omitempty"`
 
 	// assign, unassign, published and remove: which publish this is

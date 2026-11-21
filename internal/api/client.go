@@ -36,6 +36,7 @@ const (
 	pathBoxPublishes     = "/boxes/%s/publishes"
 	pathBoxPublish       = "/boxes/%s/publishes/%s"
 	pathBoxEvents        = "/boxes/%s/events"
+	pathBoxConnections   = "/boxes/%s/connections"
 
 	pathListFleets   = "/fleets"
 	pathCreateFleet  = "/fleets"

@@ -38,6 +38,12 @@ const (
 	EventCreated = "created"
 	// EventMoved is the box moving to another machine.
 	EventMoved = "moved"
+	// EventAsked is a client asking for a way into the box.
+	//
+	// It is not a state: the box is where it was. It is a thing that
+	// happened to it, and it is what puts the clock back — a box
+	// somebody just asked for is a box that is about to be used.
+	EventAsked = "asked"
 )
 
 // Box is a sandbox.
@@ -70,6 +76,28 @@ type Event struct {
 	// Message says it in words. It is empty when there is nothing to
 	// say, and it carries the reason when there is one.
 	Message string `json:"message,omitempty"`
+}
+
+// Connection is one client connection into a box.
+//
+// It is not an event: an event is history, and a connection is now. The
+// gateway writes them down as the clients arrive and go, and the platform
+// reads them to know which boxes are in use.
+type Connection struct {
+	// ID is the connection's own name.
+	ID string `json:"id"`
+	// Box is the id of the box the connection goes into.
+	Box string `json:"box,omitempty"`
+	// BoxName is the box's name.
+	BoxName string `json:"box_name,omitempty"`
+	// Publish is the publish the connection came in on.
+	Publish string `json:"publish,omitempty"`
+	// Account is the account that connected.
+	Account string `json:"account,omitempty"`
+	// Client is where the connection came from.
+	Client string `json:"client,omitempty"`
+	// Since is when the connection opened, in RFC 3339.
+	Since string `json:"since"`
 }
 
 // ListBoxes returns the boxes that belong to the current account.
@@ -170,6 +198,58 @@ func (c *Client) ListEvents(ctx context.Context, box string, limit int) ([]Event
 		return nil, err
 	}
 	return events, nil
+}
+
+// ListConnections returns the connections that are open into a box.
+//
+// A connection is a client that is in the box right now: the gateway
+// writes them down as the clients arrive and go.
+func (c *Client) ListConnections(ctx context.Context, box string) ([]Connection, error) {
+	path := fmt.Sprintf(pathBoxConnections, url.PathEscape(box))
+
+	var raw json.RawMessage
+	if err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
+		return nil, err
+	}
+
+	return decodeConnections(raw)
+}
+
+// decodeConnections reads a list of connections out of a platform
+// response.
+func decodeConnections(raw json.RawMessage) ([]Connection, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return []Connection{}, nil
+	}
+
+	// A bare array: [{"id":…},…]
+	if strings.HasPrefix(trimmed, "[") {
+		var connections []Connection
+		if err := json.Unmarshal(raw, &connections); err != nil {
+			return nil, fmt.Errorf("decode connection list: %w", err)
+		}
+		if connections == nil {
+			return []Connection{}, nil
+		}
+		return connections, nil
+	}
+
+	// An envelope: {"connections":[…]} or {"items":[…]}
+	var env struct {
+		Connections []Connection `json:"connections"`
+		Items       []Connection `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, fmt.Errorf("decode connection list: %w", err)
+	}
+	switch {
+	case env.Connections != nil:
+		return env.Connections, nil
+	case env.Items != nil:
+		return env.Items, nil
+	}
+	return []Connection{}, nil
 }
 
 // decodeEvents reads a list of events out of a platform response.

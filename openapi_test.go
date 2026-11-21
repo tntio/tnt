@@ -104,6 +104,8 @@ var serverRoutes = []string{
 	"GET /boxes/{name}/publishes",
 	"POST /boxes/{name}/publishes",
 	"DELETE /boxes/{name}/publishes/{id}",
+	"GET /boxes/{name}/events",
+	"GET /boxes/{name}/connections",
 	"GET /nodes/connect",
 }
 
@@ -279,6 +281,20 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			method: "GET", path: "/boxes/{name}/publishes", want: 200,
 			run: func(t *testing.T, base, token string) (int, []byte) {
 				return request(t, http.MethodGet, base+"/boxes/web/publishes", token, nil)
+			},
+		},
+		{
+			method: "GET", path: "/boxes/{name}/events", want: 200,
+			run: func(t *testing.T, base, token string) (int, []byte) {
+				return request(t, http.MethodGet, base+"/boxes/web/events", token, nil)
+			},
+		},
+		{
+			// The connections are the gateway's picture of who is in
+			// the box right now. Nobody is, in this test.
+			method: "GET", path: "/boxes/{name}/connections", want: 200,
+			run: func(t *testing.T, base, token string) (int, []byte) {
+				return request(t, http.MethodGet, base+"/boxes/web/connections", token, nil)
 			},
 		},
 		{

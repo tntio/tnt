@@ -89,6 +89,17 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 		return
 	}
 
+	// A client asked for the box, and that is written down.
+	//
+	// The box's clock runs from the last thing that happened to it: a
+	// box somebody just asked for is not a box that has been sitting
+	// idle, and it must not be put to sleep while the client is on its
+	// way.
+	if err := s.store.RecordEvent(publish.Box, api.EventAsked,
+		"a client asked for the box"); err != nil {
+		s.hub.logf("could not record the event of the box %s: %v", publish.Box, err)
+	}
+
 	// Tell the machine to publish it, and wait for it to say it has. A
 	// name that leads nowhere is worse than no name at all, so the
 	// publish is only handed out once the tunnel is open.

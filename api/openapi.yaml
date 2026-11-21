@@ -793,6 +793,34 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /boxes/{name}/connections:
+    get:
+      operationId: listBoxConnections
+      tags: [boxes]
+      summary: Who is connected to a sandbox
+      description: |
+        The connections are the gateway's picture of who is in the box right
+        now: a client that arrives is written down, and it is forgotten when
+        it goes.
+
+        A connection is not an event. An event is history — it happened, and
+        it is written down. A connection is now: a box somebody is connected
+        to is a box that stays awake, and this is the list the platform
+        looks at before it puts a box to sleep.
+
+        They are the owner's: a box that is not yours is not there.
+      responses:
+        "200":
+          description: The connections that are open.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoxConnectionList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /boxes/{name}/publishes:
     get:
       operationId: listPublishes
@@ -1136,7 +1164,8 @@ components:
             - `suspend` — the box fell asleep.
             - `error` — the box could not be started.
             - `moved` — the box moved to another machine.
-          enum: [created, running, suspend, error, moved]
+            - `asked` — a client asked for a way into the box.
+          enum: [created, running, suspend, error, moved, asked]
           example: running
         message:
           type: string
@@ -1153,6 +1182,49 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/BoxEvent"
+
+    BoxConnection:
+      type: object
+      required: [id, since]
+      properties:
+        id:
+          type: string
+          description: The connection's own name.
+          example: con_1a2b3c
+        box:
+          type: string
+          description: The id of the box the connection goes into.
+          example: box_04bf35178985
+        box_name:
+          type: string
+          description: The box's name.
+          example: web
+        publish:
+          type: string
+          description: The publish the connection came in on.
+          example: pub-717bd4c357b4
+        account:
+          type: string
+          description: The account that connected.
+          example: u_6f54e07c
+        client:
+          type: string
+          description: Where the connection came from.
+          example: 127.0.0.1:5555
+        since:
+          type: string
+          format: date-time
+          description: When the connection opened.
+          example: "2026-11-21T20:04:12Z"
+
+    BoxConnectionList:
+      type: object
+      required: [connections]
+      properties:
+        connections:
+          type: array
+          items:
+            $ref: "#/components/schemas/BoxConnection"
 
     Fleet:
       type: object
@@ -1380,6 +1452,8 @@ x-tnt-node-control:
       frame: '{"type":"remove","box_id":"box_y","box":"web"}'
     - direction: platform -> machine
       frame: '{"type":"release","box_id":"box_y","box":"web"}'
+    - direction: platform -> machine
+      frame: '{"type":"sleep","box_id":"box_y","box":"web","idle_seconds":300}'
     - direction: machine -> platform
       frame: '{"type":"state","box_id":"box_y","state":"suspend","message":"the box fell asleep"}'
     - direction: platform -> machine
@@ -1399,6 +1473,12 @@ x-tnt-node-control:
     `suspend` or `error` — and why, when there is a why. The platform
     keeps it, because a sleeping box has to be woken before it can be
     reached.
+
+    The sleep frame is the platform telling a machine to put a box to
+    sleep. The platform decides: it knows which boxes nobody is connected
+    to and what has happened to them. The machine carries it out — it is
+    the one that has the container — and says what happened in the state
+    frame.
 
     The hello frame says where the machine keeps its boxes: `shared_fs`
     is true when the fleet directory is on JuiceFS. The platform keeps a

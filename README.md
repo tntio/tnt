@@ -231,6 +231,7 @@ tnt box create <box>                Create a sandbox (the platform picks the fle
 tnt box list                       List the sandboxes you own.
 tnt box delete <box>               Delete a sandbox.
 tnt box events <box>               Show what happened to a sandbox, newest first.
+tnt box connections <box>         Show who is connected to a sandbox right now.
 tnt box port-forward <box> [L:]R   Forward a local port to a port inside the box.
 tnt box ssh-proxy <box> [port]     Proxy SSH into the box (for an sshd ProxyCommand).
 tnt fleet create <name>            Create a fleet. --idle-minutes <n> says
@@ -726,8 +727,32 @@ say how it got there:
   the platform keeps the answer. A box that was just made is `running`:
   it is a machine, and the platform tells a machine to boot it.
 - `events` — the last ten things that happened to the box, oldest first.
-  The platform writes one line whenever the state changes, and one of its
-  own when a client could not be served at all.
+  The platform writes one line whenever the state changes, one line when a
+  client asks for the box, and one of its own when a client could not be
+  served at all.
+
+The **connections** section is the other table: the client connections
+that are open right now. They are not events — an event is history, and a
+connection is now.
+
+```json
+{
+  "id": "con_1a2b3c",
+  "box": "box_04bf35178985",
+  "box_name": "web",
+  "publish": "pub-717bd4c357b4",
+  "account": "u_6f54e07c",
+  "client": "127.0.0.1:5555",
+  "since": "2026-11-21T09:14:02Z",
+  "last": "2026-11-21T09:14:32Z",
+  "gateway": "gw_9f8e7d6c"
+}
+```
+
+The gateway writes them, because it is the one that sees the clients
+arrive and go. `last` is the gateway's heartbeat: a connection whose
+gateway has gone quiet is a connection nobody is using any more, and the
+platform stops counting it.
 
 ### Joining
 
@@ -885,8 +910,8 @@ development tool — not a box.
 
 ### A box that nobody is using falls asleep
 
-A fleet says how long its boxes may sit idle. After that, the machine
-that carries a box puts it to sleep: the container stops and goes away,
+A fleet says how long its boxes may sit idle. After that, the **platform**
+puts the box to sleep: the machine that carries it stops the container,
 and the box's files stay where they are.
 
 ```
@@ -895,17 +920,49 @@ Fleet team created (id=flt_b314ea189aa6)
 boxes sleep after 5 idle minutes
 ```
 
-The clock runs from the **last thing that happened to the box**, not from
-the moment the last client left: a box that came up a minute ago has not
-been idle for five minutes, whatever the clients did in between. A
-connection that arrives before the clock runs out cancels it: a box
-somebody is using does not sleep.
+The platform decides, because the platform is the one that holds the two
+things that make a box idle:
+
+- **the connections** — who is in the box right now. They are not events:
+  they are now. The gateway is the one that sees the clients arrive and
+  go, so it is the one that writes them down.
+- **the box's events** — what happened to it, and when.
 
 So a box sleeps when **nobody is connected to it and nothing has happened
-to it for as long as the fleet allows**. What counts as "something
-happened" is what the machine knows: the box came up, it could not be
-started, it went to sleep, somebody connected to it. A box the machine
-has never heard of is asleep too — there is nothing running behind it.
+to it for as long as the fleet allows**:
+
+```
+sleep = no connections && (no events || the last event is older than the fleet's rule)
+```
+
+The clock runs from the **last event**, not from the moment the last
+client left: a box that came up a minute ago has not been idle for five
+minutes, whatever the clients did in between. A box the platform has
+never heard of is asleep too — there is nothing running behind it.
+
+A client asking for a way into a box is written down as an event: a box
+somebody just asked for is a box that is about to be used, and it must
+not be put to sleep while the client is on its way.
+
+```
+$ tnt box events web
+WHEN                 KIND     MESSAGE
+2026-11-21T20:04:12Z asked    a client asked for the box
+2026-11-21T20:03:41Z running  the box came up
+2026-11-21T19:58:02Z created  the box was created
+```
+
+The machine carries the decision out — it is the one that has the
+container — and says what happened, so the platform can write it down
+with the rest of the box's history:
+
+```
+$ tnt box events web
+WHEN                 KIND     MESSAGE
+2026-11-21T20:04:12Z suspend  the box fell asleep — nobody used it for 5m0s
+2026-11-21T19:58:02Z running  the box came up
+2026-11-21T19:57:40Z created  the box was created
+```
 
 A sleeping box is asleep, not gone. The next connection starts it
 again: the box boots again from its own rootfs — the files are where
@@ -922,16 +979,19 @@ NAME  ID                STATE    FLEET  NODE
 web   box_1e0d89508cfb  suspend  team   192.168.127.2
 ```
 
-The machine says why it put the box to sleep, and the platform writes it
-down with the rest of the box's history:
+**Who is in the box.** The connections are the gateway's picture of who
+is in the box right now:
 
 ```
-$ tnt box events web
-WHEN                 KIND     MESSAGE
-2026-11-21T20:04:12Z suspend  the box fell asleep — nobody used it for 5m0s
-2026-11-21T19:58:02Z running  the box came up
-2026-11-21T19:57:40Z created  the box was created
+$ tnt box connections web
+SINCE                 CLIENT         ACCOUNT
+2026-11-21T20:04:12Z  127.0.0.1:5555  u_6f54e07c
 ```
+
+A connection is forgotten when the client goes. A connection whose
+gateway has gone quiet is forgotten too: a gateway that died takes its
+connections with it, and the platform must stop counting them.
+
 A fleet that says nothing about idleness has boxes that never sleep:
 they run until they are deleted.
 
@@ -1200,8 +1260,16 @@ Service tnt-gateway started (pid=95020, log: …/services/tnt-gateway.log)
 Both the platform and the gateway read the authority from the PKI directory
 next to the state file, which is what lets them agree on who is who. The
 gateway also needs the state file: it resolves a publish name back to the
-box and the port, and checks that the machine publishing it is the one
-carrying the box.
+box and the port, checks that the machine publishing it is the one
+carrying the box, and **writes down the connections** — the clients that
+are in a box right now. The platform reads them to know which boxes are
+in use: a box somebody is connected to is a box that stays awake.
+
+The gateway owns that table. A gateway that starts up has no connections:
+the ones its last life held died with it, and their rows are dropped. A
+connection whose gateway has gone quiet is forgotten too — the gateway
+says so every half minute, and five minutes of silence means the gateway
+is gone.
 
 The authority is created **once**: the first process that needs it writes
 `ca.crt` and `ca.key`, and the others read them. The directory is claimed
@@ -1252,6 +1320,7 @@ then the bytes of that one client
 {"type":"unassign","id":"pub-x"}
 {"type":"remove","box_id":"box_y","box":"web"}
 {"type":"release","box_id":"box_y","box":"web"}
+{"type":"sleep","box_id":"box_y","box":"web","idle_seconds":300}
 {"type":"state","box_id":"box_y","state":"suspend","message":"the box fell asleep — nobody used it for 5m0s"}
 {"type":"error","error":"the fleet \"team\" already has a machine…"}
 ```
@@ -1265,6 +1334,11 @@ why.
 The start frame is the platform saying that a box was made: a new box is
 not asleep, it is a machine that has to be booted. The machine starts it
 and says what happened in the state frame.
+
+The sleep frame is the platform saying that a box has been idle for too
+long: nobody is connected to it and nothing has happened to it for as long
+as the fleet allows. The machine carries it out — it is the one that has
+the container — and says what happened in the state frame.
 
 The hello frame says where the machine keeps its boxes: `shared_fs` is
 true when the fleet directory is on JuiceFS. The platform uses it to keep
@@ -1380,6 +1454,14 @@ where it is. A **fleet** is a pool of machines and its members are the
 record says which node it landed on. An administrator edits it by hand, so every field has a plain
 readable name — including `admin`, which says who may run the fleet
 commands.
+
+It also holds the **connections**: the client connections that are open
+right now. The gateway writes them — it is the one that sees the clients
+arrive and go — and the platform reads them to know which boxes are in
+use. The two processes share the file, so each of them writes its own
+part and keeps the other's; a lock file next to the state file says who
+is writing, and the file is written in one piece so a reader never sees
+half of it.
 
 `pki/` is the platform's certificate authority. It lives next to the state
 file so the platform and the gateway — two processes serving the same state

@@ -56,6 +56,8 @@ func runBox(ctx context.Context, g *globals, args []string, env *Env) int {
 		return boxSSHProxy(ctx, g, rest, env)
 	case "events", "history":
 		return boxEvents(ctx, g, rest, env)
+	case "connections":
+		return boxConnections(ctx, g, rest, env)
 	default:
 		fmt.Fprintf(env.Stderr, "tnt box: unknown subcommand %q\n", sub)
 		return ExitUsage
@@ -128,6 +130,79 @@ func boxEvents(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	if err := w.Flush(); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box events: %v\n", err)
+		return ExitError
+	}
+	return ExitOK
+}
+
+// boxConnections shows who is connected to a box.
+//
+// The connections are the gateway's picture of who is in the box right
+// now: a client that arrives is written down, and it is forgotten when it
+// goes. A box somebody is connected to is a box that stays awake — this
+// is the list the platform looks at before it puts a box to sleep.
+func boxConnections(ctx context.Context, g *globals, args []string, env *Env) int {
+	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box connections: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box connections: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetFlag(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box connections: %v\n", err)
+		return ExitUsage
+	}
+	if len(args) != 1 {
+		fmt.Fprintln(env.Stderr, "tnt box connections: expected exactly one box name")
+		return ExitUsage
+	}
+
+	name := args[0]
+	if err := gateway.ValidateBoxName(name); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box connections: %v\n", err)
+		return ExitUsage
+	}
+
+	token, err := tokenFromStore(env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box connections: %v\n", err)
+		return ExitError
+	}
+
+	conn, err := g.openPlatform(ctx, env, token)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box connections: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+
+	connections, err := conn.client.ListConnections(ctx, name)
+	if err != nil {
+		reportAPIError(env, "tnt box connections", err)
+		return ExitError
+	}
+	if connections == nil {
+		connections = []api.Connection{}
+	}
+
+	if g.output == "json" {
+		return reportJSON(env, connections)
+	}
+
+	if len(connections) == 0 {
+		fmt.Fprintln(env.Stdout, "Nobody is connected.")
+		return ExitOK
+	}
+
+	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprint(w, "SINCE\tCLIENT\tACCOUNT\n")
+	for _, c := range connections {
+		fmt.Fprintf(w, "%s\t%s\t%s\n", c.Since, c.Client, c.Account)
+	}
+	if err := w.Flush(); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box connections: %v\n", err)
 		return ExitError
 	}
 	return ExitOK

@@ -164,6 +164,25 @@ func dialPublish(t *testing.T, addr string, cfg *tls.Config, publishID string) n
 	return conn
 }
 
+// waitNoConnections waits until the gateway has forgotten every
+// connection.
+//
+// The gateway writes the connections down when a client goes, and the
+// test has to let that happen before the state file's directory is taken
+// away underneath it.
+func waitNoConnections(t *testing.T, statePath string) {
+	t.Helper()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(store.NewStore(statePath).Connections()) == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the gateway did not forget the connections")
+}
+
 // expectRejected asserts that the gateway refuses the connection.
 //
 // TLS 1.3 lets the client finish its side before the server's alert
@@ -249,6 +268,56 @@ func TestGateway_证书说你是谁就能进你的端口(t *testing.T) {
 	if string(buf) != "hello" {
 		t.Errorf("echo = %q, want %q", buf, "hello")
 	}
+
+	// The client goes: the gateway forgets it.
+	conn.Close()
+	waitNoConnections(t, e.statePath)
+}
+
+// TestGateway_客户端来了就记下连接 is the gateway's half.
+//
+// The gateway sees the clients arrive and go, so it is the one that writes
+// the connections down: the platform reads them to know which boxes are in
+// use, and a box somebody is connected to is a box that stays awake.
+func TestGateway_客户端来了就记下连接(t *testing.T) {
+	e := startTestGateway(t)
+
+	user, err := store.NewStore(e.statePath).EnsureUserForToken("tok_abc")
+	if err != nil {
+		t.Fatalf("EnsureUserForToken failed: %v", err)
+	}
+	conn := dialPublish(t, e.addr, clientTLS(t, e, user.ID, user.Login), e.publish.ID)
+
+	fmt.Fprint(conn, "TNT/1 port=22\n")
+	br := bufio.NewReader(conn)
+	line, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read the reply: %v", err)
+	}
+	if !strings.Contains(line, "200") {
+		t.Fatalf("reply = %q, want 200", line)
+	}
+
+	// The client is in the box, and the gateway has written it down.
+	waitConnection(t, e.statePath, e.publish.Box)
+
+	// The client goes: the gateway forgets it.
+	conn.Close()
+	waitNoConnections(t, e.statePath)
+}
+
+// waitConnection waits until the gateway has written a connection down.
+func waitConnection(t *testing.T, statePath, boxID string) {
+	t.Helper()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(store.NewStore(statePath).BoxConnections(boxID)) > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the gateway did not record the connection")
 }
 
 func TestGateway_别人的证书进不了我的端口(t *testing.T) {
@@ -326,6 +395,8 @@ func TestGateway_一条publish可以接多个客户端(t *testing.T) {
 		}
 		conn.Close()
 	}
+
+	waitNoConnections(t, e.statePath)
 }
 
 func TestGateway_吊销的证书进不来(t *testing.T) {

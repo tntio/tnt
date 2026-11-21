@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"time"
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/node"
@@ -277,20 +276,6 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 		Logf:          logf,
 	}
 	defer client.Close()
-
-	// The keeper puts the boxes nobody is using to sleep: the fleet
-	// says how long a box of it may sit idle, and the machine stops
-	// the container when nobody has been in it for that long.
-	keeper := node.NewIdleKeeper(
-		func(ctx context.Context, box string) error { return boxes.Stop(ctx, box) },
-		logf,
-		func(box string, idle time.Duration) {
-			client.ReportState(box, api.BoxStateSuspend,
-				fmt.Sprintf("the box fell asleep — nobody used it for %s", idle))
-		},
-	)
-	client.Idle = keeper
-	client.Publisher.Idle = keeper
 
 	fmt.Fprintf(env.Stdout, "node %s serving fleet %s, control %s\n",
 		cfg.Host, cfg.Fleet, url)

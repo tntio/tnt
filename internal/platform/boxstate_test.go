@@ -13,10 +13,11 @@ import (
 	"tnthub.com/tnt/internal/store"
 )
 
-// countingSandbox remembers the boxes it was asked to start.
+// countingSandbox remembers the boxes it was asked to start and to stop.
 type countingSandbox struct {
 	mu      sync.Mutex
 	started []string
+	stopped []string
 }
 
 func (s *countingSandbox) Start(_ context.Context, box string) error {
@@ -32,6 +33,12 @@ func (s *countingSandbox) startedBoxes() []string {
 	return append([]string{}, s.started...)
 }
 
+func (s *countingSandbox) stoppedBoxes() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string{}, s.stopped...)
+}
+
 func (s *countingSandbox) Ensure(context.Context, string, int) (string, error) {
 	return "127.0.0.1:1", nil
 }
@@ -40,7 +47,12 @@ func (s *countingSandbox) Refresh(string) {}
 
 func (s *countingSandbox) Remove(context.Context, string) error { return nil }
 
-func (s *countingSandbox) Stop(context.Context, string) error { return nil }
+func (s *countingSandbox) Stop(_ context.Context, box string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopped = append(s.stopped, box)
+	return nil
+}
 
 func (s *countingSandbox) SetLimits(int, int) {}
 

@@ -77,6 +77,19 @@
     那么 退出码应该是 1
     并且 错误输出应该包含 box_not_found
 
+  场景: 没人连着的沙箱没有连接
+    假如 我已经登录了 token tok_abc
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt box connections web"
+    那么 退出码应该是 0
+    并且 输出应该包含 Nobody is connected
+
+  场景: 不存在的沙箱没有连接
+    假如 我已经登录了 token tok_abc
+    当 我执行 "tnt box connections ghost"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 box_not_found
+
   场景: 沙箱事件需要一个名字
     假如 我已经登录了 token tok_abc
     当 我执行 "tnt box events"

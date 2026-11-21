@@ -24,6 +24,14 @@ import (
 // connection it asked for.
 const workTimeout = 5 * time.Second
 
+// connectionHeartbeat is how often the gateway says that it is still
+// there.
+//
+// A connection is only as true as the gateway's last word about it: the
+// platform stops counting a connection whose gateway has gone quiet, and a
+// gateway that is still holding a connection says so now and then.
+const connectionHeartbeat = 30 * time.Second
+
 // Gateway is a stand-in for the real gateway.
 //
 // It is the way in to a box, and it holds nothing itself: the machines
@@ -63,6 +71,9 @@ type Gateway struct {
 	cert   tls.Certificate
 	client *x509.CertPool
 	logger *log.Logger
+
+	// id names this gateway in the connections table.
+	id string
 
 	ln   net.Listener
 	addr string
@@ -126,13 +137,35 @@ func NewGateway(store *store.Store) (*Gateway, error) {
 		return nil, fmt.Errorf("load the gateway certificate: %w", err)
 	}
 
+	// The gateway owns the connections table, and a gateway that starts
+	// up has no connections: the ones its last life held died with it.
+	// Their rows are dropped, so the platform does not go on counting
+	// connections into boxes that nobody is in.
+	if err := store.DropConnections(""); err != nil {
+		return nil, fmt.Errorf("clear the connections of the last gateway: %w", err)
+	}
+
 	return &Gateway{
 		store:    store,
 		cert:     cert,
 		client:   authority.Pool(),
+		id:       gatewayID(),
 		controls: map[string]*control{},
 		pending:  map[string]chan *workConn{},
 	}, nil
+}
+
+// gatewayID returns a name for this gateway.
+//
+// It is what the connections table says is holding a connection: a
+// connection whose gateway has gone quiet is a connection nobody is
+// using any more.
+func gatewayID() string {
+	buf := make([]byte, 6)
+	if _, err := rand.Read(buf); err != nil {
+		return "gw_unknown"
+	}
+	return "gw_" + hex.EncodeToString(buf)
 }
 
 // NewGatewayAt opens a gateway over the state file at path.
@@ -180,6 +213,10 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener) error {
 		ln.Close()
 	}()
 
+	// The connections are only as true as the gateway's last word about
+	// them, so the gateway keeps saying that it is there.
+	go g.heartbeat(ctx)
+
 	for {
 		raw, err := ln.Accept()
 		if err != nil {
@@ -189,6 +226,26 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener) error {
 			return err
 		}
 		go g.handle(raw)
+	}
+}
+
+// heartbeat says the gateway is still there.
+//
+// The platform stops counting a connection whose gateway has gone quiet,
+// so a gateway that is still holding connections has to say so.
+func (g *Gateway) heartbeat(ctx context.Context) {
+	ticker := time.NewTicker(connectionHeartbeat)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := g.store.TouchConnections(g.id); err != nil {
+				g.logf("could not refresh the connections: %v", err)
+			}
+		}
 	}
 }
 
@@ -379,6 +436,12 @@ func (g *Gateway) tunnel(conn net.Conn, br *bufio.Reader, account, serverName st
 		return
 	}
 
+	// The client is on its way into the box. It is written down before
+	// the tunnel is up, because a box somebody is about to use must not
+	// be put to sleep while the client is still on its way.
+	connection := g.openConnection(publish, account, from)
+	defer g.closeConnection(connection)
+
 	// Ask the machine for a connection to carry this client's bytes.
 	workID := workID()
 	ch := make(chan *workConn, 1)
@@ -430,6 +493,54 @@ func (g *Gateway) tunnel(conn net.Conn, br *bufio.Reader, account, serverName st
 	}()
 
 	wg.Wait()
+}
+
+// openConnection records a client that is going into a box.
+//
+// The gateway is the one that sees the clients arrive and go, so it is the
+// one that writes them down. The platform reads the table to know which
+// boxes are in use: a box somebody is connected to is a box that stays
+// awake.
+func (g *Gateway) openConnection(publish store.Publish, account, from string) string {
+	id := connectionID()
+	connection := store.Connection{
+		ID:      id,
+		Box:     publish.Box,
+		Publish: publish.ID,
+		Account: account,
+		Client:  from,
+		Gateway: g.id,
+	}
+	if box, ok := g.store.BoxByID(publish.Box); ok {
+		connection.BoxName = box.Name
+	}
+
+	if err := g.store.OpenConnection(connection); err != nil {
+		g.logf("could not record the connection %s: %v", id, err)
+		return ""
+	}
+	return id
+}
+
+// closeConnection forgets a client that has left a box.
+//
+// The client is out of the box, and the box is idle again.
+func (g *Gateway) closeConnection(id string) {
+	if id == "" {
+		return
+	}
+	if err := g.store.CloseConnection(id); err != nil {
+		g.logf("could not forget the connection %s: %v", id, err)
+	}
+}
+
+// connectionID returns a random identifier for a connection.
+func connectionID() string {
+	buf := make([]byte, 6)
+	if _, err := rand.Read(buf); err != nil {
+		return "con_unknown"
+	}
+	return "con_" + hex.EncodeToString(buf)
 }
 
 // closeWrite half-closes a connection, so the other side sees the end.

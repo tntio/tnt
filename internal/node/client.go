@@ -42,6 +42,13 @@ const removeTimeout = 30 * time.Second
 // this time is a box the machine reports as being in error.
 const startTimeout = 5 * time.Minute
 
+// stopTimeout is how long a box that is being put to sleep may take.
+//
+// Stopping a box is a matter of asking the runtime to stop a container: it
+// should be quick, and a runtime that cannot do it must not hold the
+// machine still.
+const stopTimeout = 30 * time.Second
+
 // Client is a machine's side of the control channel.
 //
 // It holds one WebSocket to the platform, says hello, and then does what
@@ -59,12 +66,6 @@ type Client struct {
 	// Sandbox runs the boxes this machine carries. It is what makes a
 	// box runnable and says where to reach it.
 	Sandbox sandbox.Sandbox
-
-	// Idle puts the boxes nobody is using to sleep.
-	//
-	// It is what the machine uses to stop a box that has been quiet
-	// for as long as the fleet allows.
-	Idle *IdleKeeper
 
 	// Fleet and Host say which fleet this machine serves.
 	Fleet string
@@ -243,6 +244,8 @@ func (c *Client) session(ctx context.Context) error {
 			c.assign(ctx, conn, msg)
 		case TypeStart:
 			c.start(conn, msg)
+		case TypeSleep:
+			c.sleep(msg)
 		case TypeUnassign:
 			c.unassign(msg)
 		case TypeRemove:
@@ -274,15 +277,13 @@ func (c *Client) start(conn *websocket.Conn, msg Message) {
 		return
 	}
 
-	// The fleet says how long this box may sit idle: the machine puts
-	// it to sleep when nothing has happened to it for that long.
+	// The fleet says how long this box may sit idle. The platform
+	// decides when it falls asleep; the machine only carries it out.
 	idle := c.idle
 	if msg.IdleSeconds > 0 {
 		idle = time.Duration(msg.IdleSeconds) * time.Second
 	}
-	if c.Idle != nil {
-		c.Idle.Timeout(msg.BoxID, idle)
-	}
+	c.logf("the box %s may sit idle for %s", msg.Box, idle)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
@@ -297,6 +298,46 @@ func (c *Client) start(conn *websocket.Conn, msg Message) {
 		c.logf("started the box %s", msg.Box)
 		c.ReportState(msg.BoxID, api.BoxStateRunning, "the box came up")
 	}()
+}
+
+// sleep puts a box to sleep.
+//
+// The platform decides when a box has been idle for too long: it knows
+// which boxes nobody is connected to and what has happened to them. The
+// machine carries it out — it is the one that has the container — and says
+// what happened, so the platform can write it down.
+func (c *Client) sleep(msg Message) {
+	if c.Sandbox == nil {
+		c.logf("could not put the box %s to sleep: this machine has no sandbox to run boxes in", msg.Box)
+		c.ReportState(msg.BoxID, api.BoxStateError, "this machine has no sandbox to run boxes in")
+		return
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+		defer cancel()
+
+		if err := c.Sandbox.Stop(ctx, msg.BoxID); err != nil {
+			c.logf("could not put the box %s to sleep: %v", msg.Box, err)
+			c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
+			return
+		}
+
+		c.logf("put the box %s to sleep", msg.Box)
+		c.ReportState(msg.BoxID, api.BoxStateSuspend, sleepMessage(msg.IdleSeconds))
+	}()
+}
+
+// sleepMessage says why the box went to sleep.
+//
+// The fleet's rule is how long the box was allowed to sit idle, and it is
+// the reason the box is asleep.
+func sleepMessage(idleSeconds int) string {
+	if idleSeconds <= 0 {
+		return "the box fell asleep"
+	}
+	return fmt.Sprintf("the box fell asleep — nobody used it for %s",
+		time.Duration(idleSeconds)*time.Second)
 }
 
 // assign publishes a port, and says whether it worked.
@@ -318,17 +359,14 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 
 	// The box is named by its id: a name is unique per account, and two
 	// accounts may each own a box called "web".
-	// The fleet says how long this box may sit idle: the machine puts
-	// it to sleep when nobody has used it for that long. The publish
-	// carries the fresh answer; the welcome carried the one the machine
-	// started with.
+	// The fleet says how long this box may sit idle: the platform is the
+	// one that decides when a box falls asleep, and the publish carries
+	// the rule that is right now.
 	idle := c.idle
 	if msg.IdleSeconds > 0 {
 		idle = time.Duration(msg.IdleSeconds) * time.Second
 	}
-	if c.Idle != nil {
-		c.Idle.Timeout(msg.BoxID, idle)
-	}
+	c.logf("the box %s may sit idle for %s", msg.Box, idle)
 
 	resolver := func(ctx context.Context, refresh bool) (string, error) {
 		if refresh {
@@ -387,12 +425,6 @@ func (c *Client) removeBox(msg Message) {
 	name := msg.Box
 	box := msg.BoxID
 
-	// The box is gone: it must not fall asleep on this machine later,
-	// and nobody is watching it here any more.
-	if c.Idle != nil {
-		c.Idle.Forget(box)
-	}
-
 	c.removing.Add(1)
 	go func() {
 		defer c.removing.Done()
@@ -424,13 +456,6 @@ func (c *Client) releaseBox(msg Message) {
 
 	name := msg.Box
 	box := msg.BoxID
-
-	// The box is not this machine's business any more: it must not
-	// fall asleep on this machine later, and nobody is watching it
-	// here.
-	if c.Idle != nil {
-		c.Idle.Forget(box)
-	}
 
 	c.removing.Add(1)
 	go func() {
@@ -479,12 +504,6 @@ func (c *Client) ReportState(box, state, message string) {
 	conn.WriteMessage(websocket.TextMessage, raw)
 	c.writeMu.Unlock()
 
-	// The keeper's clock runs from the last thing that happened to the
-	// box: a box that just came up is not a box that has been idle for
-	// an hour.
-	if c.Idle != nil {
-		c.Idle.Event(box)
-	}
 }
 
 // reply sends one frame back to the platform.

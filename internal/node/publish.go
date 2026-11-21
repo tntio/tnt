@@ -78,23 +78,6 @@ type Publisher struct {
 	// published maps a publish id to what it publishes, so a connection
 	// that drops can be opened again.
 	published map[string]publishedPort
-
-	// Idle is told when a connection into a box opens and closes.
-	//
-	// The machine puts a box to sleep when nobody is using it, and the
-	// keeper is what knows.
-	Idle IdleTracker
-}
-
-// IdleTracker is told when a connection into a box opens and closes.
-//
-// The machine uses it to put a box to sleep when nobody has been in it
-// for a while.
-type IdleTracker interface {
-	// Connected says a connection into the box has arrived.
-	Connected(box string)
-	// Disconnected says a connection into the box has gone.
-	Disconnected(box string)
 }
 
 // LocalResolver gives the address to dial for a published port.
@@ -321,13 +304,6 @@ func (p *Publisher) openWork(ctx context.Context, publishID, workID, box string,
 	if !strings.Contains(reply, " 200 ") {
 		conn.Close()
 		return
-	}
-
-	// The client's link is live from here on: the box is in use, and it
-	// does not fall asleep while somebody is in it.
-	if p.Idle != nil && box != "" {
-		p.Idle.Connected(box)
-		defer p.Idle.Disconnected(box)
 	}
 
 	dialLocal := p.Local

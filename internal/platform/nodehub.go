@@ -237,6 +237,36 @@ func (h *NodeHub) Start(nodeID, boxID, box string) error {
 	return nil
 }
 
+// Sleep tells a machine to put a box to sleep.
+//
+// The platform has decided: it knows that nobody is connected to the box
+// and that nothing has happened to it for as long as the fleet allows.
+// The machine carries it out — it is the one that has the container — and
+// says what happened, so the platform can write it down.
+//
+// The idle seconds are the fleet's rule, and the machine puts them in the
+// message: they are the reason the box is asleep.
+func (h *NodeHub) Sleep(nodeID, boxID, box string, idleSeconds int) error {
+	conn, ok := h.connection(nodeID)
+	if !ok {
+		return fmt.Errorf("the machine carrying this box is not connected")
+	}
+
+	raw, err := node.Encode(node.Message{
+		Type:        node.TypeSleep,
+		BoxID:       boxID,
+		Box:         box,
+		IdleSeconds: idleSeconds,
+	})
+	if err != nil {
+		return err
+	}
+	if err := conn.write(raw); err != nil {
+		return fmt.Errorf("tell the machine to put the box to sleep: %w", err)
+	}
+	return nil
+}
+
 // connection returns the machine's connection, if the machine is holding
 // one.
 func (h *NodeHub) connection(nodeID string) (*nodeConn, bool) {

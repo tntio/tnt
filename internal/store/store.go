@@ -113,6 +113,12 @@ type state struct {
 	// A gateway looks a certificate up here by serial number, so that a
 	// revoked one stops working before it expires.
 	Certificates []Certificate `json:"certificates"`
+	// Connections are the client connections that are open right now.
+	//
+	// The gateway writes them — it is the one that sees the clients
+	// arrive and go. The platform reads them: a box that nobody is
+	// connected to is a box that may fall asleep.
+	Connections []Connection `json:"connections"`
 }
 
 // Store is the local state.
@@ -124,8 +130,17 @@ type Store struct {
 }
 
 // NewStore opens (or creates) the local state at path.
+//
+// The directory is made here, once: a write does not make it, so that a
+// process that is holding a stale path — the gateway writing to a state
+// file whose directory is gone — does not bring the directory back.
 func NewStore(path string) *Store {
 	s := &Store{path: path}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		// A state file that cannot be written is a state file that
+		// cannot be served; the first write says so.
+		return s
+	}
 	s.load()
 	return s
 }
@@ -142,23 +157,77 @@ func (s *Store) load() {
 //
 // The caller must hold the lock.
 func (s *Store) reloadLocked() {
-	raw, err := os.ReadFile(s.path)
+	fresh, err := readState(s.path)
 	if err != nil {
-		return
-	}
-	var fresh state
-	if err := json.Unmarshal(raw, &fresh); err != nil {
 		// A corrupt state file is not fatal — keep what we have.
 		return
 	}
 	s.data = fresh
 }
 
+// readState reads the state file.
+//
+// A file that is not there yet is not an error: there is nothing in it.
+func readState(path string) (state, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return state{}, err
+	}
+	var fresh state
+	if err := json.Unmarshal(raw, &fresh); err != nil {
+		return state{}, err
+	}
+	return fresh, nil
+}
+
+// save writes the state file.
+//
+// The file is served by two processes: the platform writes the boxes, the
+// fleets and the nodes, and the gateway writes the connections. Each of
+// them writes its own part and keeps the other's, so the lock is what
+// stops one from rolling the other back.
 func (s *Store) save() error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return fmt.Errorf("create state directory: %w", err)
+	unlock, err := lockState(s.path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	// The connections are the gateway's: this process does not write
+	// them, so whatever is on the disk is the truth.
+	if fresh, err := readState(s.path); err == nil {
+		s.data.Connections = fresh.Connections
 	}
 
+	return s.writeLocked()
+}
+
+// saveConnections writes the connections and nothing else.
+//
+// It is the gateway's half of the file: the other collections are read
+// fresh, so that recording a connection does not roll back the platform's
+// work.
+func (s *Store) saveConnections() error {
+	unlock, err := lockState(s.path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	fresh, err := readState(s.path)
+	if err != nil {
+		fresh = s.data
+	}
+	fresh.Connections = s.data.Connections
+	s.data = fresh
+
+	return s.writeLocked()
+}
+
+// writeLocked writes the state file.
+//
+// The caller holds the lock.
+func (s *Store) writeLocked() error {
 	// Keep the lists as [] rather than null — an empty list reads better
 	// in a file someone might open and edit.
 	if s.data.Users == nil {
@@ -179,13 +248,24 @@ func (s *Store) save() error {
 	if s.data.Certificates == nil {
 		s.data.Certificates = []Certificate{}
 	}
+	if s.data.Connections == nil {
+		s.data.Connections = []Connection{}
+	}
 
 	raw, err := json.MarshalIndent(s.data, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode state: %w", err)
 	}
 	raw = append(raw, '\n')
-	if err := os.WriteFile(s.path, raw, 0o600); err != nil {
+
+	// The file is written in one piece: the other process reads it, and
+	// it must never see half of it.
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return fmt.Errorf("write state: %w", err)
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		os.Remove(tmp)
 		return fmt.Errorf("write state: %w", err)
 	}
 	return nil
@@ -408,6 +488,34 @@ func (b *Backend) ListBoxes(ctx context.Context) ([]api.Box, error) {
 
 	sort.Slice(boxes, func(i, j int) bool { return boxes[i].Name < boxes[j].Name })
 	return boxes, nil
+}
+
+// AllFleets returns every fleet the platform knows about.
+//
+// The keeper looks at them all: how long a box of a fleet may sit idle is
+// the fleet's own business.
+func (s *Store) AllFleets() []Fleet {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	fleets := make([]Fleet, 0, len(s.data.Fleets))
+	fleets = append(fleets, s.data.Fleets...)
+	return fleets
+}
+
+// AllBoxes returns every box the platform knows about.
+//
+// The keeper looks at them all: whether a box is idle is the platform's
+// business, not one account's.
+func (s *Store) AllBoxes() []Box {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	boxes := make([]Box, 0, len(s.data.Boxes))
+	boxes = append(boxes, s.data.Boxes...)
+	return boxes
 }
 
 // userForToken returns the user for a token, creating one if needed.

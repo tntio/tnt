@@ -1182,8 +1182,10 @@ func (s *Store) carriesBoxLocked(nodeID, boxID string) bool {
 // box is. The platform writes a line of its own when a client could not
 // be served at all.
 //
-// The same words twice are not news: a client that keeps failing for the
-// same reason does not fill the box's history with the same line.
+// The same state, said again, is not news: a client that keeps failing
+// for the same reason does not fill the box's history with the same line.
+// A thing that happens again and again — a client asking for the box —
+// is news every time.
 func (s *Store) RecordEvent(boxID, kind, message string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1200,7 +1202,7 @@ func (s *Store) RecordEvent(boxID, kind, message string) error {
 		if box.ID != boxID {
 			continue
 		}
-		if len(box.Events) > 0 {
+		if isStateKind(kind) && len(box.Events) > 0 {
 			last := box.Events[len(box.Events)-1]
 			if last.Kind == kind && last.Message == message {
 				return nil
@@ -1210,6 +1212,19 @@ func (s *Store) RecordEvent(boxID, kind, message string) error {
 		return s.save()
 	}
 	return nil
+}
+
+// isStateKind says whether a kind is one of the states a box is in.
+//
+// The states are what the machine says, and the machine may say the same
+// thing twice: that is not news. The other kinds are things that happened
+// to the box, and they are news every time they happen.
+func isStateKind(kind string) bool {
+	switch kind {
+	case api.BoxStateRunning, api.BoxStateSuspend, api.BoxStateError:
+		return true
+	}
+	return false
 }
 
 // BoxEvents returns what happened to a box, the newest first.
