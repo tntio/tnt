@@ -33,6 +33,17 @@ const livenessTTL = 2 * time.Second
 // the machine still for.
 const stopGrace = "10"
 
+// settleWait is how long a container is given to stay up before the
+// machine calls it a failure.
+//
+// A container that is going to fall over falls over in a moment: the
+// init is refused, or it is not there at all. One that is still running
+// after that is up, however slow it was.
+const settleWait = 2 * time.Second
+
+// settleStep is how often the container is looked at while it settles.
+const settleStep = 100 * time.Millisecond
+
 // Options configures the podman sandbox.
 type Options struct {
 	// Binary is the podman CLI. Empty means DefaultBinary.
@@ -58,6 +69,13 @@ type Options struct {
 type Manager struct {
 	opts   Options
 	binary string
+
+	// runner runs a podman subcommand and returns what it said.
+	//
+	// It is the podman CLI itself. The tests put a stand-in in its
+	// place, so the shapes the sandbox asks the runtime for can be
+	// checked without a container runtime.
+	runner func(ctx context.Context, args ...string) ([]byte, error)
 
 	mu    sync.Mutex
 	boxes map[string]*box
@@ -207,8 +225,9 @@ func (m *Manager) Remove(ctx context.Context, name string) error {
 
 // Stop puts the box to sleep.
 //
-// The container stops and stays: the box's files are where they are, and
-// the next Ensure starts the container again.
+// The container stops and goes away: the box's files are where they are,
+// and the next Ensure makes a new container over them — a fresh boot of
+// the box's own rootfs.
 //
 // A box that is not there is already asleep.
 func (m *Manager) Stop(ctx context.Context, name string) error {
@@ -218,14 +237,23 @@ func (m *Manager) Stop(ctx context.Context, name string) error {
 	defer b.mu.Unlock()
 
 	out, err := m.podman(ctx, "stop", "--time", stopGrace, b.name)
-	if err != nil {
-		if strings.Contains(string(out), "no such container") {
-			return nil
-		}
+	switch {
+	case err == nil:
+		m.logf("stopped the box %s", b.name)
+	case strings.Contains(string(out), "no such container"):
+		// The container is already gone — it was run with --rm, and
+		// it went away by itself. The box is asleep.
+	default:
 		return fmt.Errorf("stop the box %q: %w: %s", name, err, strings.TrimSpace(string(out)))
 	}
 
-	m.logf("stopped the box %s", b.name)
+	// A sleeping box leaves nothing behind on the machine. The runtime
+	// has usually taken the container away already; this is the net
+	// under it, for a container that was made without --rm.
+	if err := m.removeContainer(ctx, b.name); err != nil {
+		return err
+	}
+
 	b.running = false
 	b.ip = ""
 	b.seen = time.Time{}
@@ -286,28 +314,174 @@ func (m *Manager) ensureContainer(ctx context.Context, b *box) error {
 		return nil
 	}
 
+	// A container that is there but not running is one the runtime is
+	// taking away: it was run with --rm, and --rm removes the container
+	// when it exits. It is taken away now, so the name is free and the
+	// box can be made again.
+	//
+	// A container that is not there at all is left alone: the runtime
+	// could not be asked, and a box that might be running must not be
+	// killed on a guess.
 	if found {
-		// The container is there but stopped: start it again.
-		if out, err := m.podman(ctx, "start", b.name); err != nil {
-			return fmt.Errorf("start the box %q: %w: %s", b.name, err, strings.TrimSpace(string(out)))
+		if err := m.removeContainer(ctx, b.name); err != nil {
+			return err
 		}
-		m.logf("started the box %s again", b.name)
-	} else {
-		// It is not there: make it.
-		cpus, memoryMiB := m.limits()
-		if out, err := m.podman(ctx, runArgv(b.name, b.rootfs, cpus, memoryMiB)...); err != nil {
-			return fmt.Errorf("start the box %q: %w: %s", b.name, err, strings.TrimSpace(string(out)))
-		}
-		m.logf("started the box %s", b.name)
 	}
 
-	// The address is read after the start: it is not known before.
-	running, ip, found = m.inspect(ctx, b.name)
-	if !found || !running {
-		return fmt.Errorf("the box %q did not come up", b.name)
+	address, err := m.start(ctx, b)
+	if err != nil {
+		return err
 	}
-	b.remember(ip)
+
+	b.remember(address)
+	m.logf("started the box %s", b.name)
 	return nil
+}
+
+// start runs the box's container and returns the address it has.
+//
+// The box is run the way every box is run: with --rm, so nothing is left
+// behind when the container exits. A box that is woken up is a new
+// container over the same files — a fresh boot of the box's own rootfs,
+// which is what waking a machine means.
+//
+// A container that does not stay up is run once more without --rm. The
+// first one was taken away, and with it the reason it exited; the second
+// one keeps what it said, so the reason is not lost.
+func (m *Manager) start(ctx context.Context, b *box) (string, error) {
+	// The box is run the way every box is run: with --rm, so nothing is
+	// left behind when the container exits.
+	address, err := m.run(ctx, b, true)
+	if err == nil {
+		return address, nil
+	}
+
+	// It did not come up. The runtime took the container away, and with
+	// it the reason it exited — so the box is run once more, and this
+	// time the container is kept. What it says is the reason.
+	address, reason := m.run(ctx, b, false)
+	if address == "" {
+		return "", reason
+	}
+
+	// It came up this time: the first attempt failed for a reason that
+	// is gone. That container was not made the way boxes are made, so it
+	// is taken away and the box is made again.
+	if err := m.removeContainer(ctx, b.name); err != nil {
+		m.logf("could not take the container %s away: %v", b.name, err)
+	}
+	return m.run(ctx, b, true)
+}
+
+// run runs the box's container once.
+//
+// remove says whether the runtime takes the container away when it
+// exits. A container that is kept can be read after it has fallen over,
+// which is how the reason a box did not come up is found. The address
+// is read after the start: it is not known before.
+//
+// A container that does not stay up is a failure. When the container was
+// kept, the reason is in it — the exit code and what the box wrote
+// before it fell over — and the container is taken away afterwards.
+func (m *Manager) run(ctx context.Context, b *box, remove bool) (string, error) {
+	cpus, memoryMiB := m.limits()
+	argv := runArgv(b.name, b.rootfs, cpus, memoryMiB)
+	if !remove {
+		argv = runArgvKeep(b.name, b.rootfs, cpus, memoryMiB)
+	}
+
+	out, err := m.podman(ctx, argv...)
+	if err != nil {
+		// The name may still be held by a container the runtime is
+		// taking away: it is cleared, and the box is tried again.
+		if nameTaken(out) {
+			if err := m.removeContainer(ctx, b.name); err != nil {
+				return "", err
+			}
+			out, err = m.podman(ctx, argv...)
+		}
+		if err != nil {
+			return "", fmt.Errorf("start the box %q: %w: %s", b.name, err, strings.TrimSpace(string(out)))
+		}
+	}
+
+	running, ip, found := m.inspect(ctx, b.name)
+	if found && running {
+		return ip, nil
+	}
+
+	if remove {
+		// The container is gone: the runtime took it away, and with
+		// it the reason it exited.
+		return "", fmt.Errorf("the box %q did not come up", b.name)
+	}
+
+	// The container is kept, so it can be read. It may need a moment to
+	// fall over: a container that is going to fall over falls over in a
+	// moment, and one that is still up after that is up.
+	running, ip, found = m.settle(ctx, b.name)
+	if found && running {
+		return ip, nil
+	}
+
+	reason := m.containerSays(ctx, b.name)
+	if err := m.removeContainer(ctx, b.name); err != nil {
+		m.logf("could not take the container %s away: %v", b.name, err)
+	}
+	return "", fmt.Errorf("the box %q did not come up: %s", b.name, reason)
+}
+
+// settle waits a moment to see whether a container stays up.
+//
+// It is the answer to "did the box come up": a container that is going to
+// fall over falls over in a moment, and one that is still running after
+// that is up.
+func (m *Manager) settle(ctx context.Context, name string) (running bool, ip string, found bool) {
+	deadline := time.Now().Add(settleWait)
+	for {
+		running, ip, found = m.inspect(ctx, name)
+		if !found || !running || !time.Now().Before(deadline) {
+			return running, ip, found
+		}
+		time.Sleep(settleStep)
+	}
+}
+
+// containerSays reads what a container said before it went.
+//
+// It is the container's own output and its exit code: the two things
+// that say why a box did not come up.
+func (m *Manager) containerSays(ctx context.Context, name string) string {
+	code := ""
+	if out, err := m.podman(ctx, "inspect", name, "--format", "{{.State.ExitCode}}"); err == nil {
+		code = strings.TrimSpace(string(out))
+	}
+
+	said := ""
+	if out, err := m.podman(ctx, "logs", "--tail", "20", name); err == nil {
+		said = strings.TrimSpace(string(out))
+	}
+
+	switch {
+	case code != "" && said != "":
+		return fmt.Sprintf("it exited with code %s and said: %s", code, said)
+	case said != "":
+		return fmt.Sprintf("it said: %s", said)
+	case code != "":
+		return fmt.Sprintf("it exited with code %s", code)
+	}
+	return "the runtime said nothing about it"
+}
+
+// nameTaken says whether the runtime refused a name because a container
+// of that name is still there.
+//
+// It happens when a container is on its way out: the runtime has not
+// finished taking it away, and the name it holds is not free yet.
+func nameTaken(out []byte) bool {
+	lower := strings.ToLower(string(out))
+	return strings.Contains(lower, "already in use") ||
+		strings.Contains(lower, "is being removed")
 }
 
 // inspect asks the runtime about the container.
@@ -338,15 +512,18 @@ func (m *Manager) inspect(ctx context.Context, name string) (running bool, ip st
 // being deleted is not worth ten seconds of the machine's time.
 //
 // A container that is already gone is not an error: the box is gone,
-// which is what was asked for.
+// which is what was asked for. Neither is a container the runtime is
+// taking away by itself — that is what --rm does.
 func (m *Manager) removeContainer(ctx context.Context, name string) error {
 	out, err := m.podman(ctx, "rm", "-f", "-t", stopGrace, name)
 	if err == nil {
 		return nil
 	}
 	// The container may already be gone — from an earlier attempt, or
-	// from a machine that was restarted. That is not a failure.
-	if strings.Contains(string(out), "no such container") {
+	// from a machine that was restarted, or because the runtime took it
+	// away when it exited. That is not a failure.
+	if strings.Contains(string(out), "no such container") ||
+		strings.Contains(string(out), "is being removed") {
 		return nil
 	}
 	return fmt.Errorf("take the container %s away: %w: %s", name, err, strings.TrimSpace(string(out)))
@@ -363,6 +540,9 @@ func (m *Manager) rootless(ctx context.Context) (bool, error) {
 
 // podman runs a podman subcommand and returns what it said.
 func (m *Manager) podman(ctx context.Context, args ...string) ([]byte, error) {
+	if m.runner != nil {
+		return m.runner(ctx, args...)
+	}
 	cmd := exec.CommandContext(ctx, m.binary, args...)
 	return cmd.CombinedOutput()
 }
@@ -386,9 +566,14 @@ func (b *box) remember(ip string) {
 	b.seen = time.Now()
 }
 
-// runArgv assembles `podman run -d …` for one box.
+// runArgv assembles `podman run -d --rm …` for one box.
 //
 //   - `--name`: the container's name, derived from the box's.
+//   - `--rm`: the runtime takes the container away when it exits. A box
+//     that sleeps — or dies — leaves nothing behind on the machine, and
+//     a box that is woken up is a new container over the same files: a
+//     fresh boot of the box's own rootfs, which is what waking a
+//     machine means.
 //   - `--rootfs`: the box's own copy of the fleet's rootfs. The box has
 //     no image: the rootfs *is* its filesystem.
 //   - `--stop-signal=SIGTERM`: the box is a machine, and a machine is
@@ -406,7 +591,25 @@ func (b *box) remember(ip string) {
 // an init needs that init to be PID 1. The runtime is whatever podman is
 // configured with; the sandbox does not pass --runtime.
 func runArgv(name, rootfs string, cpus, memoryMiB int) []string {
+	return runArgvWith(name, rootfs, cpus, memoryMiB, true)
+}
+
+// runArgvKeep assembles `podman run -d …` for one box, without --rm.
+//
+// It is for the one run that has to say why a box did not come up: a
+// container that is kept can be read after it has fallen over.
+func runArgvKeep(name, rootfs string, cpus, memoryMiB int) []string {
+	return runArgvWith(name, rootfs, cpus, memoryMiB, false)
+}
+
+// runArgvWith assembles `podman run -d …` for one box.
+//
+// remove says whether the container is taken away when it exits.
+func runArgvWith(name, rootfs string, cpus, memoryMiB int, remove bool) []string {
 	args := []string{"run", "-d", "--name", name}
+	if remove {
+		args = append(args, "--rm")
+	}
 	if cpus > 0 {
 		args = append(args, "--cpus="+strconv.Itoa(cpus))
 	}

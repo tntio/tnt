@@ -156,6 +156,50 @@ func TestRunArgv_一号进程是rootfs自己的init(t *testing.T) {
 	if !strings.Contains(joined, "--cpus=2") || !strings.Contains(joined, "--memory=512m") {
 		t.Errorf("the limits are not in the command: %s", joined)
 	}
+	// A box that stops leaves nothing behind: the runtime takes the
+	// container away when it exits.
+	if !strings.Contains(joined, "--rm") {
+		t.Errorf("the container would stay behind: %s", joined)
+	}
+}
+
+// TestRunArgvKeep_留着容器是为了看它说了什么 is the one run that keeps
+// the container.
+//
+// A container that is run with --rm is taken away when it exits, and with
+// it the reason it exited. The run that finds out why a box did not come
+// up keeps the container, so what it said can still be read.
+func TestRunArgvKeep_留着容器是为了看它说了什么(t *testing.T) {
+	argv := runArgvKeep("tnt-web-1234abcd", "/srv/tnt/boxes/web/rootfs", 2, 512)
+
+	joined := strings.Join(argv, " ")
+	if strings.Contains(joined, "--rm") {
+		t.Errorf("the container would be taken away before it could be read: %s", joined)
+	}
+	if !strings.HasSuffix(joined, " "+initBinary) {
+		t.Errorf("the command does not end with the init: %s", joined)
+	}
+}
+
+// TestNameTaken_名字被占着 is the runtime refusing a name.
+//
+// It happens when a container is on its way out: the runtime has not
+// finished taking it away, and the name it holds is not free yet.
+func TestNameTaken_名字被占着(t *testing.T) {
+	cases := []struct {
+		out  string
+		want bool
+	}{
+		{"Error: creating container storage: the container name \"web\" is already in use", true},
+		{"Error: container web is being removed", true},
+		{"Error: exec container process `/sbin/init`: Permission denied", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := nameTaken([]byte(c.out)); got != c.want {
+			t.Errorf("nameTaken(%q) = %v, want %v", c.out, got, c.want)
+		}
+	}
 }
 
 func TestContainerName_两个箱子不是一个容器(t *testing.T) {

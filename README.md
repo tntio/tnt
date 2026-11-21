@@ -783,6 +783,16 @@ by hand; a machine without SELinux is left alone.
 is sent `SIGTERM` and given a moment to shut its services down. A box
 that is deleted leaves no container and no files behind.
 
+**The machine keeps no containers.** The container is run with `--rm`, so
+the runtime takes it away when it exits: a box that sleeps — or that
+dies — leaves nothing behind on the machine, and there is no corpse to
+look at later. What is left is the box's files, which are the box.
+
+When a box does not come up, the machine says why: the container is run
+once more without `--rm`, so the runtime's own words — the exit code and
+what the box wrote before it fell over — are still there to be read, and
+they are in the error the operator gets.
+
 The fleet directory holds the rootfs every box is made from:
 
 ```
@@ -814,8 +824,8 @@ development tool — not a box.
 ### A box that nobody is using falls asleep
 
 A fleet says how long its boxes may sit idle. After that, the machine
-that carries a box puts it to sleep: the container stops, and the box's
-files stay where they are.
+that carries a box puts it to sleep: the container stops and goes away,
+and the box's files stay where they are.
 
 ```
 $ tnt fleet create team --idle-minutes 5
@@ -827,10 +837,14 @@ The clock starts when the **last connection** into the box goes away. A
 connection that arrives before the clock runs out cancels it: a box
 somebody is using does not sleep.
 
-A sleeping box is asleep, not gone. The next connection starts it again
-— the container is there, stopped, and starting it is quicker than
-making one. The platform is told, so `tnt box list` says `stopped`
-rather than pretending the box is running.
+A sleeping box is asleep, not gone. The next connection starts it
+again: the box boots again from its own rootfs — the files are where
+they are, and the container is made anew, because the runtime takes
+containers away when they exit. Waking a machine is a boot, not a
+resume: stopping the box kills its init and everything under it, so
+there is nothing to pick up where it left off. The platform is told, so
+`tnt box list` says `stopped` rather than pretending the box is
+running.
 
 ```
 $ tnt box list
@@ -1167,7 +1181,8 @@ a fleet to one machine unless every machine shares its directory.
 
 The release frame is the machine being told to let a box go: the box has
 moved to another machine of the fleet, the files are the same files, and
-the container left behind has to stop.
+the container left behind has to stop and go away — two containers
+writing to one box's files would ruin the box.
 
 The error frame is the last frame on a connection the platform will not
 have: it says why, and the machine stops instead of dialing again.
@@ -1341,7 +1356,8 @@ TNT_TEST_ROOTFS=/srv/tnt/fleet/rootfs go test -run TestPodman ./internal/sandbox
 
 It checks the things that are easy to get wrong: that the box's first
 process is the rootfs's own init, that a second port does not restart the
-box, and that a deleted box leaves no container behind.
+box, that a sleeping box leaves no container behind, and that a deleted
+box leaves no container and no files behind.
 
 ### The spec is checked against the server
 

@@ -15,6 +15,12 @@
 // spent: a port becomes reachable the moment the client asks for it, and
 // the container does not change when it does.
 //
+// **The machine keeps no containers.** The container is run with --rm, so
+// the runtime takes it away when it exits: a box that sleeps — or that
+// dies — leaves nothing behind, and a box that is woken up is a new
+// container over the same files. A fresh boot of the box's own rootfs is
+// what waking a machine means.
+//
 // That is what a rootful podman on Linux does, and it is the only shape
 // this sandbox has. A rootless runtime cannot be reached that way — its
 // network lives in a namespace of its own — so the sandbox refuses one
@@ -54,8 +60,9 @@ type Sandbox interface {
 
 	// Stop puts the box to sleep.
 	//
-	// The container stops and the box's files stay: the box is asleep,
-	// not gone. The next Ensure starts it again.
+	// The container stops and goes away, and the box's files stay: the
+	// box is asleep, not gone. The next Ensure makes a new container
+	// over the same files.
 	Stop(ctx context.Context, box string) error
 
 	// SetLimits says how much of the machine each box may use.

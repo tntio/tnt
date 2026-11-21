@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -78,6 +79,68 @@ func TestPodman_箱子是跑起来的容器(t *testing.T) {
 	}
 	if out, err := podmanRaw(ctx, "inspect", containerName("web"), "--format", "{{.Id}}"); err == nil {
 		t.Errorf("the container is still there: %s", out)
+	}
+}
+
+// TestPodman_睡着的箱子不留容器 is the sleeping box.
+//
+// A box that nobody uses is put to sleep, and the machine it sleeps on
+// keeps nothing of it: the container is taken away when it exits, so
+// there is no corpse lying around. The box's files stay, and waking it
+// up is a new container over the same files.
+func TestPodman_睡着的箱子不留容器(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("a fleet node runs its boxes on Linux")
+	}
+	rootfs := strings.TrimSpace(os.Getenv("TNT_TEST_ROOTFS"))
+	if rootfs == "" {
+		t.Skip("TNT_TEST_ROOTFS is not set — there is no rootfs to make a box from")
+	}
+	if _, err := exec.LookPath("podman"); err != nil {
+		t.Skip("podman is not on PATH")
+	}
+
+	ctx := context.Background()
+	manager, err := New(ctx, Options{
+		RootFS:   rootfs,
+		BoxesDir: t.TempDir(),
+		Logf:     func(format string, args ...any) { t.Logf(format, args...) },
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	t.Cleanup(func() { manager.Remove(context.Background(), "web") })
+
+	if _, err := manager.Ensure(ctx, "web", 22); err != nil {
+		t.Fatalf("Ensure failed: %v", err)
+	}
+
+	// The box goes to sleep.
+	if err := manager.Stop(ctx, "web"); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+
+	// Nothing of it is left on the machine.
+	if out, err := podmanRaw(ctx, "inspect", containerName("web"), "--format", "{{.Id}}"); err == nil {
+		t.Errorf("the container is still there: %s", out)
+	}
+
+	// The box's files are still there: the box is asleep, not gone.
+	dir := filepath.Join(manager.opts.BoxesDir, boxDir("web"), "rootfs")
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("the box's files are gone: %v", err)
+	}
+
+	// Waking it up is a new container over the same files.
+	if _, err := manager.Ensure(ctx, "web", 22); err != nil {
+		t.Fatalf("the second Ensure failed: %v", err)
+	}
+	out, err := podmanRaw(ctx, "inspect", containerName("web"), "--format", "{{.State.Running}}")
+	if err != nil {
+		t.Fatalf("the container is not there: %v: %s", err, out)
+	}
+	if strings.TrimSpace(out) != "true" {
+		t.Errorf("the box did not wake up: %s", strings.TrimSpace(out))
 	}
 }
 
