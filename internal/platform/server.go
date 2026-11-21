@@ -1,0 +1,756 @@
+// Package platform serves the TNTHUB platform API.
+//
+// The real platform does not exist yet — https://tnthub.com/api/v1/ answers
+// 404 for every path. This package is a stand-in for it: a local HTTP
+// server that speaks the same API, so the CLI can be exercised over real
+// HTTP instead of against a hand-written fake.
+//
+// The data lives in one state file, which the server owns:
+//
+//	~/.config/tnt/state.json
+//
+// The client never opens that file. It talks to this server over HTTP.
+//
+// The endpoints are:
+//
+//	GET  /api/v1/auth/whoami   the account behind the token
+//	POST /api/v1/auth/tokens   issue a new token
+//	GET  /api/v1/boxes         the boxes you own
+//	POST /api/v1/boxes         create a box
+//
+// The /api/v1 prefix is optional, so both
+//
+//	--endpoint http://127.0.0.1:8080
+//	--endpoint http://127.0.0.1:8080/api/v1
+//
+// work.
+//
+// ⚠️ The paths are provisional, for the same reason they are provisional in
+// the client: the platform API has not been finalised. They are collected
+// in this one file so there is exactly one place to change when it lands.
+package platform
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"tnthub.com/tnt/internal/api"
+	"tnthub.com/tnt/internal/credential"
+	"tnthub.com/tnt/internal/store"
+)
+
+// APIPrefix is the path prefix the production endpoint lives under.
+const APIPrefix = "/api/v1"
+
+// LoopbackAddr is where the in-process server listens: a loopback address
+// with a port the operating system picks.
+const LoopbackAddr = "127.0.0.1:0"
+
+// DefaultStatePath returns the path of the platform's state file.
+//
+// It sits next to the credential file, so the two live together.
+func DefaultStatePath() string {
+	return filepath.Join(filepath.Dir(credential.DefaultPath()), "state.json")
+}
+
+// Server serves the platform API over HTTP.
+type Server struct {
+	// store holds the users and the boxes.
+	store *store.Store
+	// logger receives the request log. nil means no logging.
+	logger *log.Logger
+}
+
+// NewServer returns a server backed by a local store.
+func NewServer(store *store.Store) *Server {
+	return &Server{store: store}
+}
+
+// NewLocalServer returns a server backed by the state file at path.
+//
+// The client uses this to run the platform inside its own process, so the
+// command line always speaks HTTP without needing a server to be started
+// by hand.
+func NewLocalServer(statePath string) *Server {
+	return NewServer(store.NewStore(statePath))
+}
+
+// SetLogger sends the request log to w.
+//
+// Every request gets a line: the method, the path, the status, how long it
+// took, who was asking and the request id. The request id is the same one
+// the client prints, so a failure can be traced from one side to the
+// other.
+//
+// Passing nil turns the logging off.
+func (s *Server) SetLogger(w io.Writer) {
+	if w == nil {
+		s.logger = nil
+		return
+	}
+	s.logger = log.New(w, "", log.LstdFlags|log.Lmicroseconds)
+}
+
+// Handler returns the HTTP handler.
+//
+// The store is read fresh on every request, so a server and a `tnt` process
+// running at the same time see each other's writes.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", s.route)
+	return s.logRequests(mux)
+}
+
+// ctxKey is the type of the context keys the server uses.
+type ctxKey int
+
+const (
+	// ctxKeyAccess carries the access log record of the request in flight.
+	ctxKeyAccess ctxKey = iota
+	// ctxKeyRequestID carries the request id.
+	ctxKeyRequestID
+)
+
+// accessLog is what the log line is built from.
+//
+// The handlers fill it in as they learn things — who is asking, what went
+// wrong — and the wrapper writes the line once the request is done.
+type accessLog struct {
+	http.ResponseWriter
+
+	status  int
+	bytes   int
+	user    string
+	errCode string
+}
+
+// Write records the response size.
+func (a *accessLog) Write(p []byte) (int, error) {
+	n, err := a.ResponseWriter.Write(p)
+	a.bytes += n
+	return n, err
+}
+
+// WriteHeader records the status code.
+//
+// Without this the log would say 200 for everything — the default status
+// is 200, and the handler's own WriteHeader would go straight past.
+func (a *accessLog) WriteHeader(status int) {
+	a.status = status
+	a.ResponseWriter.WriteHeader(status)
+}
+
+// logRequests wraps a handler with the access log.
+func (s *Server) logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.logger == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		rec := &accessLog{ResponseWriter: w, status: http.StatusOK}
+		reqID := requestID()
+
+		ctx := context.WithValue(r.Context(), ctxKeyAccess, rec)
+		ctx = context.WithValue(ctx, ctxKeyRequestID, reqID)
+
+		start := time.Now()
+		next.ServeHTTP(rec, r.WithContext(ctx))
+		elapsed := time.Since(start)
+
+		s.logger.Printf("%s %s %d %s user=%s%s req=%s from=%s",
+			r.Method,
+			r.URL.RequestURI(),
+			rec.status,
+			formatDuration(elapsed),
+			orDash(rec.user),
+			formatErrorCode(rec.errCode),
+			reqID,
+			r.RemoteAddr,
+		)
+	})
+}
+
+// formatDuration renders a duration in milliseconds.
+func formatDuration(d time.Duration) string {
+	return fmt.Sprintf("%.3fms", float64(d.Microseconds())/1000)
+}
+
+// orDash replaces an empty string with a dash, so the log line stays
+// readable in columns.
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// formatErrorCode renders the error code, if there was one.
+func formatErrorCode(code string) string {
+	if code == "" {
+		return ""
+	}
+	return " err=" + code
+}
+
+// noteUser records who the request is from.
+func noteUser(r *http.Request, login string) {
+	if rec, ok := r.Context().Value(ctxKeyAccess).(*accessLog); ok {
+		rec.user = login
+	}
+}
+
+// noteError records why the request failed.
+func noteError(r *http.Request, code string) {
+	if rec, ok := r.Context().Value(ctxKeyAccess).(*accessLog); ok {
+		rec.errCode = code
+	}
+}
+
+// requestIDOf returns the request id of the request in flight.
+func requestIDOf(r *http.Request) string {
+	if id, ok := r.Context().Value(ctxKeyRequestID).(string); ok {
+		return id
+	}
+	return ""
+}
+
+// route dispatches a request to the right handler.
+func (s *Server) route(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimSuffix(r.URL.Path, "/")
+	// The prefix is optional — the server is a drop-in for the production
+	// endpoint, but a shorter one is easier to type.
+	path = strings.TrimPrefix(path, APIPrefix)
+
+	switch {
+	case path == "/healthz":
+		s.health(w, r)
+	case path == "/auth/whoami" && r.Method == http.MethodGet:
+		s.whoami(w, r)
+	case path == "/auth/tokens" && r.Method == http.MethodPost:
+		s.createToken(w, r)
+	case path == "/boxes" && r.Method == http.MethodGet:
+		s.listBoxes(w, r)
+	case path == "/boxes" && r.Method == http.MethodPost:
+		s.createBox(w, r)
+	case strings.HasPrefix(path, "/boxes/"):
+		s.routeBox(w, r, strings.TrimPrefix(path, "/boxes/"))
+	case path == "/fleets" && r.Method == http.MethodGet:
+		s.listFleets(w, r)
+	case path == "/fleets" && r.Method == http.MethodPost:
+		s.createFleet(w, r)
+	case strings.HasPrefix(path, "/fleets/"):
+		s.routeFleet(w, r, strings.TrimPrefix(path, "/fleets/"))
+	default:
+		writeError(r, w, http.StatusNotFound, "not_found",
+			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
+	}
+}
+
+// routeBox handles the paths under /boxes.
+func (s *Server) routeBox(w http.ResponseWriter, r *http.Request, rest string) {
+	if strings.Contains(rest, "/") {
+		writeError(r, w, http.StatusNotFound, "not_found",
+			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
+		return
+	}
+	switch {
+	case r.Method == http.MethodDelete:
+		s.deleteBox(w, r, rest)
+	default:
+		writeError(r, w, http.StatusMethodNotAllowed, "method_not_allowed",
+			fmt.Sprintf("%s is not allowed on %s", r.Method, r.URL.Path))
+	}
+}
+
+// routeFleet handles the paths under /fleets.
+func (s *Server) routeFleet(w http.ResponseWriter, r *http.Request, rest string) {
+	parts := strings.Split(rest, "/")
+	if len(parts) == 0 || parts[0] == "" {
+		writeError(r, w, http.StatusNotFound, "not_found",
+			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
+		return
+	}
+	name, err := url.PathUnescape(parts[0])
+	if err != nil {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "the fleet name is not valid")
+		return
+	}
+
+	switch {
+	case len(parts) == 1 && r.Method == http.MethodDelete:
+		s.deleteFleet(w, r, name)
+	case len(parts) == 2 && parts[1] == "join" && r.Method == http.MethodPost:
+		s.joinFleet(w, r, name)
+	case len(parts) == 2 && parts[1] == "nodes" && r.Method == http.MethodGet:
+		s.listNodes(w, r, name)
+	case len(parts) == 2 && parts[1] == "nodes" && r.Method == http.MethodPost:
+		s.registerNode(w, r, name)
+	default:
+		writeError(r, w, http.StatusNotFound, "not_found",
+			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
+	}
+}
+
+// health answers a liveness check.
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(r, w, http.StatusMethodNotAllowed, "method_not_allowed",
+			fmt.Sprintf("%s is not allowed on %s", r.Method, r.URL.Path))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// whoami answers who the token belongs to.
+func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+
+	noteUser(r, user.Login)
+	writeJSON(w, http.StatusOK, api.User{
+		ID:    user.ID,
+		Login: user.Login,
+		Email: user.Email,
+		Admin: user.Admin,
+	})
+}
+
+// createToken issues a new token, which means a new account.
+//
+// No authentication is needed — this is how you get one.
+func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
+	backend := store.NewBackend(s.store, "")
+	created, err := backend.CreateToken(r.Context())
+	if err != nil {
+		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	noteUser(r, created.User.Login)
+	writeJSON(w, http.StatusCreated, created)
+}
+
+// listBoxes answers with the boxes the token owns.
+func (s *Server) listBoxes(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	backend := store.NewBackend(s.store, token)
+	boxes, err := backend.ListBoxes(r.Context())
+	if err != nil {
+		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	if boxes == nil {
+		boxes = []api.Box{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"boxes": boxes})
+}
+
+// createBox creates a box owned by the token.
+//
+// The body may name a fleet, which only an administrator may do. Without a
+// name the platform picks the newest fleet the caller may use — and an
+// ordinary account is not told that fleets exist at all.
+func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	var body struct {
+		Name  string `json:"name"`
+		Fleet string `json:"fleet"`
+	}
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "could not read the request body")
+		return
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			writeError(r, w, http.StatusBadRequest, "bad_request", "the request body is not valid JSON")
+			return
+		}
+	}
+	if strings.TrimSpace(body.Name) == "" {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "the box name is required")
+		return
+	}
+
+	backend := store.NewBackend(s.store, token)
+	box, err := backend.CreateBox(r.Context(), body.Name, body.Fleet)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, box)
+}
+
+// deleteBox deletes a box the caller may delete.
+func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, name string) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	name, err := url.PathUnescape(name)
+	if err != nil {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "the box name is not valid")
+		return
+	}
+
+	backend := store.NewBackend(s.store, token)
+	if err := backend.DeleteBox(r.Context(), name); err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
+}
+
+// listFleets answers with the fleets the caller can see.
+func (s *Server) listFleets(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	backend := store.NewBackend(s.store, token)
+	fleets, err := backend.ListFleets(r.Context())
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	if fleets == nil {
+		fleets = []api.Fleet{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"fleets": fleets})
+}
+
+// createFleet creates a fleet owned by the token.
+func (s *Server) createFleet(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	var body struct {
+		Name string `json:"name"`
+	}
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "could not read the request body")
+		return
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			writeError(r, w, http.StatusBadRequest, "bad_request", "the request body is not valid JSON")
+			return
+		}
+	}
+	if strings.TrimSpace(body.Name) == "" {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "the fleet name is required")
+		return
+	}
+
+	backend := store.NewBackend(s.store, token)
+	fleet, err := backend.CreateFleet(r.Context(), body.Name)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, fleet)
+}
+
+// deleteFleet deletes a fleet the caller owns.
+func (s *Server) deleteFleet(w http.ResponseWriter, r *http.Request, name string) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	backend := store.NewBackend(s.store, token)
+	if err := backend.DeleteFleet(r.Context(), name); err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
+}
+
+// joinFleet joins the caller to a fleet.
+func (s *Server) joinFleet(w http.ResponseWriter, r *http.Request, name string) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	backend := store.NewBackend(s.store, token)
+	fleet, err := backend.JoinFleet(r.Context(), name)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, fleet)
+}
+
+// listNodes answers with the machines serving a fleet.
+func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, name string) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	backend := store.NewBackend(s.store, token)
+	nodes, err := backend.ListNodes(r.Context(), name)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	if nodes == nil {
+		nodes = []api.Node{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
+}
+
+// registerNode registers the calling machine as a node of a fleet.
+func (s *Server) registerNode(w http.ResponseWriter, r *http.Request, name string) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	var body struct {
+		Host string `json:"host"`
+	}
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "could not read the request body")
+		return
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			writeError(r, w, http.StatusBadRequest, "bad_request", "the request body is not valid JSON")
+			return
+		}
+	}
+	if strings.TrimSpace(body.Host) == "" {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "the node host is required")
+		return
+	}
+
+	backend := store.NewBackend(s.store, token)
+	node, err := backend.RegisterNode(r.Context(), name, body.Host)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, node)
+}
+
+// requireToken pulls the token out of the Authorization header.
+//
+// It answers 401 itself when there is no token, and reports whether the
+// caller may continue.
+func (s *Server) requireToken(w http.ResponseWriter, r *http.Request) (string, bool) {
+	auth := r.Header.Get("Authorization")
+	if auth == "" {
+		writeError(r, w, http.StatusUnauthorized, "unauthenticated", "a bearer token is required")
+		return "", false
+	}
+
+	const prefix = "Bearer "
+	if !strings.HasPrefix(auth, prefix) {
+		writeError(r, w, http.StatusUnauthorized, "unauthenticated", "the authorization header must be a bearer token")
+		return "", false
+	}
+
+	token := strings.TrimSpace(strings.TrimPrefix(auth, prefix))
+	if token == "" {
+		writeError(r, w, http.StatusUnauthorized, "unauthenticated", "the bearer token is empty")
+		return "", false
+	}
+	return token, true
+}
+
+// Listen opens the listener for the API.
+//
+// It is separate from Serve so the caller can print the address it got —
+// which matters when the port was left to the operating system.
+func (s *Server) Listen(addr string) (net.Listener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen on %s: %w", addr, err)
+	}
+	return ln, nil
+}
+
+// Serve serves the API on the listener until the context is cancelled.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	srv := &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Serve(ln)
+	}()
+
+	select {
+	case err := <-errCh:
+		if err == http.ErrServerClosed {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		// Let the in-flight requests finish before going away.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutdownCtx)
+	}
+}
+
+// ListenAndServe serves the API on addr until the context is cancelled.
+//
+// It returns the address it actually listened on, which matters when addr
+// asks for port 0.
+func (s *Server) ListenAndServe(ctx context.Context, addr string) (string, error) {
+	ln, err := s.Listen(addr)
+	if err != nil {
+		return "", err
+	}
+	err = s.Serve(ctx, ln)
+	return ln.Addr().String(), err
+}
+
+// writeJSON writes a JSON response.
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, `{"error":{"code":"internal_error","message":"could not encode the response"}}`,
+			http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	w.Write(raw)
+}
+
+// writeFault writes an error the storage produced.
+//
+// The storage knows the error code and the status that goes with it —
+// "no fleet at all" is a conflict, "you may not do that" is a refusal —
+// so the server only has to put it in the envelope.
+func writeFault(r *http.Request, w http.ResponseWriter, err error) {
+	if fault, ok := api.AsFault(err); ok {
+		writeError(r, w, fault.Status, fault.Code, fault.Message)
+		return
+	}
+	writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+}
+
+// writeError writes an error in the platform's envelope.
+//
+// The request id is what support needs to find the request, so it is always
+// there — and it is the same id the access log carries, so the two can be
+// tied together.
+func writeError(r *http.Request, w http.ResponseWriter, status int, code, message string) {
+	noteError(r, code)
+
+	id := requestIDOf(r)
+	if id == "" {
+		id = requestID()
+	}
+
+	writeJSON(w, status, map[string]any{
+		"error": map[string]any{
+			"code":       code,
+			"message":    message,
+			"request_id": id,
+		},
+	})
+}
+
+// requestID returns a random identifier for a request.
+func requestID() string {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return "req_unknown"
+	}
+	return "req_" + hex.EncodeToString(buf)
+}

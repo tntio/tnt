@@ -1,0 +1,1114 @@
+package main_test
+
+// BDD 测试层：用 godog 把 features/*.feature 里的场景跑起来。
+//
+// 两条原则：
+//
+//  1. 不 fork 进程 —— 直接调 internal/cli.Run，命令行逻辑是真的。
+//  2. 不打真网络 —— 平台 API 和网关都是本地假服务：
+//     - 假 API 是 httptest，响应由场景指定。
+//     - 假网关是真 TLS 服务，跑真的握手 —— 这样 SNI（<box>.tnthub.app）
+//       和隧道字节流都是端到端验证过的，不是 mock 出来的。
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cucumber/godog"
+
+	"tnthub.com/tnt/internal/api"
+	"tnthub.com/tnt/internal/cli"
+	"tnthub.com/tnt/internal/credential"
+	"tnthub.com/tnt/internal/gateway"
+	"tnthub.com/tnt/internal/platform"
+	"tnthub.com/tnt/internal/store"
+)
+
+// ---------------------------------------------------------------- 假平台 API
+
+// fakeAPI stands in for the platform API. It returns whatever status and
+// body the scenario asked for, and records the request it got.
+type fakeAPI struct {
+	mu       sync.Mutex
+	status   int
+	body     string
+	lastAuth string
+	lastPath string
+}
+
+func (f *fakeAPI) set(status int, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status = status
+	f.body = body
+}
+
+func (f *fakeAPI) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status = http.StatusOK
+	f.body = "{}"
+	f.lastAuth = ""
+	f.lastPath = ""
+}
+
+// lastRequestPath returns the path of the most recent request.
+func (f *fakeAPI) lastRequestPath() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastPath
+}
+
+func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	status, body := f.status, f.body
+	f.lastAuth = r.Header.Get("Authorization")
+	f.lastPath = r.URL.Path
+	f.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	fmt.Fprint(w, body)
+}
+
+// ---------------------------------------------------------------- 假网关
+
+// fakeGateway is a TLS server that stands in for the real gateway.
+//
+// It records the SNI it was presented and the request frame that followed,
+// then echoes everything it receives. The echo is what lets the tunnel
+// scenarios prove that bytes actually make the round trip.
+type fakeGateway struct {
+	cert tls.Certificate
+	addr string
+
+	mu      sync.Mutex
+	sni     string
+	request string
+}
+
+func (g *fakeGateway) lastSNI() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.sni
+}
+
+func (g *fakeGateway) lastRequest() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.request
+}
+
+// startFakeGateway starts the TLS listener and returns the gateway plus a
+// TLS config that trusts it.
+func startFakeGateway(t *testing.T) (*fakeGateway, *tls.Config) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "fake gateway"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:              []string{"*.tnthub.app", "tnthub.app"},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(leaf)
+
+	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+	g := &fakeGateway{cert: cert}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	g.addr = ln.Addr().String()
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go g.handle(conn)
+		}
+	}()
+
+	return g, &tls.Config{RootCAs: pool}
+}
+
+func (g *fakeGateway) handle(raw net.Conn) {
+	defer raw.Close()
+
+	conn := tls.Server(raw, &tls.Config{Certificates: []tls.Certificate{g.cert}})
+	if err := conn.Handshake(); err != nil {
+		return
+	}
+
+	g.mu.Lock()
+	g.sni = conn.ConnectionState().ServerName
+	g.mu.Unlock()
+
+	br := bufio.NewReader(conn)
+	line, err := br.ReadString('\n')
+	if err != nil {
+		return
+	}
+	g.mu.Lock()
+	g.request = line
+	g.mu.Unlock()
+
+	// Accept the request.
+	if _, err := conn.Write([]byte("TNT/1 200 ok\n")); err != nil {
+		return
+	}
+
+	// Echo the rest of the stream back.
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := br.Read(buf)
+		if n > 0 {
+			if _, werr := conn.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// ---------------------------------------------------------------- 场景状态
+
+// otherToken is the account a scenario acts as when it says "another
+// token".
+const otherToken = "tok_other"
+
+// stateKey is the key the scenario state lives under.
+type stateKey struct{}
+
+// stateFile is the shape of the platform's state file.
+//
+// The scenarios read and write it the way an administrator does — by hand,
+// with a text editor. The types come from the store so the file stays the
+// one the platform writes.
+type stateFile struct {
+	Users  []store.User  `json:"users"`
+	Boxes  []store.Box   `json:"boxes"`
+	Fleets []store.Fleet `json:"fleets"`
+	Nodes  []store.Node  `json:"nodes"`
+}
+
+// editState reads the state file, hands it to mutate and writes it back.
+//
+// This is the administrator's move. The platform reads the file fresh
+// before every operation, so the change takes effect without anything
+// being restarted.
+func editState(path string, mutate func(*stateFile)) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read the state file: %v", err)
+	}
+
+	var state stateFile
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return fmt.Errorf("parse the state file: %v", err)
+	}
+	mutate(&state)
+
+	out, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode the state file: %v", err)
+	}
+	out = append(out, '\n')
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		return fmt.Errorf("write the state file: %v", err)
+	}
+	return nil
+}
+
+// ensureFleet gives an account a fleet to put boxes in and returns its
+// name.
+//
+// A box needs a fleet to live in — the platform refuses to create one
+// without — so a scenario that wants a box needs a fleet first.
+//
+// Creating a fleet is an administrator's job, so the account acting here
+// is appointed one: that is the setup a scenario needs, and the
+// scenarios about the administrator's rights say so themselves.
+//
+// When the account already has exactly one fleet, that one is used: the
+// scenario may have set it up with a name it cares about, and the box
+// belongs there. Otherwise a fleet of its own is created, the way a user
+// would.
+//
+// The name is unique per call, because fleet names are unique across the
+// platform and two accounts must not collide on one.
+func ensureFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fakeGateway, gwTLS *tls.Config, token, prefix string) (string, error) {
+	if token != "" {
+		os.Setenv("TNT_TOKEN", token)
+		defer os.Unsetenv("TNT_TOKEN")
+	}
+
+	// Which account is acting? The one behind the given token, or the one
+	// behind the stored credential.
+	acting := token
+	if acting == "" {
+		cred, err := (&credential.Store{Path: filepath.Join(st.credDir, "credentials.json")}).Load()
+		if err == nil {
+			acting = cred.Token
+		}
+	}
+	if err := makeAdmin(st, acting); err != nil {
+		return "", err
+	}
+
+	// What does the account already have?
+	runCLI(ctx, st, "tnt fleet list --json", apiURL, gw, gwTLS)
+	st.mu.Lock()
+	raw := st.stdout.String()
+	st.stdout.Reset()
+	st.stderr.Reset()
+	st.mu.Unlock()
+
+	var fleets []api.Fleet
+	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &fleets); err == nil && len(fleets) == 1 {
+		return fleets[0].Name, nil
+	}
+
+	st.mu.Lock()
+	st.fleetSeq++
+	name := fmt.Sprintf("%s-fleet-%d", prefix, st.fleetSeq)
+	st.mu.Unlock()
+
+	st.mu.Lock()
+	st.discard = true
+	st.mu.Unlock()
+	runCLI(ctx, st, "tnt fleet create "+name, apiURL, gw, gwTLS)
+	st.mu.Lock()
+	st.discard = false
+	st.mu.Unlock()
+	return name, nil
+}
+
+// makeAdmin appoints an account as an administrator.
+//
+// This is the operator's move: the platform's data is a plain file, and
+// an administrator is appointed by editing it. The same edit will be a
+// column in the database it will become.
+func makeAdmin(st *scenarioState, token string) error {
+	if token == "" {
+		return nil
+	}
+
+	// The platform only knows the tokens it issued, so the account has to
+	// exist before it can be appointed.
+	if _, err := store.NewStore(st.statePath).EnsureUserForToken(token); err != nil {
+		return err
+	}
+
+	return editState(st.statePath, func(state *stateFile) {
+		for i := range state.Users {
+			if state.Users[i].Token == token {
+				state.Users[i].Admin = true
+			}
+		}
+	})
+}
+
+// scenarioState is the state of one scenario.
+//
+// It lives in the scenario's context so scenarios stay independent — godog
+// v0.16 gives every scenario a fresh context.
+type scenarioState struct {
+	mu        sync.Mutex
+	credDir   string
+	statePath string
+	stdin     string
+	stdout    bytes.Buffer
+	stderr    bytes.Buffer
+	exitCode  int
+	done      bool
+	stop      func()
+	echoed    string
+	// endpoint is the platform API the CLI talks to. It is the real
+	// platform server the scenario started, unless the scenario asked
+	// for the fake one.
+	endpoint string
+	// fakeGateway makes the CLI open tunnels through the fake gateway,
+	// so the SNI and the request frame can be looked at.
+	fakeGateway bool
+	// discard sends the command output nowhere. Used by setup steps whose
+	// output would otherwise pollute the assertions that follow.
+	discard bool
+	// fleetSeq numbers the fleets the harness creates, so every one of
+	// them has its own name.
+	fleetSeq int
+}
+
+// ensureState returns the scenario state, creating it on first use.
+//
+// Every scenario gets a real platform server over its own state file, so
+// the CLI talks HTTP for real — the same path it takes to the production
+// platform. The server stops when the scenario's context is cancelled,
+// which godog does at the end of the scenario.
+func ensureState(ctx context.Context, t *testing.T) (context.Context, *scenarioState) {
+	if st, ok := ctx.Value(stateKey{}).(*scenarioState); ok {
+		return ctx, st
+	}
+	dir := t.TempDir()
+	st := &scenarioState{
+		credDir:   dir,
+		statePath: filepath.Join(dir, "state.json"),
+	}
+
+	srv := platform.NewLocalServer(st.statePath)
+	ln, err := srv.Listen(platform.LoopbackAddr)
+	if err != nil {
+		t.Fatalf("listen for the scenario's platform server: %v", err)
+	}
+	go srv.Serve(ctx, ln)
+	st.endpoint = "http://" + ln.Addr().String() + platform.APIPrefix
+
+	return context.WithValue(ctx, stateKey{}, st), st
+}
+
+func (st *scenarioState) out() string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.stdout.String()
+}
+
+func (st *scenarioState) errOut() string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.stderr.String()
+}
+
+func (st *scenarioState) code() int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.exitCode
+}
+
+// clearOutput throws the collected output away.
+//
+// The buffers accumulate across the commands of a scenario, so a step that
+// wants to assert on what one command printed — and only that command —
+// clears them first.
+func (st *scenarioState) clearOutput() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.stdout.Reset()
+	st.stderr.Reset()
+}
+
+// ---------------------------------------------------------------- 测试入口
+
+func TestFeatures(t *testing.T) {
+	api := &fakeAPI{}
+	srv := httptest.NewServer(api)
+	defer srv.Close()
+
+	gw, gwTLS := startFakeGateway(t)
+
+	suite := godog.TestSuite{
+		ScenarioInitializer: initializeScenario(t, srv.URL, api, gw, gwTLS),
+		Options: &godog.Options{
+			Format:   "pretty",
+			Paths:    []string{"features"},
+			TestingT: t,
+			// 有 undefined / pending 步骤就失败 —— 否则漏写步骤实现时测试照样全绿
+			Strict: true,
+		},
+	}
+
+	if suite.Run() != 0 {
+		t.Fatal("godog 套件返回非零状态")
+	}
+}
+
+// ---------------------------------------------------------------- 步骤定义
+
+func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGateway, gwTLS *tls.Config) func(*godog.ScenarioContext) {
+	return func(sc *godog.ScenarioContext) {
+		// 场景之间不共享环境变量 —— 一个场景设的 TNT_TOKEN 不该漏到下一个。
+		sc.AfterScenario(func(*godog.Scenario, error) {
+			os.Unsetenv("TNT_TOKEN")
+		})
+
+		sc.Step(`^平台 API 返回 (\d+) 和:$`, func(ctx context.Context, status int, body string) (context.Context, error) {
+			api.set(status, body)
+			return ctx, nil
+		})
+
+		sc.Step(`^平台认识这个 token (.*)$`, func(ctx context.Context, token string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// The platform only accepts the tokens it issued, so a
+			// scenario that uses a token of its own has to hand it to
+			// the platform first.
+			if _, err := store.NewStore(st.statePath).EnsureUserForToken(token); err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我已经登录了 token (.*)$`, func(ctx context.Context, token string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// The credential file is the client's side.
+			cred := &credential.Store{Path: filepath.Join(st.credDir, "credentials.json")}
+			if err := cred.Save(&credential.Credential{Token: token}); err != nil {
+				return ctx, err
+			}
+			// The platform has to know the token too — it only accepts the
+			// tokens it issued.
+			if _, err := store.NewStore(st.statePath).EnsureUserForToken(token); err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^输出应该包含当前系统用户$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			want := currentOSUser()
+			if want == "" {
+				return ctx, fmt.Errorf("could not determine the current system user")
+			}
+			if got := st.out(); !strings.Contains(got, want) {
+				return ctx, fmt.Errorf("stdout does not contain %q, got:\n%s", want, got)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^用户的邮箱应该以 (.*) 结尾$`, func(ctx context.Context, suffix string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			email := localUserEmail(t, st)
+			if !strings.HasSuffix(email, suffix) {
+				return ctx, fmt.Errorf("email = %q, want it to end with %q", email, suffix)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^用户的邮箱不应该包含 (.*)$`, func(ctx context.Context, unwanted string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			email := localUserEmail(t, st)
+			if strings.Contains(email, unwanted) {
+				return ctx, fmt.Errorf("email = %q, want it to not contain %q", email, unwanted)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我执行 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			code := runCLI(ctx, st, cmd, apiURL, gw, gwTLS)
+			st.mu.Lock()
+			st.exitCode = code
+			st.done = true
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^我启动 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
+			// 启动一个不会自己退出的命令（port-forward 之类），等它打出第一行
+			// 输出就继续。它会一直活着，直到场景调用「我停止它」。
+			ctx, st := ensureState(ctx, t)
+			runCtx, cancel := context.WithCancel(ctx)
+
+			st.mu.Lock()
+			st.stop = cancel
+			st.mu.Unlock()
+
+			go func() {
+				code := runCLI(runCtx, st, cmd, apiURL, gw, gwTLS)
+				st.mu.Lock()
+				if !st.done {
+					st.exitCode = code
+					st.done = true
+				}
+				st.mu.Unlock()
+			}()
+
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				if strings.Contains(st.out(), "\n") {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我停止它$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			st.mu.Lock()
+			stop := st.stop
+			st.stop = nil
+			st.mu.Unlock()
+			if stop != nil {
+				stop()
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我的标准输入是 (.*)$`, func(ctx context.Context, in string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			st.mu.Lock()
+			st.stdin = in
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^环境变量 TNT_TOKEN 是 (.*)$`, func(ctx context.Context, token string) (context.Context, error) {
+			os.Setenv("TNT_TOKEN", token)
+			return ctx, nil
+		})
+
+		sc.Step(`^平台 API 由假服务应答$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// Point the CLI at the fake API, and give it the fake
+			// gateway, so the requests it sends can be looked at.
+			st.mu.Lock()
+			st.endpoint = apiURL
+			st.fakeGateway = true
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^我用自动启动的平台执行 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// No --endpoint: the command starts a platform server in its
+			// own process, the way a user would run it.
+			code := runCLIAuto(ctx, st, cmd)
+			st.mu.Lock()
+			st.exitCode = code
+			st.done = true
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^我已经创建了沙箱 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// A box needs a fleet to live in, so the account gets one
+			// first — the way a user would.
+			fleet, err := ensureFleet(ctx, st, apiURL, gw, gwTLS, "", "main")
+			if err != nil {
+				return ctx, err
+			}
+
+			// Run the real command so the box lands in the local store the
+			// same way it would in production — but throw the output away,
+			// otherwise it would pollute the assertions that follow.
+			st.mu.Lock()
+			st.discard = true
+			st.mu.Unlock()
+			runCLI(ctx, st, "tnt box create "+name+" --fleet "+fleet, apiURL, gw, gwTLS)
+			st.mu.Lock()
+			st.discard = false
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^我用另一个 token 创建了沙箱 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// A different token means a different account, so the box
+			// lands in somebody else's hands. $TNT_TOKEN is the way to
+			// act as another account without touching the credential.
+			other := otherToken
+			if _, err := store.NewStore(st.statePath).EnsureUserForToken(other); err != nil {
+				return ctx, err
+			}
+			fleet, err := ensureFleet(ctx, st, apiURL, gw, gwTLS, other, "other")
+			if err != nil {
+				return ctx, err
+			}
+
+			os.Setenv("TNT_TOKEN", other)
+			st.mu.Lock()
+			st.discard = true
+			st.mu.Unlock()
+			runCLI(ctx, st, "tnt box create "+name+" --fleet "+fleet, apiURL, gw, gwTLS)
+			st.mu.Lock()
+			st.discard = false
+			st.mu.Unlock()
+			os.Unsetenv("TNT_TOKEN")
+			return ctx, nil
+		})
+
+		sc.Step(`^另一个账号创建了沙箱 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// An ordinary account: it has no fleet of its own and does not
+			// choose one — the platform puts the box where the account has
+			// usage rights.
+			other := otherToken
+			if _, err := store.NewStore(st.statePath).EnsureUserForToken(other); err != nil {
+				return ctx, err
+			}
+
+			os.Setenv("TNT_TOKEN", other)
+			st.mu.Lock()
+			st.discard = true
+			st.mu.Unlock()
+			runCLI(ctx, st, "tnt box create "+name, apiURL, gw, gwTLS)
+			st.mu.Lock()
+			st.discard = false
+			st.mu.Unlock()
+			os.Unsetenv("TNT_TOKEN")
+			return ctx, nil
+		})
+
+		sc.Step(`^我创建了机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// Run the real command so the fleet lands in the platform the
+			// same way it would in production — but throw the output away,
+			// it is setup, not the thing being asserted on.
+			st.mu.Lock()
+			st.discard = true
+			st.mu.Unlock()
+			runCLI(ctx, st, "tnt fleet create "+name, apiURL, gw, gwTLS)
+			st.mu.Lock()
+			st.discard = false
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^另一个账号创建了机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			other := otherToken
+			if _, err := store.NewStore(st.statePath).EnsureUserForToken(other); err != nil {
+				return ctx, err
+			}
+			// Creating a fleet is an administrator's act, so the second
+			// account is appointed one: the scenario is about which fleet
+			// is chosen, not about who may create one.
+			if err := makeAdmin(st, other); err != nil {
+				return ctx, err
+			}
+			os.Setenv("TNT_TOKEN", other)
+			st.mu.Lock()
+			st.discard = true
+			st.mu.Unlock()
+			runCLI(ctx, st, "tnt fleet create "+name, apiURL, gw, gwTLS)
+			st.mu.Lock()
+			st.discard = false
+			st.mu.Unlock()
+			os.Unsetenv("TNT_TOKEN")
+			return ctx, nil
+		})
+
+		sc.Step(`^我用另一个 token 执行 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			other := otherToken
+			if _, err := store.NewStore(st.statePath).EnsureUserForToken(other); err != nil {
+				return ctx, err
+			}
+			os.Setenv("TNT_TOKEN", other)
+			code := runCLI(ctx, st, cmd, apiURL, gw, gwTLS)
+			os.Unsetenv("TNT_TOKEN")
+			st.mu.Lock()
+			st.exitCode = code
+			st.done = true
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^管理员把机群 (.*) 设置成公开$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// This is the administrator's move: the platform's data is a
+			// plain file, and a person with access to it edits it by hand.
+			err := editState(st.statePath, func(state *stateFile) {
+				for i := range state.Fleets {
+					if state.Fleets[i].Name == name {
+						state.Fleets[i].Public = true
+					}
+				}
+			})
+			if err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^管理员把账号 token (.*) 设置成管理员$`, func(ctx context.Context, token string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// The administrator is appointed by editing the state file —
+			// the same move an operator makes in the database it will
+			// become.
+			if err := makeAdmin(st, token); err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^管理员把机群 (.*) 的白名单设为 token (.*)$`, func(ctx context.Context, name, token string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// The platform only knows the tokens it issued, so the
+			// account has to exist before it can be put on a list.
+			if _, err := store.NewStore(st.statePath).EnsureUserForToken(token); err != nil {
+				return ctx, err
+			}
+
+			// The allow list holds account ids, and the token is how a
+			// scenario names an account.
+			var userID string
+			err := editState(st.statePath, func(state *stateFile) {
+				for _, u := range state.Users {
+					if u.Token == token {
+						userID = u.ID
+					}
+				}
+				if userID == "" {
+					return
+				}
+				for i := range state.Fleets {
+					if state.Fleets[i].Name != name {
+						continue
+					}
+					state.Fleets[i].AllowedUsers = append(state.Fleets[i].AllowedUsers, userID)
+				}
+			})
+			if err != nil {
+				return ctx, err
+			}
+			if userID == "" {
+				return ctx, fmt.Errorf("the state file has no account for token %q", token)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^平台 API 收到的路径应该是 (.*)$`, func(ctx context.Context, want string) (context.Context, error) {
+			ctx, _ = ensureState(ctx, t)
+			if got := api.lastRequestPath(); got != want {
+				return ctx, fmt.Errorf("platform API path = %q, want %q", got, want)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我清空输出$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			st.clearOutput()
+			return ctx, nil
+		})
+
+		sc.Step(`^平台 API 服务器已就绪$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			// The server prints the address it is listening on. The port
+			// may have been left to the operating system, so it has to be
+			// read back rather than assumed.
+			out := st.out()
+			const marker = "listening on "
+			i := strings.Index(out, marker)
+			if i < 0 {
+				return ctx, fmt.Errorf("the server did not report its address:\n%s", out)
+			}
+			addr := out[i+len(marker):]
+			if nl := strings.IndexAny(addr, "\r\n"); nl >= 0 {
+				addr = addr[:nl]
+			}
+			addr = strings.TrimSpace(addr)
+			if addr == "" {
+				return ctx, fmt.Errorf("the server reported an empty address")
+			}
+
+			st.mu.Lock()
+			st.endpoint = "http://" + addr + platform.APIPrefix
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^我应该收到包含 (.*)$`, func(ctx context.Context, want string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			st.mu.Lock()
+			got := st.echoed
+			st.mu.Unlock()
+			if !strings.Contains(got, want) {
+				return ctx, fmt.Errorf("received %q, want it to contain %q", got, want)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我连接到 (.*) 并发送 (.*)$`, func(ctx context.Context, addr, payload string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+			if err != nil {
+				return ctx, fmt.Errorf("dial %s: %v", addr, err)
+			}
+			defer conn.Close()
+
+			if _, err := conn.Write([]byte(unescapeNewlines(payload))); err != nil {
+				return ctx, fmt.Errorf("write to %s: %v", addr, err)
+			}
+
+			// Read until the other side closes — a simulated box answers
+			// with a complete response and then hangs up.
+			conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			raw, _ := io.ReadAll(conn)
+
+			st.mu.Lock()
+			st.echoed = string(raw)
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^我应该收到 (.*)$`, func(ctx context.Context, want string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			st.mu.Lock()
+			got := st.echoed
+			st.mu.Unlock()
+			if got != want {
+				return ctx, fmt.Errorf("received %q, want %q", got, want)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^退出码应该是 (\d+)$`, func(ctx context.Context, want int) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			if got := st.code(); got != want {
+				return ctx, fmt.Errorf("exit code should be %d, got %d\nstdout:\n%s\nstderr:\n%s",
+					want, got, st.out(), st.errOut())
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^输出应该包含 (.*)$`, func(ctx context.Context, want string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			if got := st.out(); !strings.Contains(got, want) {
+				return ctx, fmt.Errorf("stdout does not contain %q, got:\n%s", want, got)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^输出不应该包含 (.*)$`, func(ctx context.Context, unwanted string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			if got := st.out(); strings.Contains(got, unwanted) {
+				return ctx, fmt.Errorf("stdout should not contain %q, got:\n%s", unwanted, got)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^错误输出应该包含 (.*)$`, func(ctx context.Context, want string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			if got := st.errOut(); !strings.Contains(got, want) {
+				return ctx, fmt.Errorf("stderr does not contain %q, got:\n%s", want, got)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^错误输出不应该包含 (.*)$`, func(ctx context.Context, unwanted string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			if got := st.errOut(); strings.Contains(got, unwanted) {
+				return ctx, fmt.Errorf("stderr should not contain %q, got:\n%s", unwanted, got)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^本地保存的 token 应该是 (.*)$`, func(ctx context.Context, want string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			cred := &credential.Store{Path: filepath.Join(st.credDir, "credentials.json")}
+			c, err := cred.Load()
+			if err != nil {
+				return ctx, fmt.Errorf("no credential stored: %v", err)
+			}
+			if c.Token != want {
+				return ctx, fmt.Errorf("stored token = %q, want %q", c.Token, want)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^本地没有保存 token$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			cred := &credential.Store{Path: filepath.Join(st.credDir, "credentials.json")}
+			if _, err := cred.Load(); err == nil {
+				return ctx, fmt.Errorf("a token was stored but should not have been")
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^本地保存的 token 应该以 (.*) 开头$`, func(ctx context.Context, prefix string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			cred := &credential.Store{Path: filepath.Join(st.credDir, "credentials.json")}
+			c, err := cred.Load()
+			if err != nil {
+				return ctx, fmt.Errorf("no credential stored: %v", err)
+			}
+			if !strings.HasPrefix(c.Token, prefix) {
+				return ctx, fmt.Errorf("stored token = %q, want it to start with %q", c.Token, prefix)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^网关收到的 SNI 应该是 (.*)$`, func(ctx context.Context, want string) (context.Context, error) {
+			ctx, _ = ensureState(ctx, t)
+			if got := gw.lastSNI(); got != want {
+				return ctx, fmt.Errorf("gateway SNI = %q, want %q", got, want)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^网关收到的请求应该包含 (.*)$`, func(ctx context.Context, want string) (context.Context, error) {
+			ctx, _ = ensureState(ctx, t)
+			if got := gw.lastRequest(); !strings.Contains(got, want) {
+				return ctx, fmt.Errorf("gateway request = %q, want it to contain %q", got, want)
+			}
+			return ctx, nil
+		})
+	}
+}
+
+// runCLI runs one command against the scenario's platform server.
+//
+// The CLI is pointed at the server with --endpoint, so the request really
+// goes over HTTP. A scenario can ask for the fake API instead, which is
+// how the client's side of the contract is pinned down.
+func runCLI(ctx context.Context, st *scenarioState, cmd string, apiURL string, gw *fakeGateway, gwTLS *tls.Config) int {
+	return runCLIWith(ctx, st, cmd, apiURL, gw, gwTLS, true)
+}
+
+// runCLIAuto runs one command without an endpoint.
+//
+// That is the default way to use tnt: the command starts a platform server
+// in its own process and talks to it over a loopback socket.
+func runCLIAuto(ctx context.Context, st *scenarioState, cmd string) int {
+	return runCLIWith(ctx, st, cmd, "", nil, nil, false)
+}
+
+// runCLIWith is the shared body of the two runners above.
+func runCLIWith(ctx context.Context, st *scenarioState, cmd string, apiURL string, gw *fakeGateway, gwTLS *tls.Config, useEndpoint bool) int {
+	fields := strings.Fields(cmd)
+	if len(fields) > 0 && fields[0] == "tnt" {
+		fields = fields[1:]
+	}
+
+	st.mu.Lock()
+	stdin := st.stdin
+	endpoint := st.endpoint
+	fakeGateway := st.fakeGateway
+	st.mu.Unlock()
+
+	if endpoint == "" {
+		endpoint = apiURL
+	}
+
+	env := &cli.Env{
+		Output:    "text",
+		Store:     &credential.Store{Path: filepath.Join(st.credDir, "credentials.json")},
+		StatePath: st.statePath,
+		// The service files live in the scenario's own directory, so a
+		// scenario never touches the real machine's services.
+		ServiceDir: filepath.Join(st.credDir, "services"),
+		Stdin:      strings.NewReader(stdin),
+		Stdout:     &lockedWriter{st: st, to: "stdout"},
+		Stderr:     &lockedWriter{st: st, to: "stderr"},
+	}
+
+	if useEndpoint {
+		// The CLI talks to the platform over HTTP. The flag goes first,
+		// so a scenario can still override it.
+		env.Endpoint = endpoint
+		fields = append([]string{"--endpoint", endpoint}, fields...)
+	}
+
+	if fakeGateway {
+		env.Dialer = &gateway.Dialer{Addr: gw.addr, TLSConfig: gwTLS}
+	}
+
+	return cli.Run(ctx, fields, env)
+}
+
+// currentOSUser returns the name of the account running the test — the
+// same thing the whoami command prints.
+func currentOSUser() string {
+	u, err := user.Current()
+	if err != nil {
+		return ""
+	}
+	return u.Username
+}
+
+// localUserEmail reads the email of the local user out of the state file.
+func localUserEmail(t *testing.T, st *scenarioState) string {
+	t.Helper()
+
+	raw, err := os.ReadFile(st.statePath)
+	if err != nil {
+		return ""
+	}
+
+	var state struct {
+		Users []struct {
+			Email string `json:"email"`
+		} `json:"users"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return ""
+	}
+	if len(state.Users) == 0 {
+		return ""
+	}
+	return state.Users[0].Email
+}
+
+// unescapeNewlines turns the literal "\n" in a feature file into a real
+// newline, so a step can carry a multi-line HTTP request.
+func unescapeNewlines(s string) string {
+	return strings.ReplaceAll(s, `\n`, "\n")
+}
+
+// lockedWriter serialises writes into the scenario buffers, because
+// port-forward writes from several goroutines.
+type lockedWriter struct {
+	st *scenarioState
+	to string
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.st.mu.Lock()
+	defer w.st.mu.Unlock()
+	if w.st.discard {
+		return len(p), nil
+	}
+	if w.to == "stderr" {
+		w.st.stderr.Write(p)
+	} else {
+		w.st.stdout.Write(p)
+	}
+	return len(p), nil
+}

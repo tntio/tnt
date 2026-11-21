@@ -1,0 +1,116 @@
+# language: zh-CN
+功能: 沙箱与机群
+  作为 tnt 的使用者
+  我要在机群里建沙箱
+  以便沙箱有个明确的归属
+
+  场景: 管理员没有机群时建不了沙箱
+    假如 我已经登录了 token tok_abc
+    当 我执行 "tnt box create web"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 no fleet is available
+
+  场景: 普通用户没有机群时只被告知没权限
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    当 我用另一个 token 执行 "tnt box create web"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 no_permission
+    并且 错误输出应该包含 do not have permission
+    并且 错误输出不应该包含 fleet
+
+  场景: 指定机群建沙箱
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 one
+    并且 我创建了机群 two
+    当 我执行 "tnt box create web --fleet two"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
+    并且 输出应该包含 fleet=two
+
+  场景: 普通用户不能指定机群
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    当 我用另一个 token 执行 "tnt box create web --fleet team"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 do not choose a fleet
+
+  场景: 不存在的机群建不了沙箱
+    假如 我已经登录了 token tok_abc
+    当 我执行 "tnt box create web --fleet ghost"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 does not exist
+
+  场景: 只有一个机群时直接用它
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    当 我执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 输出应该包含 fleet=team
+
+  场景: 有多个机群时选最新的
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 mine
+    并且 另一个账号创建了机群 theirs
+    并且 管理员把机群 theirs 设置成公开
+    当 我执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 输出应该包含 fleet=theirs
+
+  场景: 自己有多个机群时也选最新的
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 one
+    并且 我创建了机群 two
+    当 我执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 输出应该包含 fleet=two
+
+  场景: 普通用户不选机群，平台替他选
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 管理员把机群 team 的白名单设为 token tok_other
+    当 我用另一个 token 执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
+    并且 输出不应该包含 fleet=
+
+  场景: 沙箱列表里有机群这一列
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt box list"
+    那么 退出码应该是 0
+    并且 输出应该包含 FLEET
+    并且 输出应该包含 team
+
+  场景: 普通用户的沙箱列表里没有机群
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 管理员把机群 team 的白名单设为 token tok_other
+    并且 另一个账号创建了沙箱 theirs
+    当 我用另一个 token 执行 "tnt box list"
+    那么 退出码应该是 0
+    并且 输出应该包含 theirs
+    并且 输出不应该包含 FLEET
+
+  场景: 删除沙箱
+    假如 我已经登录了 token tok_abc
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt box delete web"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web deleted
+    当 我清空输出
+    并且 我执行 "tnt box list"
+    那么 输出不应该包含 web
+
+  场景: 删除不存在的沙箱
+    假如 我已经登录了 token tok_abc
+    当 我执行 "tnt box delete ghost"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 does not exist
+
+  场景: 只有 create 接受 --fleet
+    假如 我已经登录了 token tok_abc
+    当 我执行 "tnt box list --fleet team"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 --fleet belongs to

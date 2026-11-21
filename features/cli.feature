@@ -1,0 +1,62 @@
+# language: zh-CN
+功能: 命令行的全局约定
+  作为 tnt 的使用者
+  我要命令行行为是稳定的
+  以便在脚本里组合使用
+
+  场景: 打印版本号
+    当 我执行 "tnt version"
+    那么 退出码应该是 0
+    并且 输出应该包含 tnt 0.1.0
+
+  场景: 打印帮助
+    当 我执行 "tnt help"
+    那么 退出码应该是 0
+    并且 输出应该包含 tnt box port-forward
+    并且 输出应该包含 tnt auth login
+    并且 输出应该包含 tnt server
+
+  场景: 未知命令给出用法
+    当 我执行 "tnt frobnicate"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 unknown command
+
+  场景: 未知子命令
+    当 我执行 "tnt box frobnicate"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 unknown subcommand
+
+  场景: 不带命令时给出用法
+    当 我执行 "tnt"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 Usage:
+
+  场景: 未知选项
+    当 我执行 "tnt box create web --nope"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 unknown flag
+
+  场景: box 命令不接受 --addr
+    当 我执行 "tnt box create web --addr 127.0.0.1:9"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 --addr belongs to `tnt server`
+
+  场景: auth 命令不接受 --state
+    当 我执行 "tnt auth whoami --state /tmp/x.json"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 --state belongs to `tnt server`
+
+  场景: server 命令不接受参数
+    当 我执行 "tnt server extra"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 expected no arguments
+
+  场景: server 命令拒绝未知选项
+    当 我执行 "tnt server --nope"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 unknown flag
+
+  场景: server 命令的监听地址不合法
+    当 我执行 "tnt server --addr not-an-address"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 listen on

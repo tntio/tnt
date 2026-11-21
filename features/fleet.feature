@@ -1,0 +1,164 @@
+# language: zh-CN
+功能: 机群
+  作为 tnt 的使用者
+  我要能把沙箱放进机群里
+  以便和同一组人共享一块地方
+
+  场景: 创建机群
+    假如 我已经登录了 token tok_abc
+    当 我执行 "tnt fleet create team"
+    那么 退出码应该是 0
+    并且 输出应该包含 Fleet team created
+    并且 输出应该包含 id=flt_
+
+  场景: 同名机群不能重复创建
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    当 我执行 "tnt fleet create team"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 already exists
+
+  场景: 机群名字必须是合法的域名标签
+    假如 我已经登录了 token tok_abc
+    当 我执行 "tnt fleet create My_Team"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 lowercase letters
+
+  场景: 列出能用的机群
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    当 我执行 "tnt fleet list"
+    那么 退出码应该是 0
+    并且 输出应该包含 NAME
+    并且 输出应该包含 ACCESS
+    并且 输出应该包含 team
+    并且 输出应该包含 owner
+
+  场景: 没有机群时列出空列表
+    假如 我已经登录了 token tok_abc
+    当 我执行 "tnt fleet list"
+    那么 退出码应该是 0
+    并且 输出应该包含 No fleets found
+
+  场景: 删除自己创建的机群
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    当 我执行 "tnt fleet delete team"
+    那么 退出码应该是 0
+    并且 输出应该包含 Fleet team deleted
+
+  场景: 机群里还有沙箱时不能删除
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt fleet delete team"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 still holds
+
+  场景: 管理员也不能删除别人的机群
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 管理员把账号 token tok_other 设置成管理员
+    当 我用另一个 token 执行 "tnt fleet delete team"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 not allowed to delete
+
+  场景: 普通用户不能建机群
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    当 我用另一个 token 执行 "tnt fleet create theirs"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 unknown command "fleet"
+
+  场景: 普通用户眼里根本没有 fleet 这个命令
+    假如 我已经登录了 token tok_abc
+    当 我用另一个 token 执行 "tnt fleet"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 unknown command "fleet"
+    并且 错误输出不应该包含 expected a subcommand
+    并且 错误输出不应该包含 fleet create
+
+  场景: 普通用户看不到机群命令
+    假如 我已经登录了 token tok_abc
+    当 我用另一个 token 执行 "tnt help"
+    那么 退出码应该是 0
+    并且 输出不应该包含 tnt fleet
+
+  场景: 管理员看得到机群命令
+    假如 我已经登录了 token tok_abc
+    当 我执行 "tnt help"
+    那么 退出码应该是 0
+    并且 输出应该包含 tnt fleet create
+    并且 输出应该包含 tnt fleet list
+
+  场景: 加入自己的机群
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    当 我执行 "tnt fleet join team"
+    那么 退出码应该是 0
+    并且 输出应该包含 Joined fleet team
+
+  场景: 别人的机群不能加入
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 管理员把账号 token tok_other 设置成管理员
+    当 我用另一个 token 执行 "tnt fleet join team"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 is not yours to join
+
+  场景: 公开的机群也不能加入
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 管理员把机群 team 设置成公开
+    并且 管理员把账号 token tok_other 设置成管理员
+    当 我用另一个 token 执行 "tnt fleet join team"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 is not yours to join
+
+  场景: 公开的机群只给使用权
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 管理员把机群 team 设置成公开
+    并且 管理员把账号 token tok_other 设置成管理员
+    当 我用另一个 token 执行 "tnt fleet list"
+    那么 退出码应该是 0
+    并且 输出应该包含 public
+    并且 输出不应该包含 member
+
+  场景: 管理员把机群开放给指定用户
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 管理员把机群 team 的白名单设为 token tok_other
+    当 我用另一个 token 执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
+    并且 输出不应该包含 fleet=
+
+  场景: 白名单给使用权不给管理员身份
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 管理员把机群 team 的白名单设为 token tok_other
+    当 我用另一个 token 执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
+    当 我清空输出
+    并且 我用另一个 token 执行 "tnt fleet delete team"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 unknown command "fleet"
+
+  场景: 白名单里的用户能删除机群里的沙箱
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    并且 我已经创建了沙箱 web
+    并且 管理员把机群 team 的白名单设为 token tok_other
+    当 我用另一个 token 执行 "tnt box delete web"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web deleted
+
+  场景: 机群列表可以输出 JSON
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    当 我执行 "tnt fleet list --json"
+    那么 退出码应该是 0
+    并且 输出应该包含 "name": "team"
+    并且 输出应该包含 "access": "owner"

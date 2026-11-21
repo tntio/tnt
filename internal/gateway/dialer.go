@@ -1,0 +1,150 @@
+// Package gateway talks to the TNTHUB gateway.
+//
+// The gateway is the way in to a box. The trick that makes it work is TLS
+// SNI: the connection is made to a single gateway address, and the box is
+// identified by the server name presented in the TLS handshake.
+//
+//	SNI = <box-name>.tnthub.app
+//
+// So the gateway sees which box you want before a single byte of
+// application data is exchanged, and it can route the connection without
+// needing a session, a cookie, or a second round trip.
+//
+// The same connection then carries the user's token, which is how the
+// gateway knows who is asking.
+package gateway
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"strings"
+)
+
+// SNISuffix is the domain suffix used for box server names.
+const SNISuffix = ".tnthub.app"
+
+// DefaultAddr is the gateway address.
+const DefaultAddr = "tnthub.app:443"
+
+// BoxSNI returns the TLS server name that identifies a box to the gateway.
+//
+// This is the whole routing scheme: one DNS name per box, presented as SNI.
+func BoxSNI(boxName string) string {
+	return boxName + SNISuffix
+}
+
+// ValidateBoxName checks that a box name can be used in a server name.
+//
+// The name goes straight into SNI, so it has to be a plain DNS label —
+// lowercase letters, digits and hyphens. Anything else is rejected rather
+// than silently mangled, because a mangled name would route to the wrong
+// box (or to no box at all).
+//
+// A box name ends up in a host name and in a file path, so the rules are
+// the strict ones: lowercase letters, digits and hyphens.
+func ValidateBoxName(name string) error {
+	return ValidateName("box", name)
+}
+
+// ValidateName checks that a name is a valid DNS label.
+//
+// Boxes and fleets are both named by a label, so they share the rules.
+// The kind is only there so the message names the thing that is wrong.
+func ValidateName(kind, name string) error {
+	if name == "" {
+		return fmt.Errorf("%s name is required", kind)
+	}
+	if len(name) > 63 {
+		return fmt.Errorf("%s name %q is longer than 63 characters", kind, name)
+	}
+	if name[0] == '-' || name[len(name)-1] == '-' {
+		return fmt.Errorf("%s name %q must not start or end with a hyphen", kind, name)
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= '0' && r <= '9':
+		case r == '-':
+		default:
+			return fmt.Errorf("%s name %q must contain only lowercase letters, digits and hyphens", kind, name)
+		}
+	}
+	return nil
+}
+
+// Dialer opens TLS connections to the gateway.
+type Dialer struct {
+	// Addr is the gateway address, e.g. "tnthub.app:443".
+	Addr string
+
+	// TLSConfig is the base TLS configuration. ServerName is overridden
+	// per box; everything else (root CAs, client certificates) is kept.
+	TLSConfig *tls.Config
+
+	// DialContext opens the raw TCP connection. nil means net.Dialer.
+	// Tests inject a custom dialer here.
+	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+// NewDialer returns a dialer for the default gateway.
+func NewDialer() *Dialer {
+	return &Dialer{Addr: DefaultAddr}
+}
+
+// Dial opens a TLS connection to the gateway for the given box.
+//
+// The returned connection has completed its handshake, so the caller can
+// write the request frame immediately.
+func (d *Dialer) Dial(ctx context.Context, boxName string) (net.Conn, error) {
+	if err := ValidateBoxName(boxName); err != nil {
+		return nil, err
+	}
+
+	addr := d.Addr
+	if addr == "" {
+		addr = DefaultAddr
+	}
+
+	dial := d.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+
+	raw, err := dial(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("connect to gateway %s: %w", addr, err)
+	}
+
+	cfg := &tls.Config{}
+	if d.TLSConfig != nil {
+		cfg = d.TLSConfig.Clone()
+	}
+	// This is the routing: the gateway reads the server name to know which
+	// box the client wants.
+	cfg.ServerName = BoxSNI(boxName)
+
+	conn := tls.Client(raw, cfg)
+	if err := conn.HandshakeContext(ctx); err != nil {
+		raw.Close()
+		return nil, fmt.Errorf("tls handshake with gateway %s: %w", addr, err)
+	}
+	return conn, nil
+}
+
+// BoxNameFromSNI extracts the box name from a TLS server name.
+//
+// It is the inverse of BoxSNI. The gateway uses it to work out which box a
+// connection is for; the CLI uses it in tests and when reporting what it is
+// connected to.
+func BoxNameFromSNI(sni string) (string, error) {
+	if !strings.HasSuffix(sni, SNISuffix) {
+		return "", fmt.Errorf("server name %q is not a box name", sni)
+	}
+	name := strings.TrimSuffix(sni, SNISuffix)
+	if err := ValidateBoxName(name); err != nil {
+		return "", err
+	}
+	return name, nil
+}

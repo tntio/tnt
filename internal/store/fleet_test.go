@@ -1,0 +1,624 @@
+package store
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"tnthub.com/tnt/internal/api"
+)
+
+// newFleetBackend returns a backend with a fleet of its own.
+func newFleetBackend(t *testing.T, token string) (*Store, *Backend) {
+	t.Helper()
+	store := NewStore(statePath(t))
+	return store, NewBackend(store, token)
+}
+
+// statePath returns a temporary state file path.
+func statePath(t *testing.T) string {
+	t.Helper()
+	return t.TempDir() + "/state.json"
+}
+
+// createFleet makes a fleet owned by the backend's account.
+func createFleet(t *testing.T, b *Backend, name string) *api.Fleet {
+	t.Helper()
+	fleet, err := b.CreateFleet(context.Background(), name)
+	if err != nil {
+		t.Fatalf("CreateFleet failed: %v", err)
+	}
+	return fleet
+}
+
+// makeAdmin appoints the account behind a token as an administrator.
+//
+// This is the edit an operator makes by hand in the state file — the same
+// thing the platform will grow into a database column.
+func makeAdmin(t *testing.T, store *Store, token string) {
+	t.Helper()
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.reloadLocked()
+
+	found := false
+	for i := range store.data.Users {
+		if store.data.Users[i].Token == token {
+			store.data.Users[i].Admin = true
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the state file has no account for token %q", token)
+	}
+	if err := store.save(); err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+}
+
+// secondAdmin returns a backend for a second account, appointed as an
+// administrator.
+//
+// Some rules only make sense between two administrators: "you may not
+// delete somebody else's fleet" is about ownership, not about the
+// administrator's rights.
+func secondAdmin(t *testing.T, store *Store, token string) *Backend {
+	t.Helper()
+	if _, err := store.EnsureUserForToken(token); err != nil {
+		t.Fatalf("EnsureUserForToken failed: %v", err)
+	}
+	makeAdmin(t, store, token)
+	return NewBackend(store, token)
+}
+
+// secondUser returns a backend for a second, ordinary account.
+//
+// The second account on a platform is not an administrator: the first one
+// is, because an empty state file appoints nobody.
+func secondUser(t *testing.T, store *Store, token string) *Backend {
+	t.Helper()
+	if _, err := store.EnsureUserForToken(token); err != nil {
+		t.Fatalf("EnsureUserForToken failed: %v", err)
+	}
+	return NewBackend(store, token)
+}
+
+func Test第一个账号是管理员(t *testing.T) {
+	store, b := newFleetBackend(t, "tok_abc")
+
+	// The first account on an empty platform is its administrator:
+	// somebody has to be able to create the fleets.
+	user, err := b.Whoami(context.Background())
+	if err != nil {
+		t.Fatalf("Whoami failed: %v", err)
+	}
+	if !user.Admin {
+		t.Error("the first account should be an administrator")
+	}
+
+	// The second one is not.
+	other := secondUser(t, store, "tok_other")
+	otherUser, err := other.Whoami(context.Background())
+	if err != nil {
+		t.Fatalf("Whoami failed: %v", err)
+	}
+	if otherUser.Admin {
+		t.Error("the second account should not be an administrator")
+	}
+}
+
+func Test机群命令只有管理员能执行(t *testing.T) {
+	store, owner := newFleetBackend(t, "tok_abc")
+	createFleet(t, owner, "team")
+
+	// An ordinary account: the second one on the platform.
+	other := secondUser(t, store, "tok_other")
+
+	checks := []struct {
+		name string
+		run  func() error
+	}{
+		{"CreateFleet", func() error {
+			_, err := other.CreateFleet(context.Background(), "theirs")
+			return err
+		}},
+		{"ListFleets", func() error {
+			_, err := other.ListFleets(context.Background())
+			return err
+		}},
+		{"DeleteFleet", func() error {
+			return other.DeleteFleet(context.Background(), "team")
+		}},
+		{"JoinFleet", func() error {
+			_, err := other.JoinFleet(context.Background(), "team")
+			return err
+		}},
+		{"RegisterNode", func() error {
+			_, err := other.RegisterNode(context.Background(), "team", "host-1")
+			return err
+		}},
+		{"ListNodes", func() error {
+			_, err := other.ListNodes(context.Background(), "team")
+			return err
+		}},
+	}
+
+	for _, check := range checks {
+		err := check.run()
+		if err == nil {
+			t.Errorf("%s should have been refused for an ordinary account", check.name)
+			continue
+		}
+		fault, _ := api.AsFault(err)
+		if fault == nil || fault.Code != api.CodeAdminRequired {
+			t.Errorf("%s: error = %v, want an admin_required fault", check.name, err)
+		}
+	}
+
+	// The owner is an administrator, so the same call goes through.
+	if _, err := owner.ListFleets(context.Background()); err != nil {
+		t.Errorf("ListFleets failed for the administrator: %v", err)
+	}
+}
+
+func TestCreateFleet(t *testing.T) {
+	_, b := newFleetBackend(t, "tok_abc")
+
+	fleet := createFleet(t, b, "team")
+	if !strings.HasPrefix(fleet.ID, "flt_") {
+		t.Errorf("ID = %q, want it to start with flt_", fleet.ID)
+	}
+	if fleet.Access != api.AccessOwner {
+		t.Errorf("Access = %q, want %q", fleet.Access, api.AccessOwner)
+	}
+	if fleet.Owner == "" {
+		t.Error("the fleet has no owner")
+	}
+}
+
+func TestCreateFleet_同名不能重复(t *testing.T) {
+	_, b := newFleetBackend(t, "tok_abc")
+	createFleet(t, b, "team")
+
+	if _, err := b.CreateFleet(context.Background(), "team"); err == nil {
+		t.Fatal("creating the same fleet twice should have failed")
+	}
+}
+
+func TestCreateBox_没有机群建不了(t *testing.T) {
+	_, b := newFleetBackend(t, "tok_abc")
+
+	_, err := b.CreateBox(context.Background(), "web", "")
+	if err == nil {
+		t.Fatal("a box without a fleet should have been refused")
+	}
+	fault, ok := api.AsFault(err)
+	if !ok {
+		t.Fatalf("the error is not a fault: %v", err)
+	}
+	if fault.Code != api.CodeNoFleet {
+		t.Errorf("code = %q, want %q", fault.Code, api.CodeNoFleet)
+	}
+}
+
+func TestCreateBox_普通用户没有机群时只说没权限(t *testing.T) {
+	store, owner := newFleetBackend(t, "tok_abc")
+	createFleet(t, owner, "team")
+
+	// An ordinary account that nobody gave a fleet to. The fleet is an
+	// administrative concept, so it is not mentioned: the account is told
+	// the one thing that matters to it — no permission.
+	other := secondUser(t, store, "tok_other")
+
+	_, err := other.CreateBox(context.Background(), "web", "")
+	if err == nil {
+		t.Fatal("an account with no fleet should have been refused")
+	}
+	fault, _ := api.AsFault(err)
+	if fault == nil || fault.Code != api.CodeNoPermission {
+		t.Fatalf("error = %v, want a no_permission fault", err)
+	}
+	if strings.Contains(fault.Message, "fleet") {
+		t.Errorf("message = %q, want it not to mention fleets", fault.Message)
+	}
+}
+
+func TestCreateBox_只有一个机群时直接用它(t *testing.T) {
+	_, b := newFleetBackend(t, "tok_abc")
+	createFleet(t, b, "team")
+
+	box, err := b.CreateBox(context.Background(), "web", "")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+	if box.Fleet != "team" {
+		t.Errorf("Fleet = %q, want %q", box.Fleet, "team")
+	}
+}
+
+func TestCreateBox_多个机群时选最新的(t *testing.T) {
+	store, mine := newFleetBackend(t, "tok_abc")
+	createFleet(t, mine, "mine")
+
+	// Another account's fleet, opened to everybody — and created after
+	// the first one, so it is the newest.
+	other := secondAdmin(t, store, "tok_other")
+	createFleet(t, other, "theirs")
+	otherStore := NewStore(store.path)
+	for i := range otherStore.data.Fleets {
+		if otherStore.data.Fleets[i].Name == "theirs" {
+			otherStore.data.Fleets[i].Public = true
+		}
+	}
+	if err := otherStore.save(); err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+
+	box, err := mine.CreateBox(context.Background(), "web", "")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+	if box.Fleet != "theirs" {
+		t.Errorf("Fleet = %q, want %q — the newest fleet wins", box.Fleet, "theirs")
+	}
+}
+
+func TestCreateBox_自己的多个机群也选最新的(t *testing.T) {
+	_, b := newFleetBackend(t, "tok_abc")
+	createFleet(t, b, "one")
+	createFleet(t, b, "two")
+	createFleet(t, b, "three")
+
+	box, err := b.CreateBox(context.Background(), "web", "")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+	if box.Fleet != "three" {
+		t.Errorf("Fleet = %q, want %q — the newest fleet wins", box.Fleet, "three")
+	}
+}
+
+func TestCreateBox_普通用户不能选机群(t *testing.T) {
+	store, owner := newFleetBackend(t, "tok_abc")
+	createFleet(t, owner, "team")
+
+	other := secondUser(t, store, "tok_other")
+
+	// Even with usage rights, choosing is the administrator's act.
+	_, err := other.CreateBox(context.Background(), "web", "team")
+	if err == nil {
+		t.Fatal("an ordinary account should not be able to choose a fleet")
+	}
+	fault, _ := api.AsFault(err)
+	if fault == nil || fault.Code != api.CodeNoPermission {
+		t.Errorf("error = %v, want a no_permission fault", err)
+	}
+}
+
+func TestCreateBox_普通用户看不到机群(t *testing.T) {
+	store, owner := newFleetBackend(t, "tok_abc")
+	createFleet(t, owner, "team")
+	other := secondUser(t, store, "tok_other")
+
+	// Give the account usage rights, without making it an administrator.
+	ownerStore := NewStore(store.path)
+	var login string
+	for _, u := range ownerStore.data.Users {
+		if u.Token == "tok_other" {
+			login = u.Login
+		}
+	}
+	for i := range ownerStore.data.Fleets {
+		if ownerStore.data.Fleets[i].Name == "team" {
+			ownerStore.data.Fleets[i].AllowedUsers = append(ownerStore.data.Fleets[i].AllowedUsers, login)
+		}
+	}
+	if err := ownerStore.save(); err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+
+	box, err := other.CreateBox(context.Background(), "web", "")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+	if box.Fleet != "" {
+		t.Errorf("Fleet = %q, want it empty — an ordinary account is not told", box.Fleet)
+	}
+
+	boxes, err := other.ListBoxes(context.Background())
+	if err != nil {
+		t.Fatalf("ListBoxes failed: %v", err)
+	}
+	if len(boxes) != 1 || boxes[0].Fleet != "" {
+		t.Errorf("boxes = %v, want no fleet on any of them", boxes)
+	}
+}
+
+func TestCreateBox_指定的机群必须能用(t *testing.T) {
+	store, b := newFleetBackend(t, "tok_abc")
+	createFleet(t, b, "team")
+
+	other := secondAdmin(t, store, "tok_other")
+	createFleet(t, other, "private")
+
+	// The other account may not use the first fleet.
+	_, err := other.CreateBox(context.Background(), "web", "team")
+	if err == nil {
+		t.Fatal("the fleet was not the account's to use")
+	}
+	fault, _ := api.AsFault(err)
+	if fault == nil || fault.Code != api.CodeFleetForbidden {
+		t.Errorf("error = %v, want a fleet_forbidden fault", err)
+	}
+
+	// And it may use its own.
+	box, err := other.CreateBox(context.Background(), "web", "private")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+	if box.Fleet != "private" {
+		t.Errorf("Fleet = %q, want %q", box.Fleet, "private")
+	}
+}
+
+func Test白名单里的用户能用机群(t *testing.T) {
+	store, owner := newFleetBackend(t, "tok_abc")
+	createFleet(t, owner, "team")
+
+	other := secondAdmin(t, store, "tok_other")
+	createFleet(t, other, "theirs")
+
+	// The administrator edits the state by hand: the account goes on the
+	// fleet's allow list.
+	otherStore := NewStore(store.path)
+	var userID string
+	for _, u := range otherStore.data.Users {
+		if u.Token == "tok_other" {
+			userID = u.ID
+		}
+	}
+	for i := range otherStore.data.Fleets {
+		if otherStore.data.Fleets[i].Name == "team" {
+			otherStore.data.Fleets[i].AllowedUsers = append(otherStore.data.Fleets[i].AllowedUsers, userID)
+		}
+	}
+	if err := otherStore.save(); err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+
+	box, err := other.CreateBox(context.Background(), "web", "team")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+	if box.Fleet != "team" {
+		t.Errorf("Fleet = %q, want %q", box.Fleet, "team")
+	}
+}
+
+func Test白名单也可以用登录名(t *testing.T) {
+	store, owner := newFleetBackend(t, "tok_abc")
+	createFleet(t, owner, "team")
+
+	other := secondAdmin(t, store, "tok_other")
+	createFleet(t, other, "theirs")
+
+	// An administrator reads the login off a ticket, not an id.
+	otherStore := NewStore(store.path)
+	login := ""
+	for _, u := range otherStore.data.Users {
+		if u.Token == "tok_other" {
+			login = u.Login
+		}
+	}
+	for i := range otherStore.data.Fleets {
+		if otherStore.data.Fleets[i].Name == "team" {
+			otherStore.data.Fleets[i].AllowedUsers = append(otherStore.data.Fleets[i].AllowedUsers, login)
+		}
+	}
+	if err := otherStore.save(); err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+
+	if _, err := other.CreateBox(context.Background(), "web", "team"); err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+}
+
+func TestDeleteFleet_只有所有者能删(t *testing.T) {
+	store, owner := newFleetBackend(t, "tok_abc")
+	createFleet(t, owner, "team")
+
+	other := secondAdmin(t, store, "tok_other")
+	createFleet(t, other, "theirs")
+
+	err := other.DeleteFleet(context.Background(), "team")
+	if err == nil {
+		t.Fatal("deleting somebody else's fleet should have been refused")
+	}
+	fault, _ := api.AsFault(err)
+	if fault == nil || fault.Code != api.CodeFleetForbidden {
+		t.Errorf("error = %v, want a fleet_forbidden fault", err)
+	}
+
+	if err := owner.DeleteFleet(context.Background(), "team"); err != nil {
+		t.Fatalf("DeleteFleet failed: %v", err)
+	}
+}
+
+func TestDeleteFleet_还有沙箱时不能删(t *testing.T) {
+	_, b := newFleetBackend(t, "tok_abc")
+	createFleet(t, b, "team")
+	if _, err := b.CreateBox(context.Background(), "web", "team"); err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+
+	err := b.DeleteFleet(context.Background(), "team")
+	if err == nil {
+		t.Fatal("a fleet that still holds boxes should not have been deleted")
+	}
+	fault, _ := api.AsFault(err)
+	if fault == nil || fault.Code != api.CodeFleetNotEmpty {
+		t.Errorf("error = %v, want a fleet_not_empty fault", err)
+	}
+}
+
+func TestJoinFleet_只能加入自己的机群(t *testing.T) {
+	store, owner := newFleetBackend(t, "tok_abc")
+	createFleet(t, owner, "team")
+
+	other := secondAdmin(t, store, "tok_other")
+	createFleet(t, other, "theirs")
+
+	// Somebody else's fleet is not joinable — not even a public one.
+	// There you get usage rights, not membership.
+	ownerStore := NewStore(store.path)
+	for i := range ownerStore.data.Fleets {
+		if ownerStore.data.Fleets[i].Name == "team" {
+			ownerStore.data.Fleets[i].Public = true
+		}
+	}
+	if err := ownerStore.save(); err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+
+	if _, err := other.JoinFleet(context.Background(), "team"); err == nil {
+		t.Fatal("joining somebody else's fleet should have been refused")
+	} else if fault, _ := api.AsFault(err); fault == nil || fault.Code != api.CodeFleetForbidden {
+		t.Errorf("error = %v, want a fleet_forbidden fault", err)
+	}
+
+	// Your own fleet is yours to join.
+	fleet, err := owner.JoinFleet(context.Background(), "team")
+	if err != nil {
+		t.Fatalf("JoinFleet failed: %v", err)
+	}
+	if fleet.Access != api.AccessOwner {
+		t.Errorf("Access = %q, want %q", fleet.Access, api.AccessOwner)
+	}
+	if fleet.Members != 1 {
+		t.Errorf("Members = %d, want 1 — the owner is on the roster", fleet.Members)
+	}
+
+	// Joining twice changes nothing.
+	fleet, err = owner.JoinFleet(context.Background(), "team")
+	if err != nil {
+		t.Fatalf("the second JoinFleet failed: %v", err)
+	}
+	if fleet.Members != 1 {
+		t.Errorf("Members = %d, want 1 — joining twice must not double up", fleet.Members)
+	}
+}
+
+func Test使用权不等于机群成员(t *testing.T) {
+	store, owner := newFleetBackend(t, "tok_abc")
+	createFleet(t, owner, "team")
+
+	other := secondAdmin(t, store, "tok_other")
+	createFleet(t, other, "theirs")
+
+	// The owner opens the fleet to everybody.
+	ownerStore := NewStore(store.path)
+	for i := range ownerStore.data.Fleets {
+		if ownerStore.data.Fleets[i].Name == "team" {
+			ownerStore.data.Fleets[i].Public = true
+		}
+	}
+	if err := ownerStore.save(); err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+
+	// The other account may use the fleet…
+	fleets, err := other.ListFleets(context.Background())
+	if err != nil {
+		t.Fatalf("ListFleets failed: %v", err)
+	}
+	if len(fleets) != 2 {
+		t.Fatalf("fleets = %v, want both the public one and its own", fleets)
+	}
+	for _, f := range fleets {
+		if f.Name == "team" && f.Access != api.AccessPublic {
+			t.Errorf("Access = %q, want %q", f.Access, api.AccessPublic)
+		}
+	}
+
+	// …but it is not on the roster.
+	ownerStore = NewStore(store.path)
+	for _, f := range ownerStore.data.Fleets {
+		if f.Name == "team" && len(f.Members) != 0 {
+			t.Errorf("Members = %v, want the roster to be empty", f.Members)
+		}
+	}
+}
+
+func TestListFleets_只列能用的(t *testing.T) {
+	store, owner := newFleetBackend(t, "tok_abc")
+	createFleet(t, owner, "mine")
+
+	other := secondAdmin(t, store, "tok_other")
+	createFleet(t, other, "theirs")
+
+	fleets, err := owner.ListFleets(context.Background())
+	if err != nil {
+		t.Fatalf("ListFleets failed: %v", err)
+	}
+	if len(fleets) != 1 || fleets[0].Name != "mine" {
+		t.Fatalf("fleets = %v, want only the one the account owns", fleets)
+	}
+}
+
+func TestDeleteBox_机群里的其他人也能删(t *testing.T) {
+	store, owner := newFleetBackend(t, "tok_abc")
+	createFleet(t, owner, "team")
+	if _, err := owner.CreateBox(context.Background(), "web", "team"); err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+
+	other := secondAdmin(t, store, "tok_other")
+	createFleet(t, other, "theirs")
+
+	// The other account may not touch a fleet it cannot use.
+	if err := other.DeleteBox(context.Background(), "web"); err == nil {
+		t.Fatal("deleting a box in a fleet the account cannot use should have been refused")
+	}
+
+	// Open the fleet, and the box goes with it.
+	ownerStore := NewStore(store.path)
+	for i := range ownerStore.data.Fleets {
+		if ownerStore.data.Fleets[i].Name == "team" {
+			ownerStore.data.Fleets[i].Public = true
+		}
+	}
+	if err := ownerStore.save(); err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+
+	if err := other.DeleteBox(context.Background(), "web"); err != nil {
+		t.Fatalf("DeleteBox failed: %v", err)
+	}
+}
+
+func TestRegisterNode_同一台机器只登记一次(t *testing.T) {
+	_, b := newFleetBackend(t, "tok_abc")
+	createFleet(t, b, "team")
+
+	first, err := b.RegisterNode(context.Background(), "team", "host-1")
+	if err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
+	second, err := b.RegisterNode(context.Background(), "team", "host-1")
+	if err != nil {
+		t.Fatalf("the second RegisterNode failed: %v", err)
+	}
+	if first.ID != second.ID {
+		t.Errorf("the node changed identity: %q then %q", first.ID, second.ID)
+	}
+
+	nodes, err := b.ListNodes(context.Background(), "team")
+	if err != nil {
+		t.Fatalf("ListNodes failed: %v", err)
+	}
+	if len(nodes) != 1 {
+		t.Errorf("got %d nodes, want 1", len(nodes))
+	}
+}

@@ -1,0 +1,468 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"sync"
+	"text/tabwriter"
+
+	"tnthub.com/tnt/internal/api"
+	"tnthub.com/tnt/internal/gateway"
+)
+
+// runBox dispatches the box subcommands.
+func runBox(ctx context.Context, g *globals, args []string, env *Env) int {
+	if len(args) == 0 {
+		fmt.Fprintln(env.Stderr, "tnt box: expected a subcommand (create, list, delete, port-forward, ssh-proxy)")
+		return ExitUsage
+	}
+
+	// The token belongs to the auth group. Box commands take it from the
+	// stored credential or $TNT_TOKEN, so pointing --token at them is
+	// probably a mistake — say so instead of silently using it.
+	if g.hasToken {
+		fmt.Fprintln(env.Stderr, "tnt box: --token belongs to `tnt auth login`; box commands use the stored credential")
+		return ExitUsage
+	}
+
+	if err := rejectServerFlags(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box: %v\n", err)
+		return ExitUsage
+	}
+
+	sub := args[0]
+	rest := args[1:]
+
+	switch sub {
+	case "create":
+		return boxCreate(ctx, g, rest, env)
+	case "list", "ls":
+		return boxList(ctx, g, rest, env)
+	case "delete", "rm":
+		return boxDelete(ctx, g, rest, env)
+	case "port-forward":
+		return boxPortForward(ctx, g, rest, env)
+	case "ssh-proxy":
+		return boxSSHProxy(ctx, g, rest, env)
+	default:
+		fmt.Fprintf(env.Stderr, "tnt box: unknown subcommand %q\n", sub)
+		return ExitUsage
+	}
+}
+
+// boxList lists the boxes that belong to the current account.
+func boxList(ctx context.Context, g *globals, args []string, env *Env) int {
+	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box list: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetFlag(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box list: %v\n", err)
+		return ExitUsage
+	}
+	if len(args) != 0 {
+		fmt.Fprintln(env.Stderr, "tnt box list: expected no arguments")
+		return ExitUsage
+	}
+
+	token, err := tokenFromStore(env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box list: %v\n", err)
+		return ExitError
+	}
+
+	conn, err := g.openPlatform(ctx, env, token)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box list: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+
+	boxes, err := conn.client.ListBoxes(ctx)
+	if err != nil {
+		reportAPIError(env, "tnt box list", err)
+		return ExitError
+	}
+	if boxes == nil {
+		boxes = []api.Box{}
+	}
+
+	if g.output == "json" {
+		return reportJSON(env, boxes)
+	}
+
+	if len(boxes) == 0 {
+		fmt.Fprintln(env.Stdout, "No boxes found.")
+		return ExitOK
+	}
+
+	// A table, like kubectl: the name is what people read, the id and the
+	// state are what they copy.
+	//
+	// The FLEET column is there when the platform tells us the fleet,
+	// which it only does for an administrator: an ordinary account does
+	// not see the concept at all.
+	showFleet := false
+	for _, b := range boxes {
+		if b.Fleet != "" {
+			showFleet = true
+			break
+		}
+	}
+
+	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
+	if showFleet {
+		fmt.Fprintln(w, "NAME\tID\tSTATE\tFLEET")
+	} else {
+		fmt.Fprintln(w, "NAME\tID\tSTATE")
+	}
+	for _, b := range boxes {
+		state := b.State
+		if state == "" {
+			state = "unknown"
+		}
+		if showFleet {
+			fleet := b.Fleet
+			if fleet == "" {
+				fleet = "-"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", b.Name, b.ID, state, fleet)
+			continue
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\n", b.Name, b.ID, state)
+	}
+	if err := w.Flush(); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box list: %v\n", err)
+		return ExitError
+	}
+	return ExitOK
+}
+
+// boxDelete deletes a sandbox.
+//
+// The owner may always delete their own box. Everybody else needs access
+// to the fleet the box lives in — that is what a fleet is for.
+func boxDelete(ctx context.Context, g *globals, args []string, env *Env) int {
+	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box delete: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetFlag(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box delete: %v\n", err)
+		return ExitUsage
+	}
+	if len(args) != 1 {
+		fmt.Fprintln(env.Stderr, "tnt box delete: expected exactly one box name")
+		return ExitUsage
+	}
+
+	name := args[0]
+	if err := gateway.ValidateBoxName(name); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box delete: %v\n", err)
+		return ExitUsage
+	}
+
+	token, err := tokenFromStore(env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box delete: %v\n", err)
+		return ExitError
+	}
+
+	conn, err := g.openPlatform(ctx, env, token)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box delete: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+
+	if err := conn.client.DeleteBox(ctx, name); err != nil {
+		reportAPIError(env, "tnt box delete", err)
+		return ExitError
+	}
+
+	if g.output == "json" {
+		return reportJSON(env, map[string]any{"deleted": name})
+	}
+	fmt.Fprintf(env.Stdout, "Box %s deleted\n", name)
+	return ExitOK
+}
+
+// boxCreate creates a sandbox.
+//
+// The platform puts the box into the newest fleet the account may use. An
+// administrator may name one with --fleet instead; an ordinary account
+// does not choose, and is not told which fleet it got.
+func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
+	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box create: %v\n", err)
+		return ExitUsage
+	}
+	if len(args) != 1 {
+		fmt.Fprintln(env.Stderr, "tnt box create: expected exactly one box name")
+		return ExitUsage
+	}
+
+	name := args[0]
+	if err := gateway.ValidateBoxName(name); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box create: %v\n", err)
+		return ExitUsage
+	}
+
+	token, err := tokenFromStore(env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box create: %v\n", err)
+		return ExitError
+	}
+
+	conn, err := g.openPlatform(ctx, env, token)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box create: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+
+	box, err := conn.client.CreateBox(ctx, name, g.fleet)
+	if err != nil {
+		reportAPIError(env, "tnt box create", err)
+		return ExitError
+	}
+
+	if g.output == "json" {
+		return reportJSON(env, box)
+	}
+
+	state := box.State
+	if state == "" {
+		state = "unknown"
+	}
+	// The platform tells an administrator which fleet the box went into.
+	// An ordinary account is not told: the fleet is not its business.
+	if box.Fleet == "" {
+		fmt.Fprintf(env.Stdout, "Box %s created (id=%s, state=%s)\n", box.Name, box.ID, state)
+		return ExitOK
+	}
+	fmt.Fprintf(env.Stdout, "Box %s created (id=%s, state=%s, fleet=%s)\n", box.Name, box.ID, state, box.Fleet)
+	return ExitOK
+}
+
+// boxPortForward forwards a local port to a port inside the box.
+//
+// It follows kubectl port-forward: the local listener accepts connections
+// and each one is tunnelled to the remote port through the gateway.
+func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) int {
+	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetFlag(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
+		return ExitUsage
+	}
+	if len(args) < 1 || len(args) > 2 {
+		fmt.Fprintln(env.Stderr, "tnt box port-forward: usage: tnt box port-forward <box-name> [LOCAL_PORT:]REMOTE_PORT")
+		return ExitUsage
+	}
+
+	name := args[0]
+	if err := gateway.ValidateBoxName(name); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
+		return ExitUsage
+	}
+
+	specText := "22"
+	if len(args) == 2 {
+		specText = args[1]
+	}
+	spec, err := ParsePortSpec(specText)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
+		return ExitUsage
+	}
+
+	token, err := tokenFromStore(env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
+		return ExitError
+	}
+
+	listener, err := net.Listen("tcp", spec.Address())
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
+		return ExitError
+	}
+	defer listener.Close()
+
+	dialer, cleanup, err := g.openGateway(env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
+		return ExitError
+	}
+	defer cleanup()
+
+	// The real local port matters when the user asked for an automatic one.
+	local := listener.Addr().(*net.TCPAddr).Port
+	fmt.Fprintf(env.Stdout, "Forwarding from %s -> %s:%d\n",
+		net.JoinHostPort(spec.Host(), strconv.Itoa(local)), name, spec.RemotePort)
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	go func() {
+		<-ctx.Done()
+		listener.Close()
+	}()
+
+	var wg sync.WaitGroup
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
+			break
+		}
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer conn.Close()
+			if err := tunnel(ctx, dialer, name, spec.RemotePort, token, conn); err != nil {
+				fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
+			}
+		}()
+	}
+
+	wg.Wait()
+	return ExitOK
+}
+
+// boxSSHProxy proxies an SSH connection into the box.
+//
+// It is meant to be used as an sshd ProxyCommand:
+//
+//	Host mybox
+//	  ProxyCommand tnt box ssh-proxy %h %p
+//
+// Nothing but tunnel bytes may reach stdout — ssh reads the stream and
+// expects the SSH protocol, so every diagnostic goes to stderr.
+func boxSSHProxy(ctx context.Context, g *globals, args []string, env *Env) int {
+	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetFlag(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
+		return ExitUsage
+	}
+	if len(args) < 1 || len(args) > 2 {
+		fmt.Fprintln(env.Stderr, "tnt box ssh-proxy: usage: tnt box ssh-proxy <box-name> [port]")
+		return ExitUsage
+	}
+
+	name := args[0]
+	if err := gateway.ValidateBoxName(name); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
+		return ExitUsage
+	}
+
+	remotePort := 22
+	if len(args) == 2 {
+		n, err := strconv.Atoi(args[1])
+		if err != nil || n <= 0 || n > 65535 {
+			fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: invalid port %q\n", args[1])
+			return ExitUsage
+		}
+		remotePort = n
+	}
+
+	token, err := tokenFromStore(env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
+		return ExitError
+	}
+
+	dialer, cleanup, err := g.openGateway(env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
+		return ExitError
+	}
+	defer cleanup()
+
+	conn, br, err := dialGateway(ctx, dialer, name, remotePort, token)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
+		return ExitError
+	}
+	defer conn.Close()
+
+	// stdin -> tunnel, tunnel -> stdout.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		io.Copy(conn, env.Stdin)
+		// Half-close so the remote side sees EOF.
+		if c, ok := conn.(interface{ CloseWrite() error }); ok {
+			c.CloseWrite()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		io.Copy(env.Stdout, br)
+	}()
+	wg.Wait()
+
+	return ExitOK
+}
+
+// dialGateway opens a tunnel to the box and performs the handshake.
+//
+// The returned reader must be used for the tunnel: it may already hold bytes
+// that were buffered while reading the reply.
+func dialGateway(ctx context.Context, dialer *gateway.Dialer, boxName string, remotePort int, token string) (net.Conn, *bufio.Reader, error) {
+	conn, err := dialer.Dial(ctx, boxName)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	br, reply, err := gateway.Handshake(conn, gateway.Request{RemotePort: remotePort, Token: token})
+	if err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	if err := reply.Err(); err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	return conn, br, nil
+}
+
+// tunnel pipes a local connection through the gateway to the box.
+func tunnel(ctx context.Context, dialer *gateway.Dialer, boxName string, remotePort int, token string, local net.Conn) error {
+	conn, br, err := dialGateway(ctx, dialer, boxName, remotePort, token)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		io.Copy(conn, local)
+		if c, ok := conn.(interface{ CloseWrite() error }); ok {
+			c.CloseWrite()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		io.Copy(local, br)
+	}()
+	wg.Wait()
+	return nil
+}

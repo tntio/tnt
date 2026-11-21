@@ -1,0 +1,491 @@
+// Package store is the platform's storage.
+//
+// The platform API does not exist yet — https://tnthub.com/api/v1/ answers
+// 404 for every path. Until it does, the platform lives in this package: a
+// local file holding the users and the boxes.
+//
+// The data lives in one JSON file next to the credential file:
+//
+//	~/.config/tnt/state.json
+//
+// The rules mirror the platform's, so switching to the real API later does
+// not change any behaviour that is observable from the command line:
+//
+//   - The token identifies the user. The same token is always the same user.
+//   - A new token is a new user.
+//   - A box belongs to the user that created it.
+//
+// This package is server side. The client — the tnt command line — talks
+// to the platform over HTTP and never opens the state file itself.
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"tnthub.com/tnt/internal/api"
+)
+
+// User is a local account.
+//
+// Admin marks the accounts that may run the platform's administrative
+// commands — the fleet ones. An administrator is appointed by editing the
+// state file, which is what an operator will do in the database it will
+// become.
+type User struct {
+	ID    string `json:"id"`
+	Login string `json:"login"`
+	Email string `json:"email"`
+	Token string `json:"token"`
+	// Admin says whether the account is an administrator. The field is
+	// always written, so an operator can see it and flip it.
+	Admin bool `json:"admin"`
+}
+
+// Box is a local sandbox record.
+//
+// Every box lives in exactly one fleet, so the record carries the fleet's
+// id. The platform refuses to create a box when the caller may use no
+// fleet at all — a box without a home is not a box.
+type Box struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	State string `json:"state"`
+	Owner string `json:"owner"`
+	// Fleet is the id of the fleet the box belongs to.
+	Fleet string `json:"fleet"`
+}
+
+// state is the on-disk shape.
+//
+// The fleets and the nodes are the platform's other two collections. An
+// administrator edits this file by hand — to open a fleet to everybody, or
+// to put an account on its allow list — so every field has a plain,
+// readable name.
+type state struct {
+	Users  []User  `json:"users"`
+	Boxes  []Box   `json:"boxes"`
+	Fleets []Fleet `json:"fleets"`
+	Nodes  []Node  `json:"nodes"`
+}
+
+// Store is the local state.
+type Store struct {
+	path string
+
+	mu   sync.Mutex
+	data state
+}
+
+// NewStore opens (or creates) the local state at path.
+func NewStore(path string) *Store {
+	s := &Store{path: path}
+	s.load()
+	return s
+}
+
+func (s *Store) load() {
+	s.reloadLocked()
+}
+
+// reloadLocked re-reads the state file.
+//
+// The file is shared with `tnt server`, which runs in another process, so
+// the in-memory copy can go stale under it. Every operation re-reads before
+// it looks at the data, so both sides see the same thing.
+//
+// The caller must hold the lock.
+func (s *Store) reloadLocked() {
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		return
+	}
+	var fresh state
+	if err := json.Unmarshal(raw, &fresh); err != nil {
+		// A corrupt state file is not fatal — keep what we have.
+		return
+	}
+	s.data = fresh
+}
+
+func (s *Store) save() error {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return fmt.Errorf("create state directory: %w", err)
+	}
+
+	// Keep the lists as [] rather than null — an empty list reads better
+	// in a file someone might open and edit.
+	if s.data.Users == nil {
+		s.data.Users = []User{}
+	}
+	if s.data.Boxes == nil {
+		s.data.Boxes = []Box{}
+	}
+	if s.data.Fleets == nil {
+		s.data.Fleets = []Fleet{}
+	}
+	if s.data.Nodes == nil {
+		s.data.Nodes = []Node{}
+	}
+
+	raw, err := json.MarshalIndent(s.data, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode state: %w", err)
+	}
+	raw = append(raw, '\n')
+	if err := os.WriteFile(s.path, raw, 0o600); err != nil {
+		return fmt.Errorf("write state: %w", err)
+	}
+	return nil
+}
+
+// Backend adapts the store to what the CLI needs from the platform.
+type Backend struct {
+	store *Store
+	token string
+}
+
+// NewBackend returns a backend bound to a token.
+func NewBackend(store *Store, token string) *Backend {
+	return &Backend{store: store, token: token}
+}
+
+// ErrUnauthorized is returned when the token does not belong to anyone.
+var ErrUnauthorized = errors.New("invalid token")
+
+// Whoami resolves the user behind a token.
+//
+// A token that has never been seen becomes a new local user, so that
+// `tnt auth login --token whatever` works the way the platform will make
+// it work: the token decides who you are.
+func (b *Backend) Whoami(ctx context.Context) (*api.User, error) {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	u, err := b.store.userForToken(b.token)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.store.save(); err != nil {
+		return nil, err
+	}
+	return &api.User{ID: u.ID, Login: u.Login, Email: u.Email, Admin: u.Admin}, nil
+}
+
+// CreateToken issues a new token, which means a new user.
+func (b *Backend) CreateToken(ctx context.Context) (*api.Token, error) {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	token, err := randomToken()
+	if err != nil {
+		return nil, err
+	}
+
+	u, err := b.store.newUser(token)
+	if err != nil {
+		return nil, err
+	}
+	b.store.data.Users = append(b.store.data.Users, u)
+
+	if err := b.store.save(); err != nil {
+		return nil, err
+	}
+
+	return &api.Token{
+		Token: token,
+		User:  api.User{ID: u.ID, Login: u.Login, Email: u.Email, Admin: u.Admin},
+	}, nil
+}
+
+// CreateBox creates a sandbox owned by the current user.
+//
+// The fleet may be empty, in which case the platform picks the newest one
+// the account may use. A box without a fleet has nowhere to live, so "no
+// fleet at all" is an error and not a default — and to an ordinary account
+// it is reported as a plain lack of permission, because fleets are not its
+// business.
+func (b *Backend) CreateBox(ctx context.Context, name string, fleetName string) (*api.Box, error) {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	owner, err := b.store.userForToken(b.token)
+	if err != nil {
+		return nil, err
+	}
+
+	fleet, err := b.store.pickFleet(owner, fleetName)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, existing := range b.store.data.Boxes {
+		if existing.Owner == owner.ID && existing.Name == name {
+			return nil, api.NewFault(409, api.CodeBoxExists, "box %q already exists", name)
+		}
+	}
+
+	id, err := randomID("box_", 6)
+	if err != nil {
+		return nil, err
+	}
+
+	box := Box{ID: id, Name: name, State: "ready", Owner: owner.ID, Fleet: fleet.ID}
+	b.store.data.Boxes = append(b.store.data.Boxes, box)
+
+	if err := b.store.save(); err != nil {
+		return nil, err
+	}
+	return &api.Box{
+		ID:    box.ID,
+		Name:  box.Name,
+		State: box.State,
+		Fleet: b.store.boxFleet(owner, box.Fleet),
+	}, nil
+}
+
+// DeleteBox deletes a sandbox.
+//
+// The owner may always delete their own box. Everybody else needs access
+// to the fleet the box lives in — that is the whole point of a fleet: it
+// is a shared place, and the accounts that may use it may clear it out.
+func (b *Backend) DeleteBox(ctx context.Context, name string) error {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	owner, err := b.store.userForToken(b.token)
+	if err != nil {
+		return err
+	}
+
+	idx := -1
+	for i, box := range b.store.data.Boxes {
+		if box.Owner == owner.ID && box.Name == name {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		// The box may belong to somebody else but sit in a fleet the
+		// caller may use. That is a delete the caller is allowed to make.
+		for i, box := range b.store.data.Boxes {
+			if box.Name != name {
+				continue
+			}
+			fleet, ok := b.store.fleetByID(box.Fleet)
+			if !ok {
+				continue
+			}
+			if _, allowed := b.store.fleetAccess(fleet, owner); !allowed {
+				continue
+			}
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", name)
+	}
+
+	kept := b.store.data.Boxes[:0]
+	for i, box := range b.store.data.Boxes {
+		if i != idx {
+			kept = append(kept, box)
+		}
+	}
+	b.store.data.Boxes = kept
+
+	return b.store.save()
+}
+
+// ListBoxes returns the boxes owned by the current account.
+//
+// The order is by name, so the output is stable between runs — a list that
+// shuffles itself is hard to read and hard to diff.
+func (b *Backend) ListBoxes(ctx context.Context) ([]api.Box, error) {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	owner, err := b.store.userForToken(b.token)
+	if err != nil {
+		return nil, err
+	}
+
+	boxes := []api.Box{}
+	for _, box := range b.store.data.Boxes {
+		if box.Owner != owner.ID {
+			continue
+		}
+		boxes = append(boxes, api.Box{
+			ID:    box.ID,
+			Name:  box.Name,
+			State: box.State,
+			Fleet: b.store.boxFleet(owner, box.Fleet),
+		})
+	}
+
+	sort.Slice(boxes, func(i, j int) bool { return boxes[i].Name < boxes[j].Name })
+	return boxes, nil
+}
+
+// userForToken returns the user for a token, creating one if needed.
+//
+// The caller must hold the lock.
+func (s *Store) userForToken(token string) (User, error) {
+	for _, u := range s.data.Users {
+		if u.Token == token {
+			return u, nil
+		}
+	}
+	u, err := s.newUser(token)
+	if err != nil {
+		return User{}, err
+	}
+	s.data.Users = append(s.data.Users, u)
+	return u, nil
+}
+
+// newUser builds a user record for a token. The caller must hold the lock.
+//
+// The login name is the account running the process — the same thing
+// whoami prints. The id is derived from the token, so the same token always
+// maps to the same account and different tokens stay separate even though
+// they share a login name.
+//
+// The first account on an empty platform is its administrator: somebody has
+// to be able to create the fleets, and an empty state file appoints nobody.
+// After that, administrators are appointed by editing the file.
+func (s *Store) newUser(token string) (User, error) {
+	login := currentUserName()
+	return User{
+		ID:    "u_" + shortHash(token),
+		Login: login,
+		Email: localPart(login) + "@tnthub.local",
+		Token: token,
+		Admin: len(s.data.Users) == 0,
+	}, nil
+}
+
+// EnsureUserForToken returns the user for a token, creating one if the
+// token has not been seen before.
+//
+// This is how a token becomes an account. The account id is derived from
+// the token, so the same token always names the same account and two
+// different tokens never share one.
+func (s *Store) EnsureUserForToken(token string) (User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	u, err := s.userForToken(token)
+	if err != nil {
+		return User{}, err
+	}
+	if err := s.save(); err != nil {
+		return User{}, err
+	}
+	return u, nil
+}
+
+// UserByToken returns the user for a token, if the token is known.
+//
+// This is the strict lookup: unlike EnsureUserForToken it never invents a
+// user. The platform API server uses it to tell a token it issued from a
+// bogus one — the platform signs its own tokens, so an unknown one is
+// rejected.
+func (s *Store) UserByToken(token string) (User, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	token = TrimToken(token)
+	if token == "" {
+		return User{}, false
+	}
+	for _, u := range s.data.Users {
+		if u.Token == token {
+			return u, true
+		}
+	}
+	return User{}, false
+}
+
+// BoxByName looks up a box by name for a token.
+func (s *Store) BoxByName(token, name string) (Box, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	owner, err := s.userForToken(token)
+	if err != nil {
+		return Box{}, false
+	}
+	for _, b := range s.data.Boxes {
+		if b.Owner == owner.ID && b.Name == name {
+			return b, true
+		}
+	}
+	return Box{}, false
+}
+
+// randomToken returns a fresh token.
+func randomToken() (string, error) {
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate token: %w", err)
+	}
+	return "tnt_" + hex.EncodeToString(buf), nil
+}
+
+// randomID returns a fresh identifier with a prefix.
+func randomID(prefix string, n int) (string, error) {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate id: %w", err)
+	}
+	return prefix + hex.EncodeToString(buf), nil
+}
+
+// shortHash derives a short, stable suffix from a token, so that the same
+// token always maps to the same id and a different token maps to a
+// different one.
+func shortHash(token string) string {
+	h := sha256Sum(token)
+	return hex.EncodeToString(h[:4])
+}
+
+// sha256Sum is a tiny helper so the package does not need the whole
+// crypto/sha256 import in two places.
+func sha256Sum(s string) []byte {
+	// FNV-1a is enough here — this is a display suffix, not a security
+	// boundary.
+	var h uint64 = 14695981039346656037
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= 1099511628211
+	}
+	out := make([]byte, 8)
+	for i := 0; i < 8; i++ {
+		out[i] = byte(h >> (8 * i))
+	}
+	return out
+}
+
+// TrimToken normalises a token for comparison.
+func TrimToken(t string) string {
+	return strings.TrimSpace(t)
+}

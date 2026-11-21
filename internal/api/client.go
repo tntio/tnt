@@ -1,0 +1,308 @@
+// Package api is the HTTP client for the TNTHUB platform API.
+//
+// The platform API lives on the same domain as the site:
+//
+//	https://tnthub.com/api/v1
+//
+// ⚠️ The endpoint paths below are provisional — the platform API has not
+// been finalised. They are collected here so there is exactly one place to
+// change when it lands.
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// DefaultEndpoint is the platform API base URL.
+const DefaultEndpoint = "https://tnthub.com/api/v1"
+
+// Provisional endpoint paths.
+const (
+	pathWhoami      = "/auth/whoami"
+	pathCreateToken = "/auth/tokens"
+	pathCreateBox   = "/boxes"
+	pathListBoxes   = "/boxes"
+	pathDeleteBox   = "/boxes/%s"
+
+	pathListFleets  = "/fleets"
+	pathCreateFleet = "/fleets"
+	pathDeleteFleet = "/fleets/%s"
+	pathJoinFleet   = "/fleets/%s/join"
+	pathFleetNodes  = "/fleets/%s/nodes"
+)
+
+// Client calls the platform API.
+type Client struct {
+	// Endpoint is the API base URL.
+	Endpoint string
+	// Token authenticates the user. Empty means unauthenticated.
+	Token string
+	// HTTP is the underlying client. nil means a client with a timeout.
+	HTTP *http.Client
+}
+
+func (c *Client) httpClient() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return &http.Client{Timeout: 30 * time.Second}
+}
+
+// APIError is the error envelope returned by the platform.
+type APIError struct {
+	Status    int
+	Code      string
+	Message   string
+	RequestID string
+}
+
+func (e *APIError) Error() string {
+	switch {
+	case e.Code != "" && e.Message != "":
+		return fmt.Sprintf("%s: %s", e.Code, e.Message)
+	case e.Code != "":
+		return e.Code
+	case e.Message != "":
+		return e.Message
+	default:
+		return fmt.Sprintf("platform API returned %d", e.Status)
+	}
+}
+
+// IsAuthError reports whether the error is an authentication failure.
+func IsAuthError(err error) bool {
+	var e *APIError
+	if !asError(err, &e) {
+		return false
+	}
+	return e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
+}
+
+func asError(err error, target **APIError) bool {
+	for err != nil {
+		if e, ok := err.(*APIError); ok {
+			*target = e
+			return true
+		}
+		u, ok := err.(interface{ Unwrap() error })
+		if !ok {
+			return false
+		}
+		err = u.Unwrap()
+	}
+	return false
+}
+
+type errorEnvelope struct {
+	Error struct {
+		Code      string `json:"code"`
+		Message   string `json:"message"`
+		RequestID string `json:"request_id"`
+	} `json:"error"`
+}
+
+// do performs a request and decodes the JSON response into out.
+func (c *Client) do(ctx context.Context, method, path string, body []byte, out any) error {
+	url := strings.TrimRight(c.Endpoint, "/") + "/" + strings.TrimLeft(path, "/")
+
+	var rdr io.Reader
+	if len(body) > 0 {
+		rdr = bytes.NewReader(body)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, url, rdr)
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return fmt.Errorf("request platform API: %w", err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("read response: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		return parseAPIError(resp.StatusCode, raw)
+	}
+
+	if out == nil || len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("decode response: %w", err)
+	}
+	return nil
+}
+
+func parseAPIError(status int, raw []byte) *APIError {
+	e := &APIError{Status: status}
+
+	var env errorEnvelope
+	if err := json.Unmarshal(raw, &env); err == nil && env.Error.Code != "" {
+		e.Code = env.Error.Code
+		e.Message = env.Error.Message
+		e.RequestID = env.Error.RequestID
+		return e
+	}
+
+	// Not an error envelope. It may still be a useful short message, but a
+	// proxy's HTML error page is not — dumping it into the CLI output
+	// buries the actual problem.
+	txt := strings.TrimSpace(string(raw))
+	if txt != "" && !strings.HasPrefix(txt, "<") && len(txt) <= 200 {
+		e.Message = txt
+	}
+	return e
+}
+
+// User identifies the account a token belongs to.
+type User struct {
+	ID    string `json:"id"`
+	Login string `json:"login"`
+	Email string `json:"email"`
+	// Admin reports whether the account may run the administrative
+	// commands — the fleet ones, today.
+	Admin bool `json:"admin"`
+}
+
+// Whoami resolves the user behind the current token.
+func (c *Client) Whoami(ctx context.Context) (*User, error) {
+	var u User
+	if err := c.do(ctx, http.MethodGet, pathWhoami, nil, &u); err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// Token is a newly issued API token.
+type Token struct {
+	Token string `json:"token"`
+	User  User   `json:"user"`
+}
+
+// CreateToken issues a new token.
+//
+// This is what `tnt auth login` does when the user does not pass one
+// themselves. The token becomes the user's identity.
+func (c *Client) CreateToken(ctx context.Context) (*Token, error) {
+	var t Token
+	if err := c.do(ctx, http.MethodPost, pathCreateToken, nil, &t); err != nil {
+		return nil, err
+	}
+	if t.Token == "" {
+		return nil, fmt.Errorf("platform API returned an empty token")
+	}
+	return &t, nil
+}
+
+// Box is a sandbox.
+//
+// Every box lives in exactly one fleet. The platform refuses to create a
+// box when the caller may use no fleet, so Fleet is never empty.
+type Box struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	State string `json:"state"`
+	// Fleet is the name of the fleet the box belongs to.
+	Fleet string `json:"fleet,omitempty"`
+}
+
+// ListBoxes returns the boxes that belong to the current account.
+//
+// The platform might answer with a bare array or with an envelope; both are
+// accepted, because the shape is provisional anyway and a strict reading
+// would only make the client brittle.
+func (c *Client) ListBoxes(ctx context.Context) ([]Box, error) {
+	var raw json.RawMessage
+	if err := c.do(ctx, http.MethodGet, pathListBoxes, nil, &raw); err != nil {
+		return nil, err
+	}
+
+	boxes, err := decodeBoxes(raw)
+	if err != nil {
+		return nil, err
+	}
+	return boxes, nil
+}
+
+// decodeBoxes reads a list of boxes out of a platform response.
+func decodeBoxes(raw json.RawMessage) ([]Box, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return []Box{}, nil
+	}
+
+	// A bare array: [{"id":…},…]
+	if strings.HasPrefix(trimmed, "[") {
+		var boxes []Box
+		if err := json.Unmarshal(raw, &boxes); err != nil {
+			return nil, fmt.Errorf("decode box list: %w", err)
+		}
+		if boxes == nil {
+			return []Box{}, nil
+		}
+		return boxes, nil
+	}
+
+	// An envelope: {"boxes":[…]} or {"items":[…]}
+	var env struct {
+		Boxes []Box `json:"boxes"`
+		Items []Box `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, fmt.Errorf("decode box list: %w", err)
+	}
+	switch {
+	case env.Boxes != nil:
+		return env.Boxes, nil
+	case env.Items != nil:
+		return env.Items, nil
+	}
+	return []Box{}, nil
+}
+
+// CreateBox creates a sandbox.
+//
+// The fleet is normally empty: the platform picks the newest fleet the
+// caller may use, and an ordinary account is not told which one. Only an
+// administrator may name a fleet.
+func (c *Client) CreateBox(ctx context.Context, name, fleet string) (*Box, error) {
+	body, err := json.Marshal(map[string]string{"name": name, "fleet": fleet})
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+
+	var b Box
+	if err := c.do(ctx, http.MethodPost, pathCreateBox, body, &b); err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+// DeleteBox deletes a sandbox.
+//
+// The owner may always delete their own box. Everybody else needs access
+// to the fleet the box lives in.
+func (c *Client) DeleteBox(ctx context.Context, name string) error {
+	return c.do(ctx, http.MethodDelete, fmt.Sprintf(pathDeleteBox, url.PathEscape(name)), nil, nil)
+}

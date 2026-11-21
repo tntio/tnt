@@ -1,0 +1,578 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"tnthub.com/tnt/internal/api"
+)
+
+// Fleet is a group of sandboxes.
+//
+// The fleet is the unit of access: who may create boxes in it, and who may
+// delete it. A fleet belongs to the account that created it; everybody else
+// who can use it does so through membership, through its public flag or
+// through its allow list.
+//
+// The allow list holds either an account id ("u_…") or a login name. A
+// login name is what an administrator can read off a ticket, and the
+// platform accepts both so the state file can be edited by hand.
+type Fleet struct {
+	// ID is the fleet's identifier.
+	ID string `json:"id"`
+	// Name is the fleet's name, unique across the platform.
+	Name string `json:"name"`
+	// Owner is the id of the account that created the fleet.
+	Owner string `json:"owner"`
+	// Public opens the fleet to everybody.
+	Public bool `json:"public"`
+	// Members are the ids of the accounts that joined the fleet.
+	Members []string `json:"members"`
+	// AllowedUsers are the ids or login names on the fleet's allow list.
+	AllowedUsers []string `json:"allowed_users"`
+	// Seq is the creation sequence: the newest fleet has the highest
+	// number. The platform puts a box into the newest fleet an account
+	// may use, so "newest" has to be a fact, not a guess from the clock.
+	Seq int `json:"seq"`
+	// CreatedAt is when the fleet was created.
+	CreatedAt string `json:"created_at"`
+}
+
+// Node is a machine that serves a fleet.
+type Node struct {
+	// ID is the node's identifier.
+	ID string `json:"id"`
+	// Fleet is the id of the fleet the node serves.
+	Fleet string `json:"fleet"`
+	// Host is the machine's name.
+	Host string `json:"host"`
+	// State is the node's state.
+	State string `json:"state"`
+	// LastSeen is when the node last checked in.
+	LastSeen string `json:"last_seen"`
+}
+
+// requireAdmin refuses the operation when the account is not an
+// administrator.
+//
+// The fleets are the platform's administrative layer, so they are for
+// administrators only. Everybody else gets **usage rights** — the right to
+// create and delete boxes in a fleet — and the owner hands those out by
+// making a fleet public or by putting an account on its allow list.
+//
+// The caller must hold the lock.
+func (b *Backend) requireAdmin(user User) error {
+	if !user.Admin {
+		return api.NewFault(403, api.CodeAdminRequired,
+			"this command is for administrators only")
+	}
+	return nil
+}
+
+// CreateFleet creates a fleet owned by the current account.
+func (b *Backend) CreateFleet(ctx context.Context, name string) (*api.Fleet, error) {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	owner, err := b.store.userForToken(b.token)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.requireAdmin(owner); err != nil {
+		return nil, err
+	}
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, api.NewFault(400, "bad_request", "the fleet name is required")
+	}
+	if _, ok := b.store.findFleet(name); ok {
+		return nil, api.NewFault(409, api.CodeFleetExists, "fleet %q already exists", name)
+	}
+
+	id, err := randomID("flt_", 6)
+	if err != nil {
+		return nil, err
+	}
+
+	// The creation sequence is what "newest" means when a box is created
+	// without choosing a fleet.
+	seq := 0
+	for _, existing := range b.store.data.Fleets {
+		if existing.Seq > seq {
+			seq = existing.Seq
+		}
+	}
+
+	fleet := Fleet{
+		ID:           id,
+		Name:         name,
+		Owner:        owner.ID,
+		Public:       false,
+		Members:      []string{},
+		AllowedUsers: []string{},
+		Seq:          seq + 1,
+		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+	b.store.data.Fleets = append(b.store.data.Fleets, fleet)
+
+	if err := b.store.save(); err != nil {
+		return nil, err
+	}
+	view, _ := b.store.fleetView(fleet, owner)
+	return view, nil
+}
+
+// ListFleets returns the fleets the current account can see.
+//
+// A fleet is visible when the account owns it, joined it, may use it
+// because it is public, or is on its allow list.
+//
+// Listing is an administrative act: the accounts that only have usage
+// rights see their fleets through the boxes they own, not through the
+// fleet list.
+func (b *Backend) ListFleets(ctx context.Context) ([]api.Fleet, error) {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	owner, err := b.store.userForToken(b.token)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.requireAdmin(owner); err != nil {
+		return nil, err
+	}
+
+	fleets := []api.Fleet{}
+	for _, fleet := range b.store.data.Fleets {
+		view, ok := b.store.fleetView(fleet, owner)
+		if !ok {
+			continue
+		}
+		fleets = append(fleets, *view)
+	}
+
+	sort.Slice(fleets, func(i, j int) bool { return fleets[i].Name < fleets[j].Name })
+	return fleets, nil
+}
+
+// DeleteFleet deletes a fleet.
+//
+// Only the account that created a fleet may delete it. The accounts that
+// merely may use it — members, the public, the allow list — may create and
+// delete boxes in it, but never the fleet itself.
+//
+// A fleet that still holds boxes is not deleted: the boxes would lose
+// their home, so the caller is told to empty it first.
+func (b *Backend) DeleteFleet(ctx context.Context, name string) error {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	owner, err := b.store.userForToken(b.token)
+	if err != nil {
+		return err
+	}
+	if err := b.requireAdmin(owner); err != nil {
+		return err
+	}
+
+	fleet, ok := b.store.findFleet(name)
+	if !ok {
+		return api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", name)
+	}
+	if fleet.Owner != owner.ID {
+		return api.NewFault(403, api.CodeFleetForbidden,
+			"you are not allowed to delete fleet %q", fleet.Name)
+	}
+
+	if n := b.store.countBoxes(fleet.ID); n > 0 {
+		return api.NewFault(409, api.CodeFleetNotEmpty,
+			"fleet %q still holds %d box(es) — delete them first", fleet.Name, n)
+	}
+
+	kept := b.store.data.Fleets[:0]
+	for _, f := range b.store.data.Fleets {
+		if f.ID != fleet.ID {
+			kept = append(kept, f)
+		}
+	}
+	b.store.data.Fleets = kept
+
+	nodes := b.store.data.Nodes[:0]
+	for _, node := range b.store.data.Nodes {
+		if node.Fleet != fleet.ID {
+			nodes = append(nodes, node)
+		}
+	}
+	b.store.data.Nodes = nodes
+
+	return b.store.save()
+}
+
+// JoinFleet joins the current account to a fleet it owns.
+//
+// Joining is a self-service act, and it only makes sense on your own
+// fleet: the account that created a fleet joins it, and lands on its
+// roster.
+//
+// A fleet somebody else created is a different thing. There you get
+// **usage rights** — the right to create and delete boxes in it — and the
+// owner hands them over by making the fleet public or by putting your
+// account on its allow list. Usage rights are not membership: you are not
+// on the roster of a fleet you were merely given access to, and you
+// cannot join it.
+//
+// So the two paths never overlap:
+//   - your own fleet → `tnt fleet join`
+//   - somebody else's fleet → public, or the allow list
+func (b *Backend) JoinFleet(ctx context.Context, name string) (*api.Fleet, error) {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	owner, err := b.store.userForToken(b.token)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.requireAdmin(owner); err != nil {
+		return nil, err
+	}
+
+	fleet, ok := b.store.findFleet(name)
+	if !ok {
+		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", name)
+	}
+
+	if fleet.Owner != owner.ID {
+		return nil, api.NewFault(403, api.CodeFleetForbidden,
+			"fleet %q is not yours to join — its owner can make it public or add you to its allow list",
+			fleet.Name)
+	}
+
+	if !containsID(fleet.Members, owner.ID) {
+		for i := range b.store.data.Fleets {
+			if b.store.data.Fleets[i].ID != fleet.ID {
+				continue
+			}
+			b.store.data.Fleets[i].Members = append(b.store.data.Fleets[i].Members, owner.ID)
+			fleet = b.store.data.Fleets[i]
+		}
+		if err := b.store.save(); err != nil {
+			return nil, err
+		}
+	}
+
+	view, _ := b.store.fleetView(fleet, owner)
+	return view, nil
+}
+
+// RegisterNode registers this machine as a node of a fleet.
+//
+// Registering again is how a node checks in: the same host on the same
+// fleet keeps its identity and gets a fresh last-seen time.
+func (b *Backend) RegisterNode(ctx context.Context, fleetName, host string) (*api.Node, error) {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	owner, err := b.store.userForToken(b.token)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.requireAdmin(owner); err != nil {
+		return nil, err
+	}
+
+	fleet, ok := b.store.findFleet(fleetName)
+	if !ok {
+		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
+	}
+	if _, ok := b.store.fleetAccess(fleet, owner); !ok {
+		return nil, api.NewFault(403, api.CodeFleetForbidden,
+			"you are not allowed to use fleet %q", fleet.Name)
+	}
+
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil, api.NewFault(400, "bad_request", "the node host is required")
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	for i, node := range b.store.data.Nodes {
+		if node.Fleet != fleet.ID || node.Host != host {
+			continue
+		}
+		b.store.data.Nodes[i].LastSeen = now
+		b.store.data.Nodes[i].State = "ready"
+		if err := b.store.save(); err != nil {
+			return nil, err
+		}
+		return nodeView(b.store.data.Nodes[i]), nil
+	}
+
+	id, err := randomID("nod_", 6)
+	if err != nil {
+		return nil, err
+	}
+	node := Node{
+		ID:       id,
+		Fleet:    fleet.ID,
+		Host:     host,
+		State:    "ready",
+		LastSeen: now,
+	}
+	b.store.data.Nodes = append(b.store.data.Nodes, node)
+
+	if err := b.store.save(); err != nil {
+		return nil, err
+	}
+	return nodeView(node), nil
+}
+
+// ListNodes returns the machines serving a fleet.
+func (b *Backend) ListNodes(ctx context.Context, fleetName string) ([]api.Node, error) {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	owner, err := b.store.userForToken(b.token)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.requireAdmin(owner); err != nil {
+		return nil, err
+	}
+
+	fleet, ok := b.store.findFleet(fleetName)
+	if !ok {
+		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
+	}
+	if _, ok := b.store.fleetAccess(fleet, owner); !ok {
+		return nil, api.NewFault(403, api.CodeFleetForbidden,
+			"you are not allowed to use fleet %q", fleet.Name)
+	}
+
+	nodes := []api.Node{}
+	for _, node := range b.store.data.Nodes {
+		if node.Fleet != fleet.ID {
+			continue
+		}
+		nodes = append(nodes, *nodeView(node))
+	}
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Host < nodes[j].Host })
+	return nodes, nil
+}
+
+// pickFleet decides which fleet a new box goes into.
+//
+// An ordinary account never chooses: the fleet is an administrative
+// concept, and a box goes wherever the platform puts it. The platform takes
+// the **newest** fleet the account may use — the one that was set up most
+// recently, which is the one an administrator had in mind when the account
+// was given access.
+//
+// An administrator may name a fleet explicitly, with --fleet, because an
+// administrator is the one who manages them.
+func (s *Store) pickFleet(user User, requested string) (Fleet, error) {
+	requested = strings.TrimSpace(requested)
+	if requested != "" {
+		// Choosing is an administrator's act. Everybody else gets the
+		// choice made for them.
+		if !user.Admin {
+			return Fleet{}, api.NewFault(403, api.CodeNoPermission,
+				"you do not choose a fleet — the platform picks one for you")
+		}
+
+		fleet, ok := s.findFleet(requested)
+		if !ok {
+			return Fleet{}, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", requested)
+		}
+		if _, ok := s.fleetAccess(fleet, user); !ok {
+			return Fleet{}, api.NewFault(403, api.CodeFleetForbidden,
+				"you are not allowed to use fleet %q", fleet.Name)
+		}
+		return fleet, nil
+	}
+
+	// The newest fleet the account may use. The fleets are kept in the
+	// order they were created, and Seq says so explicitly — a fleet the
+	// administrator added to the file by hand has no Seq, which makes it
+	// the oldest, as it should be: the platform did not create it.
+	newest := Fleet{}
+	found := false
+	for _, fleet := range s.data.Fleets {
+		if _, ok := s.fleetAccess(fleet, user); !ok {
+			continue
+		}
+		if !found || fleet.Seq >= newest.Seq {
+			newest = fleet
+			found = true
+		}
+	}
+
+	if !found {
+		if user.Admin {
+			return Fleet{}, api.NewFault(409, api.CodeNoFleet,
+				"no fleet is available — create one with `tnt fleet create`")
+		}
+		// The account is not in any fleet. Saying "no fleet" would tell
+		// it about a concept it is not supposed to know, so the platform
+		// says the only thing that matters to the user: no permission.
+		return Fleet{}, api.NewFault(403, api.CodeNoPermission,
+			"you do not have permission to create boxes — ask an administrator for access")
+	}
+
+	return newest, nil
+}
+
+// fleetAccess says how the user may use the fleet.
+//
+// The order matters: the strongest right wins, so the listing shows the
+// owner as the owner even when the fleet is public.
+func (s *Store) fleetAccess(fleet Fleet, user User) (string, bool) {
+	if fleet.Owner == user.ID {
+		return api.AccessOwner, true
+	}
+	if containsID(fleet.Members, user.ID) {
+		return api.AccessMember, true
+	}
+	for _, allowed := range fleet.AllowedUsers {
+		if allowed == user.ID || allowed == user.Login {
+			return api.AccessWhitelist, true
+		}
+	}
+	if fleet.Public {
+		return api.AccessPublic, true
+	}
+	return "", false
+}
+
+// containsID reports whether the list holds the id.
+func containsID(list []string, id string) bool {
+	for _, item := range list {
+		if item == id {
+			return true
+		}
+	}
+	return false
+}
+
+// findFleet looks a fleet up by name or by id.
+func (s *Store) findFleet(name string) (Fleet, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return Fleet{}, false
+	}
+	for _, fleet := range s.data.Fleets {
+		if fleet.Name == name || fleet.ID == name {
+			return fleet, true
+		}
+	}
+	return Fleet{}, false
+}
+
+// fleetByID looks a fleet up by id.
+func (s *Store) fleetByID(id string) (Fleet, bool) {
+	if id == "" {
+		return Fleet{}, false
+	}
+	for _, fleet := range s.data.Fleets {
+		if fleet.ID == id {
+			return fleet, true
+		}
+	}
+	return Fleet{}, false
+}
+
+// countBoxes returns how many boxes live in the fleet.
+func (s *Store) countBoxes(fleetID string) int {
+	n := 0
+	for _, box := range s.data.Boxes {
+		if box.Fleet == fleetID {
+			n++
+		}
+	}
+	return n
+}
+
+// fleetView projects a fleet for the API.
+func (s *Store) fleetView(fleet Fleet, user User) (*api.Fleet, bool) {
+	access, ok := s.fleetAccess(fleet, user)
+	if !ok {
+		return nil, false
+	}
+
+	view := &api.Fleet{
+		ID:        fleet.ID,
+		Name:      fleet.Name,
+		Owner:     fleet.Owner,
+		Access:    access,
+		Public:    fleet.Public,
+		Members:   len(fleet.Members),
+		Boxes:     s.countBoxes(fleet.ID),
+		Nodes:     s.countNodes(fleet.ID),
+		CreatedAt: fleet.CreatedAt,
+	}
+	if owner, found := s.userByID(fleet.Owner); found {
+		view.OwnerLogin = owner.Login
+	}
+	return view, true
+}
+
+// countNodes returns how many machines serve the fleet.
+func (s *Store) countNodes(fleetID string) int {
+	n := 0
+	for _, node := range s.data.Nodes {
+		if node.Fleet == fleetID {
+			n++
+		}
+	}
+	return n
+}
+
+// userByID looks an account up by id.
+func (s *Store) userByID(id string) (User, bool) {
+	for _, u := range s.data.Users {
+		if u.ID == id {
+			return u, true
+		}
+	}
+	return User{}, false
+}
+
+// boxFleet returns the fleet name to show the account that asked.
+//
+// The fleet is an administrative concept: an ordinary account does not see
+// it, does not choose it, and does not need to know which fleet its box
+// lives in. So the platform tells an administrator and stays quiet to
+// everybody else.
+func (s *Store) boxFleet(user User, fleetID string) string {
+	if !user.Admin {
+		return ""
+	}
+	fleet, ok := s.fleetByID(fleetID)
+	if !ok {
+		return ""
+	}
+	return fleet.Name
+}
+
+// nodeView projects a node for the API.
+func nodeView(node Node) *api.Node {
+	return &api.Node{
+		ID:       node.ID,
+		Fleet:    node.Fleet,
+		Host:     node.Host,
+		State:    node.State,
+		LastSeen: node.LastSeen,
+	}
+}
+
+// ErrNotFound is returned when something does not exist.
+var ErrNotFound = fmt.Errorf("not found")

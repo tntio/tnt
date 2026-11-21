@@ -1,0 +1,754 @@
+# tnt — Trigger & Trial command line
+
+TNTHUB platform CLI. Go module, lives in `tnt/` at the repo root.
+
+Module path: `tnthub.com/tnt` (this repo is local-only; there is no
+`github.com/gamesence/tnt`).
+
+## It runs offline — no network needed
+
+The platform API does not exist yet: `https://tnthub.com/api/v1/` answers
+404 for every path. So **tnt runs against a platform server of its own** and
+behaves the way it is supposed to:
+
+```bash
+tnt auth login              # asks the platform for a token, stores it locally
+tnt box create demo         # records a sandbox
+tnt box port-forward demo 8080:80
+```
+
+Nothing leaves the machine. The client starts the platform inside its own
+process and talks to it over a loopback socket — real HTTP, real TLS, the
+same code path the production platform will take.
+
+**The client never opens the platform's state file.** `state.json` belongs
+to the server; the client only knows the path so it can tell the server
+where to keep its data.
+
+```
+internal/cli ──HTTP──▶ internal/platform ──▶ internal/store ──▶ state.json
+           ──TLS────▶ internal/platform (gateway)
+           ─────────▶ internal/service (long-running daemons)
+```
+
+The rules mirror the platform's, so switching to the real API later does
+not change anything observable from the command line:
+
+- The token identifies the account. The same token is always the same
+  account.
+- A new token is a new account.
+- A box belongs to the account that created it.
+- A box lives in exactly one fleet, and the fleet decides who may use it.
+- A token the platform never issued is rejected.
+- The fleet commands are for administrators, and the platform says so.
+
+The login name is the account running the process — the same thing `whoami`
+prints:
+
+```
+$ tnt auth login
+Logged in as joshua (administrator)
+
+$ tnt auth whoami
+joshua (administrator)
+```
+
+**How the current user is found** (`internal/store/currentuser.go`):
+
+| Platform | Source | Result |
+|---|---|---|
+| Windows | `os/user` → the security API, SAM-compatible name | `MACHINENAME\joshua` |
+| Unix | `os/user` → the password database | `joshua` |
+| Unix, no cgo | `os/user` → parses `/etc/passwd` | `joshua` |
+
+`os/user` is the portable answer and it agrees with `whoami` on both
+platforms. It can fail — a static binary in a container often has a uid that
+is not in `/etc/passwd` — so the environment variables are the fallback:
+`USERDOMAIN`+`USERNAME` on Windows, `USER`/`LOGNAME` on Unix.
+
+The email address is derived from the login name with the domain prefix
+stripped, because a backslash has no business in an email address:
+`MACHINENAME\joshua` becomes `joshua@tnthub.local`.
+
+### Talking to another server
+
+```bash
+tnt auth login --endpoint https://tnthub.com/api/v1
+```
+
+`--endpoint` picks the server; without it the client starts one of its own.
+`$TNT_BASE_URL` does the same.
+
+## `tnt server` — the platform API, locally
+
+The platform does not exist yet, so there is nothing to point `--endpoint`
+at. `tnt server` serves that API locally, so the CLI can be exercised over
+real HTTP instead of against a hand-written fake:
+
+```bash
+$ tnt server
+tnt server listening on 127.0.0.1:8080
+platform API base URL: http://127.0.0.1:8080/api/v1
+state file: /Users/joshua/.config/tnt/state.json
+```
+
+In another terminal:
+
+```bash
+$ tnt auth login --endpoint http://127.0.0.1:8080/api/v1
+Logged in as joshua
+
+$ tnt box create web --endpoint http://127.0.0.1:8080/api/v1
+Box web created (id=box_04bf35178985, state=ready)
+
+$ tnt box list --endpoint http://127.0.0.1:8080/api/v1
+NAME  ID                STATE
+web   box_04bf35178985  ready
+```
+
+The endpoints it serves:
+
+| Method | Path | What it does |
+|---|---|---|
+| `POST` | `/api/v1/auth/tokens` | Issue a token (a new account) |
+| `GET` | `/api/v1/auth/whoami` | The account behind the token |
+| `GET` | `/api/v1/boxes` | The boxes the token owns |
+| `POST` | `/api/v1/boxes` | Create a box |
+| `GET` | `/healthz` | Liveness check |
+
+The `/api/v1` prefix is optional, so `--endpoint http://127.0.0.1:8080`
+works too.
+
+**Flags:**
+
+| Flag | Meaning |
+|---|---|
+| `--addr <host:port>` | Listen address (default `127.0.0.1:8080`; port 0 picks a free one) |
+| `--state <path>` | State file to serve (default the platform's state file) |
+| `--quiet` | Do not log the requests |
+
+The address is printed when the server is up, so a script can read the port
+back when it asked for port 0.
+
+### The request log
+
+Every request gets a line on stderr:
+
+```
+2026/11/20 22:39:43.509706 POST /api/v1/auth/tokens 201 3.035ms user=joshua req=req_3e7c65b70d946138 from=127.0.0.1:52991
+2026/11/20 22:39:43.536521 GET  /api/v1/auth/whoami  401 0.144ms user=- err=invalid_token req=req_db442f39f701c5fc from=127.0.0.1:52994
+```
+
+| Field | What it is |
+|---|---|
+| method + path | What was asked for |
+| status | The HTTP status |
+| duration | How long it took |
+| user | Who was asking — the account the token belongs to, `-` if unknown |
+| err | The platform error code, if the request failed |
+| req | The request id |
+| from | The client's address |
+
+**The request id ties the two sides together.** The client prints it when
+something goes wrong:
+
+```
+tnt auth login: the token was rejected by the platform
+tnt: request_id=req_db442f39f701c5fc
+```
+
+and the same id is in the server's log line, so you can go straight from
+the failure to the request that caused it:
+
+```bash
+tnt auth login --token bad --endpoint $EP   # 客户端报 request_id
+grep req_db442f39f701c5fc /tmp/tnt-server.log   # 服务端日志里是同一行
+```
+
+The log goes to stderr so stdout stays clean for the banner — and for
+piping. `--quiet` turns it off.
+
+**It is the same state file the client uses.** The server and the in-process
+platform are the same platform, so a box created through a running
+`tnt server` shows up in `tnt box list` and the other way round. The state
+is re-read on every request, so both sides stay in step.
+
+**It binds to the loopback address on purpose.** The server hands out tokens
+to anyone who asks, so it should not be reachable from the outside until
+there is a real login flow. `--addr 0.0.0.0:8080` overrides that — don't,
+unless you know what you are doing.
+
+## Commands
+
+```
+tnt auth login [--token <token>]   Log in. Without --token the platform issues a token.
+tnt auth whoami                    Show the account behind the stored token.
+tnt auth logout                    Remove the stored token.
+tnt box create <box> [--fleet <f>] Create a sandbox in a fleet.
+tnt box list                       List the sandboxes you own.
+tnt box delete <box>               Delete a sandbox.
+tnt box port-forward <box> [L:]R   Forward a local port to a port inside the box.
+tnt box ssh-proxy <box> [port]     Proxy SSH into the box (for an sshd ProxyCommand).
+tnt fleet create <name>            Create a fleet.
+tnt fleet list                     List the fleets you can use.
+tnt fleet join <name>              Join a fleet.
+tnt fleet delete <name>            Delete a fleet you own.
+tnt fleet service install|start|stop|status
+                                    Manage the fleet agent service.
+tnt server [--addr <host:port>]    Serve the platform API locally.
+tnt server service install|start|stop|status
+                                    Manage the platform server service.
+tnt version                        Print the version.
+tnt help                           Print the help.
+```
+
+The `tnt fleet …` commands are for **administrators** — see
+[Fleets](#fleets). An ordinary account does not see them in its help, and
+the platform refuses them with `admin_required`.
+
+`tnt box list` prints a table, the way kubectl does:
+
+```
+$ tnt box list
+NAME  ID                STATE  FLEET
+api   box_6dedfb39da73  ready  team
+db    box_f21fda175cb3  ready  team
+web   box_8850a22948ac  ready  team
+```
+
+Only the boxes the current token owns are listed — a box belongs to the
+account that created it. `--json` gives the same list as JSON, for scripts:
+
+```
+$ tnt box list --json
+[
+  {
+    "id": "box_8850a22948ac",
+    "name": "web",
+    "state": "ready",
+    "fleet": "team"
+  }
+]
+```
+
+Port forwarding follows the `kubectl port-forward` syntax:
+
+```
+tnt box port-forward mybox 8080:80   # local 8080 -> remote 80
+tnt box port-forward mybox :80       # local port picked automatically
+tnt box port-forward mybox 9000      # local 9000 -> remote 9000
+```
+
+`ssh-proxy` is meant to go into `~/.ssh/config`:
+
+```
+Host mybox
+  ProxyCommand tnt box ssh-proxy %h %p
+```
+
+Nothing but tunnel bytes may reach stdout in that mode — ssh reads the
+stream and expects the SSH protocol. Every diagnostic goes to stderr.
+
+## Fleets
+
+A **fleet** is a group of sandboxes, and it is the unit of access. Every
+box lives in exactly one fleet, and the platform refuses to create a box
+when the account may use no fleet at all — a box without a home is not a
+box.
+
+The fleet is an **administrator's concept**. An ordinary account never
+sees it, never picks it, and is never told which fleet its box lives in;
+the platform decides, and the account only learns that it may — or may
+not — create boxes.
+
+```
+$ tnt fleet create team
+Fleet team created (id=flt_25671f528c0a)
+
+$ tnt fleet list
+NAME  ID                OWNER   ACCESS  BOXES
+team  flt_25671f528c0a  joshua  owner   1
+```
+
+### The fleet commands are for administrators
+
+Fleets are the platform's administrative layer — they decide who may use
+which sandbox — so `tnt fleet …` is for **administrators** only. Everybody
+else gets *usage rights*, which the administrator hands out.
+
+An administrator is an account whose record says so:
+
+```json
+{
+  "id": "u_d9a41b98",
+  "login": "joshua",
+  "email": "joshua@tnthub.local",
+  "token": "tnt_…",
+  "admin": true
+}
+```
+
+There is no database yet, so the administrator appoints other
+administrators by editing the state file — flipping one field. The change
+takes effect at once: the platform re-reads the file before every
+operation.
+
+The **first account on an empty platform is its administrator** — somebody
+has to be able to create the fleets, and an empty state file appoints
+nobody. Every account after that is an ordinary one until an administrator
+promotes it.
+
+Two things follow from the rule:
+
+- The platform refuses the request with `admin_required` — the authority is
+  the server, not the command line:
+
+  ```
+  $ tnt fleet create theirs
+  tnt fleet create: this command is for administrators only
+  ```
+
+- An ordinary account never sees the commands. They are not in its help:
+
+  ```
+  $ tnt help
+  …
+    tnt box ssh-proxy <box> [port]        Proxy SSH into the box (for sshd ProxyCommand)
+    (administrator commands are not listed here)
+    tnt server [--addr <host:port>]       Serve the platform API locally
+  ```
+
+  `tnt auth whoami` says which you are:
+
+  ```
+  $ tnt auth whoami
+  joshua (administrator)
+  ```
+
+### Who may do what
+
+| Right | Who has it |
+|---|---|
+| Create and delete boxes in the fleet | The owner, the members, everybody when it is public, the accounts on its allow list |
+| Delete the fleet itself | **Only** the owner |
+| Join the fleet (be on its roster) | **Only** the owner — it is your own fleet |
+| Run `tnt fleet …` at all | **Only** administrators |
+| See which fleet a box lives in | **Only** administrators |
+| Choose the fleet for a new box | **Only** administrators |
+
+The accounts that may use a fleet may clear it out — that is what a shared
+place is for — but they can never delete the fleet, and they are never
+administrators.
+
+### Two ways into a fleet, and they never overlap
+
+```
+your own fleet        →  tnt fleet join
+somebody else's fleet →  the owner makes it public, or puts you on its allow list
+```
+
+`join` is a self-service act, so it only makes sense on a fleet you
+created. A fleet somebody else created is a different thing: there you get
+**usage rights** — the right to create and delete boxes in it — and the
+owner hands them over by making the fleet public or by putting your account
+on its allow list.
+
+Usage rights are not membership. An account with usage rights is not on
+the fleet's roster, and it cannot join:
+
+```
+$ tnt fleet join team
+tnt fleet join: fleet_forbidden: fleet "team" is not yours to join — its owner can make it public or add you to its allow list
+```
+
+For the administrator, the `ACCESS` column of `tnt fleet list` says which
+of the two an account has: `owner`, `member` (on the roster), `whitelist`
+(usage rights by name) or `public` (usage rights for everybody).
+
+### Picking a fleet when you create a box
+
+**An ordinary account never chooses.** The fleet is an administrative
+concept: it is not in the help, not in the box list, and not in the box's
+output — the account does not see it and does not pick it. The platform
+puts the box into the **newest** fleet the account may use, which is the
+one an administrator had in mind when the account was given access.
+
+| Situation | What happens |
+|---|---|
+| The account may use no fleet | `no_permission` — `you do not have permission to create boxes — ask an administrator for access` |
+| One fleet, or several | The **newest** one |
+| The account names a fleet with `--fleet` | Refused — `you do not choose a fleet` |
+
+`--fleet` exists for administrators, who do manage fleets:
+
+| Situation | What happens |
+|---|---|
+| An administrator, no `--fleet` | The newest fleet the administrator may use |
+| An administrator names a fleet | That one, if it exists and is usable |
+| An administrator has no fleet | `no_fleet` — `no fleet is available — create one with tnt fleet create` |
+
+The whole thing is decided by the platform, not by the command line: a
+client that asks for something else gets the refusal from the server.
+
+```
+$ tnt box create web                      # ordinary account
+Box web created (id=box_f2a2e4b464dc, state=ready)
+
+$ tnt box list
+NAME  ID                STATE
+web   box_f2a2e4b464dc  ready
+
+$ tnt box create web                      # administrator
+Box web created (id=box_5d1597e67b3b, state=ready, fleet=two)
+
+$ tnt box list
+NAME  ID                STATE  FLEET
+api   box_1bfcf8fad235  ready  one
+web   box_5d1597e67b3b  ready  two
+```
+
+### The administrator edits the state by hand
+
+There is no database yet: the platform's data is one JSON file, and an
+administrator opens it in an editor. The **users** section decides who is
+an administrator:
+
+```json
+{
+  "users": [
+    {
+      "id": "u_d9a41b98",
+      "login": "joshua",
+      "email": "joshua@tnthub.local",
+      "token": "tnt_…",
+      "admin": true
+    }
+  ]
+}
+```
+
+- `admin: true` — the account may run the fleet commands.
+- `admin: false` — an ordinary account: it gets usage rights, nothing
+  more.
+
+The **fleets** section decides who may use which fleet. Three fields
+matter:
+
+```json
+{
+  "id": "flt_25671f528c0a",
+  "name": "team",
+  "owner": "u_d9a41b98",
+  "public": true,
+  "members": [],
+  "allowed_users": ["joshua"],
+  "seq": 3
+}
+```
+
+- `public: true` — everybody gets usage rights in the fleet.
+- `allowed_users` — the accounts on the allow list. An entry is either an
+  account id (`u_…`) or a **login name**, because a login name is what an
+  administrator can read off a ticket.
+- `members` — the roster: the accounts that are *in* the fleet rather than
+  merely allowed to use it. An account id goes here.
+- `seq` — the creation order. The platform puts a new box into the newest
+  fleet an account may use, and `seq` is what "newest" means: no guessing
+  from the clock, no ties. A fleet added to the file by hand has no `seq`,
+  which makes it the oldest — the platform did not create it.
+
+The platform re-reads the file before every operation, so an edit takes
+effect immediately — nothing has to be restarted.
+
+### Joining
+
+`tnt fleet join <name>` puts your account on the roster of a fleet **you
+own**. Joining a fleet you already joined succeeds and changes nothing.
+
+### The fleet agent
+
+A fleet is served by machines. `tnt fleet agent` is the process that joins
+**this** machine to a fleet and keeps checking in; the fleet service runs
+it:
+
+```
+$ tnt fleet service install --fleet team
+Service tnt-fleet installed (unit: /root/.config/tnt/services/tnt-fleet.service)
+
+$ tnt fleet service start
+Service tnt-fleet started (pid=88169, log: /root/.config/tnt/services/tnt-fleet.log)
+```
+
+The agent needs a platform endpoint — it is a separate process, so it
+cannot start a platform inside itself and expect it to stay:
+
+```
+$ tnt fleet service install
+tnt fleet service install: the fleet agent needs a platform endpoint — pass --endpoint or set TNT_BASE_URL
+```
+
+## Services
+
+`tnt server` and the fleet agent are long-running daemons, and both can be
+installed as one.
+
+```
+$ tnt server service install
+Service tnt-server installed (unit: /root/.config/tnt/services/tnt-server.service)
+
+$ tnt server service start
+Service tnt-server started (pid=88149, log: /root/.config/tnt/services/tnt-server.log)
+
+$ tnt server service status
+Service tnt-server is running (pid=88149)
+
+$ tnt server service stop
+Service tnt-server stopped
+```
+
+Installing writes a **real systemd unit** — so it can be handed to systemd
+where there is one:
+
+```ini
+[Unit]
+Description=TNT platform API server
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/tnt server --addr 127.0.0.1:8080
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+The mock runs the daemon itself: `start` launches it detached, writes the
+pid to `tnt-server.pid` and the output to `tnt-server.log`, and `stop`
+asks it to go away. Installing never needs root, and the same commands work
+on a laptop and on a server.
+
+The files live next to the credential file, so `$TNT_CONFIG_DIR` moves
+them:
+
+```
+~/.config/tnt/services/
+├── tnt-server.service   the unit file
+├── tnt-server.json      what was installed
+├── tnt-server.pid       the running process
+└── tnt-server.log       its output
+```
+
+## How a box is reached: TLS + SNI
+
+`tnt` and the gateway talk TLS. The box is identified by the server name in
+the handshake:
+
+```
+SNI = <box-name>.tnthub.app
+```
+
+The gateway sees which box you want before any application data is
+exchanged, so it can route the connection without a session or a second
+round trip. The same connection then carries the user's token, which is how
+the gateway knows who is asking.
+
+Because the box name goes straight into a server name, it has to be a plain
+DNS label — lowercase letters, digits and hyphens. `tnt` rejects anything
+else rather than mangling it, because a mangled name would route to the
+wrong box or to no box at all.
+
+Without `--gateway` the gateway runs in-process, speaking the same scheme,
+so the client code path is identical either way.
+
+## ⚠️ Provisional: the gateway wire protocol
+
+The framing is not final. It is confined to one file so it can be changed
+in one place when the real protocol lands:
+
+```
+client -> gateway:  "TNT/1 port=8080 token=<token>\n"
+gateway -> client:  "TNT/1 200 ok\n"        (optional)
+then raw bytes in both directions
+```
+
+`internal/gateway/frame.go` is the only file that knows about this shape.
+
+The platform API paths are provisional for the same reason — see
+`internal/api/client.go`. `GET /boxes` (the list) is one of them, and the
+client accepts both a bare JSON array and a `{"boxes": […]}` envelope
+because the shape is not settled yet.
+
+`tnt server` implements the same provisional paths, in
+`internal/platform/server.go`. When the real paths land, the client and the
+server change together — that is the whole point of keeping them in one
+file each.
+
+> Do not follow `site/content/docs/reference/cli.md` and
+> `site/content/docs/reference/platform-api.md` when implementing. Those are
+> old drafts (they say so themselves: "provisional"), and the live
+> `https://tnthub.com/api/v1/` returns 404 for every path.
+
+## Output language
+
+**The CLI prints English only.** The feature files are in Chinese, but CLI
+output ends up in logs, CI output and bug reports, where English is the
+lingua franca.
+
+## Global flags
+
+| Flag | Meaning |
+|---|---|
+| `--endpoint <url>` | Platform API base URL. Empty: run a platform in this process |
+| `--gateway <addr>` | Gateway address. Empty: run a gateway in this process |
+| `--token <token>` | Token to use instead of the stored one — `tnt auth` only |
+| `--output <text\|json>` | Output format (default `text`) |
+| `--json` | Shorthand for `--output json` |
+| `--fleet <fleet>` | The fleet for `tnt box create` and for the fleet agent |
+
+There is no `--local` / `--remote` switch any more: the client always talks
+to a server, and the flags say *which* one. Without them it starts the
+platform and the gateway inside its own process.
+
+Server flags (`tnt server` only):
+
+| Flag | Meaning |
+|---|---|
+| `--addr <host:port>` | Listen address (default `127.0.0.1:8080`) |
+| `--state <path>` | State file to serve (default the platform's state file) |
+
+Flags work before or after the command: `tnt --json box create web` and
+`tnt box create web --json` are the same.
+
+Environment:
+
+| Variable | Meaning |
+|---|---|
+| `TNT_CONFIG_DIR` | Directory holding `credentials.json`, `state.json` and `services/` |
+| `TNT_BASE_URL` | Same as `--endpoint` |
+| `TNT_GATEWAY` | Same as `--gateway` |
+| `TNT_TOKEN` | Token to use instead of the stored one |
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Runtime failure (API error, network error, no such box) |
+| 2 | Usage error (unknown command, unknown flag, bad arguments) |
+
+## Credentials and state
+
+```
+$XDG_CONFIG_HOME/tnt/credentials.json    (or ~/.config/tnt/credentials.json)
+$XDG_CONFIG_HOME/tnt/state.json          (or ~/.config/tnt/state.json)
+```
+
+`credentials.json` holds the token and is written with mode 0600. It is the
+client's file.
+
+`state.json` holds the users, the boxes, the fleets and the nodes. It is the
+**server's** file — the client never opens it, it only tells the server
+where it is. An administrator edits it by hand, so every field has a plain
+readable name — including `admin`, which says who may run the fleet
+commands.
+
+## Running the tests
+
+```bash
+cd tnt
+go test ./...              # everything
+go test -v ./...           # scenario-by-scenario output
+go test -v -run TestFeatures ./...   # BDD scenarios only
+```
+
+BDD uses [godog](https://github.com/cucumber/godog). Scenarios live in
+`features/*.feature`, step definitions in `features_test.go`.
+
+Every scenario gets a **real platform server** over its own state file, so
+the CLI makes real HTTP requests over a loopback socket. Nothing is mocked
+on the way out.
+
+Two fakes stand in for the network, and neither is a mock:
+
+- **The platform API** is an `httptest` server. The scenario says what
+  status and body it returns. Used to pin down the client's side of the
+  contract — see `features/api.feature`.
+- **The gateway** is a real TLS server. It completes a real handshake, so
+  the SNI (`<box>.tnthub.app`) and the tunnel bytes are verified end to end.
+
+## Layout
+
+```
+tnt/
+├── main.go                  Entry point (signals + Env assembly)
+├── features/
+│   ├── auth.feature         auth login / whoami / logout
+│   ├── box.feature          box create / list / port-forward / ssh-proxy
+│   ├── boxfleet.feature     box and the fleet it lives in
+│   ├── cli.feature          Global conventions
+│   ├── api.feature          The platform API contract (fake API + fake gateway)
+│   ├── fleet.feature        Fleets: create / list / join / delete / access (administrators)
+│   ├── server.feature       tnt server — the platform over real HTTP
+│   └── service.feature      The server and fleet agent services
+├── features_test.go         godog suite + step definitions + the fakes
+└── internal/
+    ├── api/                 Platform API client (HTTP)
+    ├── cli/                 Command dispatch, auth, box, fleet, server, service
+    ├── credential/          Local token storage
+    ├── gateway/             TLS dialer with SNI + wire framing
+    ├── platform/            The platform: API server + gateway
+    ├── service/             Long-running daemons: unit files, pid files, logs
+    └── store/               The platform's storage (state.json)
+```
+
+### feature 文件怎么分
+
+**按用户可见的行为域分（= 命令组），不按 Go 包分，也不全塞一个文件。**
+
+Gherkin 的最小单位是「功能」不是文件，一个文件放多个功能完全合法。
+`api.feature` 单独一个文件，是因为它测的是另一件事（客户端和平台之间的
+契约），跟命令本身的行为是两种关注点 —— 规格定稿后如果再加命令组，就按组
+加文件。
+
+godog 用 `fs.WalkDir` 递归扫 `features/`，拆成子目录也行，`Paths` 不用改。
+
+## Writing new scenarios
+
+Add a `.feature` file under `features/`, and add the step implementations to
+`initializeScenario` in `features_test.go`.
+
+**Three traps** (all hit while writing this):
+
+1. **步骤正则不能带关键字。** godog 匹配前会把 `假如` / `那么` / `并且` 剥掉，
+   所以正则写 `^输出应该包含 (.*)$`，不是 `^那么 输出应该包含 (.*)$`。
+
+2. **feature 文件要声明方言。** 中文关键字得在文件头写 `# language: zh-CN`，
+   并且用 `功能:` / `场景:` / `背景:`（不是 `Feature:` / `Scenario:`）。
+
+3. **`Strict: true` 必须开。** godog 默认有 undefined 步骤也判过，漏写步骤实现时
+   测试照样全绿。
+
+### 没写步骤实现时会看到什么
+
+godog 会把该补的胶水代码直接打出来，粘进 `initializeScenario` 即可：
+
+```
+You can implement step definitions for undefined steps with these snippets:
+
+func StepDefinitioninition1() error {
+	return godog.ErrPending
+}
+```
+
+（函数名里那个 "inition" 是 godog 上游改名的锅，无害，粘完自己改名。）
+
+## Dependencies
+
+| Package | Purpose |
+|---|---|
+| `github.com/cucumber/godog` | BDD framework (tests only) |
+| `github.com/cucumber/messages` | pulled in by godog |
+
+The runtime has no third-party dependencies — standard library only.
