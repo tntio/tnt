@@ -22,6 +22,9 @@ func statePath(t *testing.T) string {
 }
 
 // createFleet makes a fleet owned by the backend's account.
+//
+// The pool starts empty: a fleet is a pool of machines, and a test that
+// needs a machine says so with addMachine.
 func createFleet(t *testing.T, b *Backend, name string) *api.Fleet {
 	t.Helper()
 	fleet, err := b.CreateFleet(context.Background(), name)
@@ -29,6 +32,14 @@ func createFleet(t *testing.T, b *Backend, name string) *api.Fleet {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
 	return fleet
+}
+
+// addMachine puts a connected machine into a fleet.
+func addMachine(t *testing.T, b *Backend, fleet string) {
+	t.Helper()
+	if _, err := b.RegisterNode(context.Background(), fleet, "web-01"); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
 }
 
 // makeAdmin appoints the account behind a token as an administrator.
@@ -227,6 +238,7 @@ func TestCreateBox_普通用户没有机群时只说没权限(t *testing.T) {
 func TestCreateBox_只有一个机群时直接用它(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
+	addMachine(t, b, "team")
 
 	box, err := b.CreateBox(context.Background(), "web")
 	if err != nil {
@@ -245,6 +257,7 @@ func TestCreateBox_多个机群时选最新的(t *testing.T) {
 	// the first one, so it is the newest.
 	other := secondAdmin(t, store, "tok_other")
 	createFleet(t, other, "theirs")
+	addMachine(t, other, "theirs")
 	otherStore := NewStore(store.path)
 	for i := range otherStore.data.Fleets {
 		if otherStore.data.Fleets[i].Name == "theirs" {
@@ -269,6 +282,7 @@ func TestCreateBox_自己的多个机群也选最新的(t *testing.T) {
 	createFleet(t, b, "one")
 	createFleet(t, b, "two")
 	createFleet(t, b, "three")
+	addMachine(t, b, "three")
 
 	box, err := b.CreateBox(context.Background(), "web")
 	if err != nil {
@@ -282,6 +296,7 @@ func TestCreateBox_自己的多个机群也选最新的(t *testing.T) {
 func TestCreateBox_普通用户看不到机群(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
+	addMachine(t, owner, "team")
 	other := secondUser(t, store, "tok_other")
 
 	// Give the account usage rights, without making it an administrator.
@@ -324,6 +339,7 @@ func TestCreateBox_用不了别人的机群就挑自己的(t *testing.T) {
 
 	other := secondAdmin(t, store, "tok_other")
 	createFleet(t, other, "private")
+	addMachine(t, other, "private")
 
 	// The other account may not use the first fleet, and the platform
 	// does not offer it: the box goes into the newest fleet the account
@@ -344,6 +360,7 @@ func Test白名单里的用户能用机群(t *testing.T) {
 	// The account owns no fleet of its own: the only one it may use is
 	// the one the owner opened up.
 	other := secondAdmin(t, store, "tok_other")
+	addMachine(t, owner, "team")
 
 	// The administrator edits the state by hand: the account goes on the
 	// fleet's allow list.
@@ -377,6 +394,7 @@ func Test白名单也可以用登录名(t *testing.T) {
 	createFleet(t, owner, "team")
 
 	other := secondAdmin(t, store, "tok_other")
+	addMachine(t, owner, "team")
 
 	// An administrator reads the login off a ticket, not an id.
 	otherStore := NewStore(store.path)
@@ -421,9 +439,27 @@ func TestDeleteFleet_只有所有者能删(t *testing.T) {
 	}
 }
 
+func TestDeleteFleet_还有机器时不能删(t *testing.T) {
+	_, b := newFleetBackend(t, "tok_abc")
+	createFleet(t, b, "team")
+	addMachine(t, b, "team")
+
+	// The machines are the fleet's members: a pool with machines in it is
+	// not empty.
+	err := b.DeleteFleet(context.Background(), "team")
+	if err == nil {
+		t.Fatal("a fleet that still has machines should not have been deleted")
+	}
+	fault, _ := api.AsFault(err)
+	if fault == nil || fault.Code != api.CodeFleetNotEmpty {
+		t.Errorf("error = %v, want a fleet_not_empty fault", err)
+	}
+}
+
 func TestDeleteFleet_还有沙箱时不能删(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
+	addMachine(t, b, "team")
 	if _, err := b.CreateBox(context.Background(), "web"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
@@ -545,6 +581,7 @@ func TestListFleets_只列能用的(t *testing.T) {
 func TestDeleteBox_机群里的其他人也能删(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
+	addMachine(t, owner, "team")
 	if _, err := owner.CreateBox(context.Background(), "web"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}

@@ -409,6 +409,7 @@ Usage:
   tnt fleet join <fleet-name>           Join a fleet
   tnt fleet delete <fleet-name>         Delete a fleet you own
   tnt fleet connect [--fleet <fleet>]   Join this machine to a fleet as a node
+  tnt fleet disconnect                  Take this machine out of the fleet
   tnt fleet node                        Hold the node connection open
   tnt fleet service install|start|stop|status
                                          Manage the fleet node service

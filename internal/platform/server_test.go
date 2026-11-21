@@ -62,11 +62,19 @@ func newToken(t *testing.T, s *Server) string {
 }
 
 // newFleet creates a fleet owned by the token and returns its name.
+//
+// The fleet comes with a machine in it: a fleet is a pool of machines, and
+// a box runs on one of them.
 func newFleet(t *testing.T, s *Server, token, name string) string {
 	t.Helper()
 	code, out := do(t, s, http.MethodPost, "/api/v1/fleets", token, `{"name":"`+name+`"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create fleet: status = %d, want 201\nbody: %v", code, out)
+	}
+
+	code, out = do(t, s, http.MethodPost, "/api/v1/fleets/"+name+"/nodes", token, `{"host":"web-01"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("register node: status = %d, want 201\nbody: %v", code, out)
 	}
 	return name
 }

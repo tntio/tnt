@@ -27,6 +27,10 @@ func startTestGateway(t *testing.T) (*Gateway, string, string) {
 	if _, err := backend.CreateFleet(context.Background(), "team"); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
+	// The box runs on a machine in the pool.
+	if _, err := backend.RegisterNode(context.Background(), "team", "web-01"); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
 	if _, err := backend.CreateBox(context.Background(), "web"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}

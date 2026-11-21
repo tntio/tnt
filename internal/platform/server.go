@@ -1,4 +1,4 @@
-// Package platform serves the TNTHUB platform API.
+// Package platform serves the TNTHub platform API.
 //
 // The real platform does not exist yet — https://tnthub.com/api/v1/ answers
 // 404 for every path. This package is a stand-in for it: a local HTTP
@@ -340,6 +340,13 @@ func (s *Server) routeFleet(w http.ResponseWriter, r *http.Request, rest string)
 		s.listNodes(w, r, name)
 	case len(parts) == 2 && parts[1] == "nodes" && r.Method == http.MethodPost:
 		s.registerNode(w, r, name)
+	case len(parts) == 3 && parts[1] == "nodes" && r.Method == http.MethodDelete:
+		host, err := url.PathUnescape(parts[2])
+		if err != nil {
+			writeError(r, w, http.StatusBadRequest, "bad_request", "the machine name is not valid")
+			return
+		}
+		s.removeNode(w, r, name, host)
 	default:
 		writeError(r, w, http.StatusNotFound, "not_found",
 			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
@@ -638,6 +645,27 @@ func (s *Server) joinFleet(w http.ResponseWriter, r *http.Request, name string) 
 		return
 	}
 	writeJSON(w, http.StatusOK, fleet)
+}
+
+// removeNode takes a machine out of a fleet.
+func (s *Server) removeNode(w http.ResponseWriter, r *http.Request, fleet, host string) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	backend := store.NewBackend(s.store, token)
+	if err := backend.RemoveNode(r.Context(), fleet, host); err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"removed": host})
 }
 
 // listNodes answers with the machines serving a fleet.

@@ -19,7 +19,7 @@ import (
 // one: for anybody else `tnt fleet` is an unknown command.
 func runFleet(ctx context.Context, g *globals, args []string, env *Env) int {
 	if len(args) == 0 {
-		fmt.Fprintln(env.Stderr, "tnt fleet: expected a subcommand (create, list, delete, join, connect, node, service)")
+		fmt.Fprintln(env.Stderr, "tnt fleet: expected a subcommand (create, list, delete, join, connect, disconnect, node, service)")
 		return ExitUsage
 	}
 
@@ -40,7 +40,7 @@ func runFleet(ctx context.Context, g *globals, args []string, env *Env) int {
 	rest := args[1:]
 
 	switch sub {
-	case "create", "list", "ls", "delete", "rm", "join", "connect", "node", "service":
+	case "create", "list", "ls", "delete", "rm", "join", "connect", "disconnect", "node", "service":
 	default:
 		fmt.Fprintf(env.Stderr, "tnt fleet: unknown subcommand %q\n", sub)
 		return ExitUsage
@@ -59,6 +59,8 @@ func runFleet(ctx context.Context, g *globals, args []string, env *Env) int {
 		return runService(ctx, g, rest, env, "fleet")
 	case "connect":
 		return fleetConnect(ctx, g, rest, env)
+	case "disconnect":
+		return fleetDisconnect(ctx, g, rest, env)
 	case "node":
 		return fleetNode(ctx, g, rest, env)
 	}
@@ -158,8 +160,10 @@ func fleetList(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitOK
 	}
 
+	// NODES is the size of the pool — the machines serving it — and
+	// BOXES is the work running on them.
 	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tID\tOWNER\tACCESS\tBOXES")
+	fmt.Fprintln(w, "NAME\tID\tOWNER\tACCESS\tNODES\tBOXES")
 	for _, f := range fleets {
 		owner := f.OwnerLogin
 		if owner == "" {
@@ -169,7 +173,7 @@ func fleetList(ctx context.Context, g *globals, args []string, env *Env) int {
 		if access == "" {
 			access = "unknown"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\n", f.Name, f.ID, owner, access, f.Boxes)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%d\n", f.Name, f.ID, owner, access, f.Nodes, f.Boxes)
 	}
 	if err := w.Flush(); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet list: %v\n", err)

@@ -68,6 +68,10 @@ const (
 	CodeFleetExists = "fleet_exists"
 	// CodeFleetNotEmpty means the fleet still holds boxes.
 	CodeFleetNotEmpty = "fleet_not_empty"
+	// CodeNodeNotFound means the machine is not in the fleet.
+	CodeNodeNotFound = "node_not_found"
+	// CodeNoNode means the fleet has no machine to run the box on.
+	CodeNoNode = "no_node"
 	// CodeNoFleet means the caller may use no fleet at all. Only an
 	// administrator ever sees it: an ordinary account is not told that
 	// fleets exist.

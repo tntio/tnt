@@ -1,4 +1,4 @@
-// Package gateway talks to the TNTHUB gateway.
+// Package gateway talks to the TNTHub gateway.
 //
 // The gateway is the way in to a box. The trick that makes it work is TLS
 // SNI: the connection is made to a single gateway address, and the box is

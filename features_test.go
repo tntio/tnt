@@ -400,7 +400,11 @@ func ensureFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fake
 
 	var fleets []api.Fleet
 	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &fleets); err == nil && len(fleets) == 1 {
-		return fleets[0].Name, nil
+		name := fleets[0].Name
+		if err := ensureMachine(st, name); err != nil {
+			return "", err
+		}
+		return name, nil
 	}
 
 	st.mu.Lock()
@@ -415,7 +419,75 @@ func ensureFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fake
 	st.mu.Lock()
 	st.discard = false
 	st.mu.Unlock()
+
+	if err := ensureMachine(st, name); err != nil {
+		return "", err
+	}
 	return name, nil
+}
+
+// ensureMachine puts a machine into the fleet.
+//
+// A fleet is a pool of machines and a box runs on one of them, so a
+// scenario that wants a box needs a pool with a machine in it.
+//
+// The machine is written into the state file the way an operator would:
+// the platform owns that file, and the scenarios that are about the
+// connection itself — node.feature — use the real thing.
+func ensureMachine(st *scenarioState, fleet string) error {
+	st.mu.Lock()
+	st.nodeSeq++
+	seq := st.nodeSeq
+	st.mu.Unlock()
+
+	return editState(st.statePath, func(state *stateFile) {
+		for _, f := range state.Fleets {
+			if f.Name != fleet {
+				continue
+			}
+			for _, n := range state.Nodes {
+				if n.Fleet == f.ID {
+					return // the pool already has a machine
+				}
+			}
+			// The machine is this host: the platform knows a machine by
+			// the fleet and the host name, so the scenarios that use the
+			// real connection land on the same node.
+			host, err := os.Hostname()
+			if err != nil || host == "" {
+				host = fmt.Sprintf("machine-%d", seq)
+			}
+			state.Nodes = append(state.Nodes, store.Node{
+				ID:       fmt.Sprintf("nod_test-%d", seq),
+				Fleet:    f.ID,
+				Host:     host,
+				State:    "ready",
+				LastSeen: time.Now().UTC().Format(time.RFC3339),
+			})
+		}
+	})
+}
+
+// removeMachine takes the machine out of the fleet.
+//
+// It is the operator's move again: the pool is emptied by editing the
+// platform's file.
+func removeMachine(st *scenarioState, fleet string) error {
+	return editState(st.statePath, func(state *stateFile) {
+		for _, f := range state.Fleets {
+			if f.Name != fleet {
+				continue
+			}
+			kept := state.Nodes[:0]
+			for _, n := range state.Nodes {
+				if n.Fleet == f.ID {
+					continue
+				}
+				kept = append(kept, n)
+			}
+			state.Nodes = kept
+		}
+	})
 }
 
 // makeAdmin appoints an account as an administrator.
@@ -471,6 +543,8 @@ type scenarioState struct {
 	// fleetSeq numbers the fleets the harness creates, so every one of
 	// them has its own name.
 	fleetSeq int
+	// nodeSeq numbers the machines the harness puts into a pool.
+	nodeSeq int
 }
 
 // ensureState returns the scenario state, creating it on first use.
@@ -817,6 +891,12 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			st.mu.Lock()
 			st.discard = false
 			st.mu.Unlock()
+
+			// A fleet is a pool of machines: put one in it, or it cannot
+			// take any work.
+			if err := ensureMachine(st, name); err != nil {
+				return ctx, err
+			}
 			return ctx, nil
 		})
 
@@ -1119,6 +1199,37 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
+		sc.Step(`^我创建了空机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// A pool with no machine in it: the fleet is created, but
+			// nothing is serving it yet.
+			st.mu.Lock()
+			st.discard = true
+			st.mu.Unlock()
+			runCLI(ctx, st, "tnt fleet create "+name, apiURL, gw, gwTLS)
+			st.mu.Lock()
+			st.discard = false
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^我给机群 (.*) 加一台机器$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			if err := ensureMachine(st, name); err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我把机器移出机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// The machine leaves the pool: the platform forgets the node.
+			if err := removeMachine(st, name); err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
 		sc.Step(`^我把机器接入机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			// The output would pollute the assertions that follow.
@@ -1214,7 +1325,15 @@ func nodeState(st *scenarioState, fleet string) string {
 // goes over HTTP. A scenario can ask for the fake API instead, which is
 // how the client's side of the contract is pinned down.
 func runCLI(ctx context.Context, st *scenarioState, cmd string, apiURL string, gw *fakeGateway, gwTLS *tls.Config) int {
-	return runCLIWith(ctx, st, cmd, apiURL, gw, gwTLS, true)
+	return runCLIWith(ctx, st, cmd, apiURL, gw, gwTLS, true, false)
+}
+
+// runCLINode runs a command whose output is thrown away.
+//
+// The node daemon runs for the rest of the scenario and says something
+// when it starts; that must not land in the buffers the assertions read.
+func runCLINode(ctx context.Context, st *scenarioState, cmd string, apiURL string, gw *fakeGateway, gwTLS *tls.Config) int {
+	return runCLIWith(ctx, st, cmd, apiURL, gw, gwTLS, true, true)
 }
 
 // runCLIAuto runs one command without an endpoint.
@@ -1222,11 +1341,11 @@ func runCLI(ctx context.Context, st *scenarioState, cmd string, apiURL string, g
 // That is the default way to use tnt: the command starts a platform server
 // in its own process and talks to it over a loopback socket.
 func runCLIAuto(ctx context.Context, st *scenarioState, cmd string) int {
-	return runCLIWith(ctx, st, cmd, "", nil, nil, false)
+	return runCLIWith(ctx, st, cmd, "", nil, nil, false, false)
 }
 
 // runCLIWith is the shared body of the two runners above.
-func runCLIWith(ctx context.Context, st *scenarioState, cmd string, apiURL string, gw *fakeGateway, gwTLS *tls.Config, useEndpoint bool) int {
+func runCLIWith(ctx context.Context, st *scenarioState, cmd string, apiURL string, gw *fakeGateway, gwTLS *tls.Config, useEndpoint bool, quiet bool) int {
 	fields := strings.Fields(cmd)
 	if len(fields) > 0 && fields[0] == "tnt" {
 		fields = fields[1:]
@@ -1255,6 +1374,10 @@ func runCLIWith(ctx context.Context, st *scenarioState, cmd string, apiURL strin
 		Stdin:    strings.NewReader(stdin),
 		Stdout:   &lockedWriter{st: st, to: "stdout"},
 		Stderr:   &lockedWriter{st: st, to: "stderr"},
+	}
+	if quiet {
+		env.Stdout = io.Discard
+		env.Stderr = io.Discard
 	}
 
 	if useEndpoint {

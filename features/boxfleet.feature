@@ -46,6 +46,7 @@
     并且 我创建了机群 mine
     并且 另一个账号创建了机群 theirs
     并且 管理员把机群 theirs 设置成公开
+    并且 我给机群 theirs 加一台机器
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 fleet=theirs

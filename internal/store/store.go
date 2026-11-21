@@ -53,16 +53,22 @@ type User struct {
 
 // Box is a local sandbox record.
 //
-// Every box lives in exactly one fleet, so the record carries the fleet's
-// id. The platform refuses to create a box when the caller may use no
-// fleet at all — a box without a home is not a box.
+// A box is a **workload**: it runs on a machine, and that machine belongs
+// to a fleet. So the record carries both — the fleet it was placed in and
+// the node it runs on.
+//
+// The platform refuses to create a box when the caller may use no fleet at
+// all, or when the fleet has no machine to run it on: a box without a
+// machine is not a box.
 type Box struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	State string `json:"state"`
 	Owner string `json:"owner"`
-	// Fleet is the id of the fleet the box belongs to.
+	// Fleet is the id of the fleet the box was placed in.
 	Fleet string `json:"fleet"`
+	// Node is the id of the machine the box runs on.
+	Node string `json:"node"`
 }
 
 // state is the on-disk shape.
@@ -211,11 +217,14 @@ func (b *Backend) CreateToken(ctx context.Context) (*api.Token, error) {
 
 // CreateBox creates a sandbox owned by the current user.
 //
-// The client does not say which fleet the box belongs to: the platform
-// picks the newest one the account may use. A box without a fleet has
-// nowhere to live, so "no fleet at all" is an error and not a default — and
-// to an ordinary account it is reported as a plain lack of permission,
-// because fleets are not its business.
+// The client says nothing about where the box goes: the platform places
+// it. It picks the fleet — the newest one the account may use — and then
+// the machine inside that fleet the box runs on.
+//
+// Both steps can fail, and both are the platform's business, not the
+// client's: "no fleet at all" and "no machine to run it on" are errors,
+// not defaults. To an ordinary account they are reported as a plain lack
+// of permission, because the fleet is not its business.
 func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
@@ -231,6 +240,11 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 		return nil, err
 	}
 
+	node, err := b.store.pickNode(owner, fleet)
+	if err != nil {
+		return nil, err
+	}
+
 	for _, existing := range b.store.data.Boxes {
 		if existing.Owner == owner.ID && existing.Name == name {
 			return nil, api.NewFault(409, api.CodeBoxExists, "box %q already exists", name)
@@ -242,18 +256,14 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 		return nil, err
 	}
 
-	box := Box{ID: id, Name: name, State: "ready", Owner: owner.ID, Fleet: fleet.ID}
+	box := Box{ID: id, Name: name, State: "ready", Owner: owner.ID, Fleet: fleet.ID, Node: node.ID}
 	b.store.data.Boxes = append(b.store.data.Boxes, box)
 
 	if err := b.store.save(); err != nil {
 		return nil, err
 	}
-	return &api.Box{
-		ID:    box.ID,
-		Name:  box.Name,
-		State: box.State,
-		Fleet: b.store.boxFleet(owner, box.Fleet),
-	}, nil
+	view := b.store.boxView(owner, box)
+	return &view, nil
 }
 
 // DeleteBox deletes a sandbox.
@@ -330,12 +340,7 @@ func (b *Backend) ListBoxes(ctx context.Context) ([]api.Box, error) {
 		if box.Owner != owner.ID {
 			continue
 		}
-		boxes = append(boxes, api.Box{
-			ID:    box.ID,
-			Name:  box.Name,
-			State: box.State,
-			Fleet: b.store.boxFleet(owner, box.Fleet),
-		})
+		boxes = append(boxes, b.store.boxView(owner, box))
 	}
 
 	sort.Slice(boxes, func(i, j int) bool { return boxes[i].Name < boxes[j].Name })

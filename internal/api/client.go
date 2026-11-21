@@ -1,4 +1,4 @@
-// Package api is the HTTP client for the TNTHUB platform API.
+// Package api is the HTTP client for the TNTHub platform API.
 //
 // The platform API lives on the same domain as the site:
 //
@@ -258,8 +258,13 @@ type Box struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	State string `json:"state"`
-	// Fleet is the name of the fleet the box belongs to.
+	// Fleet is the name of the fleet the box was placed in. The platform
+	// tells it to administrators only.
 	Fleet string `json:"fleet,omitempty"`
+	// Node is the id of the machine the box runs on.
+	Node string `json:"node,omitempty"`
+	// NodeHost is the machine's name, which is what a person reads.
+	NodeHost string `json:"node_host,omitempty"`
 }
 
 // ListBoxes returns the boxes that belong to the current account.

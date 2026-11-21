@@ -203,6 +203,12 @@ func (b *Backend) DeleteFleet(ctx context.Context, name string) error {
 			"you are not allowed to delete fleet %q", fleet.Name)
 	}
 
+	// The machines are the fleet's members: a pool with machines in it
+	// is not empty, and the boxes on those machines are still running.
+	if n := b.store.countNodes(fleet.ID); n > 0 {
+		return api.NewFault(409, api.CodeFleetNotEmpty,
+			"fleet %q still has %d machine(s) in it — disconnect them first", fleet.Name, n)
+	}
 	if n := b.store.countBoxes(fleet.ID); n > 0 {
 		return api.NewFault(409, api.CodeFleetNotEmpty,
 			"fleet %q still holds %d box(es) — delete them first", fleet.Name, n)
@@ -405,6 +411,53 @@ func (s *Store) MarkNodeLost(fleetName, host string) error {
 	return nil
 }
 
+// RemoveNode takes a machine out of a fleet.
+//
+// This is how a pool empties: a machine that is not serving anything is
+// not a member of it any more. The boxes that ran on it keep their
+// record — a workload does not vanish because its machine left — but
+// nothing new is placed there.
+func (b *Backend) RemoveNode(ctx context.Context, fleetName, host string) error {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	owner, err := b.store.userForToken(b.token)
+	if err != nil {
+		return err
+	}
+	if err := b.store.requireAdmin(owner); err != nil {
+		return err
+	}
+
+	fleet, ok := b.store.findFleet(fleetName)
+	if !ok {
+		return api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
+	}
+	if fleet.Owner != owner.ID {
+		return api.NewFault(403, api.CodeFleetForbidden,
+			"you are not allowed to change fleet %q", fleet.Name)
+	}
+
+	host = strings.TrimSpace(host)
+	kept := b.store.data.Nodes[:0]
+	found := false
+	for _, node := range b.store.data.Nodes {
+		if node.Fleet == fleet.ID && node.Host == host {
+			found = true
+			continue
+		}
+		kept = append(kept, node)
+	}
+	if !found {
+		return api.NewFault(404, api.CodeNodeNotFound,
+			"no machine %q in fleet %q", host, fleet.Name)
+	}
+	b.store.data.Nodes = kept
+
+	return b.store.save()
+}
+
 // ListNodes returns the machines serving a fleet.
 func (b *Backend) ListNodes(ctx context.Context, fleetName string) ([]api.Node, error) {
 	b.store.mu.Lock()
@@ -477,6 +530,98 @@ func (s *Store) pickFleet(user User) (Fleet, error) {
 	}
 
 	return newest, nil
+}
+
+// pickNode picks the machine a new box runs on.
+//
+// A fleet is a **pool of machines**, and the machines are its members. A
+// box goes on one of the ones that are connected — a machine that is not
+// there cannot run anything — and the least busy one gets it, so a pool of
+// two spreads the work instead of stacking everything on the first.
+//
+// The caller must hold the lock.
+func (s *Store) pickNode(user User, fleet Fleet) (Node, error) {
+	best := Node{}
+	bestBoxes := 0
+	found := false
+
+	for _, node := range s.data.Nodes {
+		if node.Fleet != fleet.ID || node.State != NodeStateReady {
+			continue
+		}
+		boxes := s.boxesOnNode(node.ID)
+		switch {
+		case !found:
+		case boxes < bestBoxes:
+		case boxes == bestBoxes && node.Host < best.Host:
+		default:
+			continue
+		}
+		best = node
+		bestBoxes = boxes
+		found = true
+	}
+
+	if !found {
+		if user.Admin {
+			return Node{}, api.NewFault(409, api.CodeNoNode,
+				"no machine is serving fleet %q — connect one with `tnt fleet connect`", fleet.Name)
+		}
+		// The account is not told about fleets, and the machine is part
+		// of that layer, so the platform says the only thing that
+		// matters to the user: no permission.
+		return Node{}, api.NewFault(403, api.CodeNoPermission,
+			"no machine is available to run the box — ask an administrator for access")
+	}
+	return best, nil
+}
+
+// boxesOnNode counts the boxes running on a machine.
+//
+// The caller must hold the lock.
+func (s *Store) boxesOnNode(nodeID string) int {
+	n := 0
+	for _, box := range s.data.Boxes {
+		if box.Node == nodeID {
+			n++
+		}
+	}
+	return n
+}
+
+// nodeByID looks a machine up by id.
+//
+// The caller must hold the lock.
+func (s *Store) nodeByID(id string) (Node, bool) {
+	for _, node := range s.data.Nodes {
+		if node.ID == id {
+			return node, true
+		}
+	}
+	return Node{}, false
+}
+
+// boxView projects a box for the API.
+//
+// The fleet and the machine are administrative facts: an ordinary account
+// is told neither.
+func (s *Store) boxView(user User, box Box) api.Box {
+	view := api.Box{
+		ID:    box.ID,
+		Name:  box.Name,
+		State: box.State,
+	}
+	if !user.Admin {
+		return view
+	}
+	if fleet, ok := s.fleetByID(box.Fleet); ok {
+		view.Fleet = fleet.Name
+	}
+	if node, ok := s.nodeByID(box.Node); ok {
+		view.Node = node.ID
+		view.NodeHost = node.Host
+	}
+	return view
 }
 
 // fleetAccess says how the user may use the fleet.
@@ -592,23 +737,6 @@ func (s *Store) userByID(id string) (User, bool) {
 		}
 	}
 	return User{}, false
-}
-
-// boxFleet returns the fleet name to show the account that asked.
-//
-// The fleet is an administrative concept: an ordinary account does not see
-// it, does not choose it, and does not need to know which fleet its box
-// lives in. So the platform tells an administrator and stays quiet to
-// everybody else.
-func (s *Store) boxFleet(user User, fleetID string) string {
-	if !user.Admin {
-		return ""
-	}
-	fleet, ok := s.fleetByID(fleetID)
-	if !ok {
-		return ""
-	}
-	return fleet.Name
 }
 
 // nodeView projects a node for the API.

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"tnthub.com/tnt/internal/api"
@@ -79,6 +80,61 @@ func fleetConnect(ctx context.Context, g *globals, args []string, env *Env) int 
 	fmt.Fprintf(env.Stdout, "Connected to fleet %s as node %s (host=%s)\n",
 		fleet.Name, registered.ID, host)
 	fmt.Fprintln(env.Stdout, "Run `tnt fleet node` to hold the connection open.")
+	return ExitOK
+}
+
+// fleetDisconnect takes this machine out of the pool it joined.
+//
+// The machine leaves: the platform forgets the node, and the local record
+// goes away with it. The boxes that ran on it keep their record — a
+// workload does not vanish because its machine left the pool.
+func fleetDisconnect(ctx context.Context, g *globals, args []string, env *Env) int {
+	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt fleet disconnect: %v\n", err)
+		return ExitUsage
+	}
+	if len(args) != 0 {
+		fmt.Fprintln(env.Stderr, "tnt fleet disconnect: expected no arguments")
+		return ExitUsage
+	}
+
+	cfg, err := node.LoadConfig(env.nodePath())
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt fleet disconnect: %v\n", err)
+		return ExitError
+	}
+
+	token, err := tokenFromStore(env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt fleet disconnect: %v\n", err)
+		return ExitError
+	}
+
+	conn, err := g.openPlatform(ctx, env, token)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt fleet disconnect: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+
+	if err := conn.client.RemoveNode(ctx, cfg.Fleet, cfg.Host); err != nil {
+		reportAPIError(env, "tnt fleet disconnect", err)
+		return ExitError
+	}
+
+	if err := node.ClearConfig(env.nodePath()); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt fleet disconnect: %v\n", err)
+		return ExitError
+	}
+
+	if g.output == "json" {
+		return reportJSON(env, map[string]any{
+			"removed": cfg.Host,
+			"fleet":   cfg.Fleet,
+		})
+	}
+
+	fmt.Fprintf(env.Stdout, "Left fleet %s (machine %s)\n", cfg.Fleet, cfg.Host)
 	return ExitOK
 }
 
@@ -205,6 +261,7 @@ func holdNode(ctx context.Context, address string, cfg *node.Config, tlsCfg *tls
 		conn.Close()
 	}()
 
+	fmt.Fprintf(os.Stderr, "DEBUG daemon connected fleet=%s host=%s\n", cfg.Fleet, cfg.Host)
 	br, reply, err := node.Handshake(conn, node.Request{Fleet: cfg.Fleet, Host: cfg.Host})
 	if err != nil {
 		return err

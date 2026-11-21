@@ -1,6 +1,6 @@
 # tnt
 
-TNTHUB platform CLI. Go module, and a repository of its own.
+TNTHub platform CLI. Go module, and a repository of its own.
 
 It used to live inside the site repository (`tnthub.com/`, the Hugo site)
 as `tnt/`. It is split out now: the site is a website and this is a
@@ -200,6 +200,7 @@ tnt fleet list                     List the fleets you can use.
 tnt fleet join <name>              Join a fleet.
 tnt fleet delete <name>            Delete a fleet you own.
 tnt fleet connect [--fleet <f>]     Join this machine to a fleet as a node.
+tnt fleet disconnect                Take this machine out of the fleet.
 tnt fleet node                      Hold the node connection open.
 tnt fleet service install|start|stop|status
                                     Manage the fleet node service.
@@ -264,30 +265,42 @@ stream and expects the SSH protocol. Every diagnostic goes to stderr.
 
 ## Fleets
 
-A **fleet** is a group of sandboxes, and it is the unit of access. Every
-box lives in exactly one fleet, and the platform refuses to create a box
-when the account may use no fleet at all — a box without a home is not a
-box.
+A **fleet** is a pool of **machines**. The machines are its members: they
+join it with `tnt fleet connect`, and they leave it with `tnt fleet
+disconnect`. A sandbox is a workload, and it runs on one of the machines in
+the pool — so a box is placed on a **node**, and the node belongs to a
+fleet.
+
+The fleet is also the unit of access: it decides who may place work on
+those machines. The platform refuses to create a box when the account may
+use no fleet at all, and when the fleet has no machine to run it on.
 
 The fleet is an **administrator's concept**. An ordinary account never
-sees it, never picks it, and is never told which fleet its box lives in;
-the platform decides, and the account only learns that it may — or may
-not — create boxes.
+sees it, never picks it, and is never told which fleet or which machine
+its box landed on; the platform decides both, and the account only learns
+that it may — or may not — create boxes.
 
 ```
 $ tnt fleet create team
 Fleet team created (id=flt_25671f528c0a)
 
+$ tnt fleet connect --fleet team
+Connected to fleet team as node nod_b2b2cc831d3d (host=web-01)
+
 $ tnt fleet list
-NAME  ID                OWNER   ACCESS  BOXES
-team  flt_25671f528c0a  joshua  owner   1
+NAME  ID                OWNER   ACCESS  NODES  BOXES
+team  flt_25671f528c0a  joshua  owner   1      1
 ```
+
+The shape is the one Loop uses: a managed fleet is a pool of nodes, and
+the things that run are placed on a node of that pool.
 
 ### The fleet commands are for administrators
 
-Fleets are the platform's administrative layer — they decide who may use
-which sandbox — so `tnt fleet …` is for **administrators** only. Everybody
-else gets *usage rights*, which the administrator hands out.
+Fleets are the platform's administrative layer — they are pools of
+machines, and they decide who may put work on them — so `tnt fleet …` is
+for **administrators** only. Everybody else gets *usage rights*, which the
+administrator hands out.
 
 An administrator is an account whose record says so:
 
@@ -351,16 +364,17 @@ Two things follow from the rule:
 
 | Right | Who has it |
 |---|---|
-| Create and delete boxes in the fleet | The owner, the members, everybody when it is public, the accounts on its allow list |
+| Put boxes on the fleet's machines | The owner, the members, everybody when it is public, the accounts on its allow list |
 | Delete the fleet itself | **Only** the owner |
 | Join the fleet (be on its roster) | **Only** the owner — it is your own fleet |
 | Run `tnt fleet …` at all | **Only** administrators |
-| See which fleet a box lives in | **Only** administrators |
-| Choose the fleet for a new box | **Only** administrators |
+| See which fleet and which machine a box landed on | **Only** administrators |
+| Choose the fleet or the machine for a new box | **Nobody** — the platform picks |
 
 The accounts that may use a fleet may clear it out — that is what a shared
 place is for — but they can never delete the fleet, and they are never
-administrators.
+administrators. The **machines** in a pool are the owner's business alone:
+who may add one, who may take one out, is decided by the administrator.
 
 ### Two ways into a fleet, and they never overlap
 
@@ -371,9 +385,9 @@ somebody else's fleet →  the owner makes it public, or puts you on its allow l
 
 `join` is a self-service act, so it only makes sense on a fleet you
 created. A fleet somebody else created is a different thing: there you get
-**usage rights** — the right to create and delete boxes in it — and the
-owner hands them over by making the fleet public or by putting your account
-on its allow list.
+**usage rights** — the right to put boxes on its machines — and the owner
+hands them over by making the fleet public or by putting your account on
+its allow list.
 
 Usage rights are not membership. An account with usage rights is not on
 the fleet's roster, and it cannot join:
@@ -387,19 +401,23 @@ For the administrator, the `ACCESS` column of `tnt fleet list` says which
 of the two an account has: `owner`, `member` (on the roster), `whitelist`
 (usage rights by name) or `public` (usage rights for everybody).
 
-### Picking a fleet when you create a box
+### Placing a box: the platform picks the fleet and the machine
 
 **Nobody chooses.** The fleet is not the client's to pick, so `tnt box
 create` has no `--fleet` at all — not for an ordinary account, not for an
-administrator. The platform puts the box into the **newest** fleet the
-account may use, which is the one an administrator had in mind when the
-account was given access.
+administrator. The platform does both steps:
+
+1. the **fleet** — the newest one the account may use, which is the one
+   an administrator had in mind when the account was given access;
+2. the **machine** inside it — a connected node, and the least busy one.
 
 | Situation | What happens |
 |---|---|
 | The account may use no fleet | `no_permission` — `you do not have permission to create boxes — ask an administrator for access` |
 | One fleet, or several | The **newest** one |
 | An administrator has no fleet | `no_fleet` — `no fleet is available — create one with tnt fleet create` |
+| The fleet has no machine | `no_node` — `no machine is serving fleet "team" — connect one with tnt fleet connect` |
+| An ordinary account, no machine | `no_permission` — `no machine is available to run the box — ask an administrator for access` |
 
 The whole thing is decided by the platform, not by the command line: a
 client that names a fleet anyway gets the flag refused before it ever
@@ -409,6 +427,18 @@ ignored — the server picks.
 ```
 $ tnt box create web --fleet two
 tnt box create: --fleet belongs to `tnt fleet connect` and `tnt fleet service install`
+
+$ tnt box create web
+Box web created (id=box_5d1597e67b3b, state=ready, fleet=team, node=web-01)
+```
+
+An administrator sees where the box landed; an ordinary account is told
+neither the fleet nor the machine:
+
+```
+$ tnt box list
+NAME  ID                STATE  FLEET  NODE
+web   box_5d1597e67b3b  ready  team   web-01
 ```
 
 ```
@@ -784,7 +814,9 @@ client's file.
 
 `state.json` holds the users, the boxes, the fleets and the nodes. It is the
 **server's** file — the client never opens it, it only tells the server
-where it is. An administrator edits it by hand, so every field has a plain
+where it is. A **fleet** is a pool of machines and its members are the
+**nodes**; a **box** is a workload that runs on one of those nodes, so its
+record says which node it landed on. An administrator edits it by hand, so every field has a plain
 readable name — including `admin`, which says who may run the fleet
 commands.
 
@@ -831,6 +863,7 @@ tnt/
 │   ├── api.feature          The platform API contract (fake API + fake gateway)
 │   ├── fleet.feature        Fleets: create / list / join / delete / access (administrators)
 │   ├── server.feature       tnt server — the platform over real HTTP
+│   ├── machines.feature     The pool: machines, placement, leaving
 │   ├── node.feature         Joining a fleet: connect and node
 │   └── service.feature      The server, gateway and fleet node services
 ├── features_test.go         godog suite + step definitions + the fakes

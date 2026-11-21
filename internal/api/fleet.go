@@ -185,6 +185,12 @@ func (c *Client) RegisterNode(ctx context.Context, fleet, host string) (*Node, e
 	return &n, nil
 }
 
+// RemoveNode takes a machine out of a fleet.
+func (c *Client) RemoveNode(ctx context.Context, fleet, host string) error {
+	path := fleetPath(pathFleetNodes, fleet) + "/" + url.PathEscape(host)
+	return c.do(ctx, http.MethodDelete, path, nil, nil)
+}
+
 // ListNodes returns the machines serving a fleet.
 func (c *Client) ListNodes(ctx context.Context, fleet string) ([]Node, error) {
 	var raw json.RawMessage

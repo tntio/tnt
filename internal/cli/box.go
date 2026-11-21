@@ -103,37 +103,52 @@ func boxList(ctx context.Context, g *globals, args []string, env *Env) int {
 	// A table, like kubectl: the name is what people read, the id and the
 	// state are what they copy.
 	//
-	// The FLEET column is there when the platform tells us the fleet,
-	// which it only does for an administrator: an ordinary account does
-	// not see the concept at all.
+	// The FLEET and NODE columns are there when the platform tells us
+	// them, which it only does for an administrator: an ordinary account
+	// does not see the concept at all. The node is the machine the box
+	// runs on.
 	showFleet := false
+	showNode := false
 	for _, b := range boxes {
 		if b.Fleet != "" {
 			showFleet = true
-			break
+		}
+		if b.NodeHost != "" {
+			showNode = true
 		}
 	}
 
 	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprint(w, "NAME\tID\tSTATE")
 	if showFleet {
-		fmt.Fprintln(w, "NAME\tID\tSTATE\tFLEET")
-	} else {
-		fmt.Fprintln(w, "NAME\tID\tSTATE")
+		fmt.Fprint(w, "\tFLEET")
 	}
+	if showNode {
+		fmt.Fprint(w, "\tNODE")
+	}
+	fmt.Fprintln(w, "")
+
 	for _, b := range boxes {
 		state := b.State
 		if state == "" {
 			state = "unknown"
 		}
+		fmt.Fprintf(w, "%s\t%s\t%s", b.Name, b.ID, state)
 		if showFleet {
 			fleet := b.Fleet
 			if fleet == "" {
 				fleet = "-"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", b.Name, b.ID, state, fleet)
-			continue
+			fmt.Fprintf(w, "\t%s", fleet)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\n", b.Name, b.ID, state)
+		if showNode {
+			host := b.NodeHost
+			if host == "" {
+				host = "-"
+			}
+			fmt.Fprintf(w, "\t%s", host)
+		}
+		fmt.Fprintln(w, "")
 	}
 	if err := w.Flush(); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box list: %v\n", err)
@@ -243,13 +258,19 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	if state == "" {
 		state = "unknown"
 	}
-	// The platform tells an administrator which fleet the box went into.
-	// An ordinary account is not told: the fleet is not its business.
+	// The platform tells an administrator which fleet the box went into
+	// and which machine it landed on. An ordinary account is told
+	// neither: that layer is not its business.
 	if box.Fleet == "" {
 		fmt.Fprintf(env.Stdout, "Box %s created (id=%s, state=%s)\n", box.Name, box.ID, state)
 		return ExitOK
 	}
-	fmt.Fprintf(env.Stdout, "Box %s created (id=%s, state=%s, fleet=%s)\n", box.Name, box.ID, state, box.Fleet)
+	if box.NodeHost == "" {
+		fmt.Fprintf(env.Stdout, "Box %s created (id=%s, state=%s, fleet=%s)\n", box.Name, box.ID, state, box.Fleet)
+		return ExitOK
+	}
+	fmt.Fprintf(env.Stdout, "Box %s created (id=%s, state=%s, fleet=%s, node=%s)\n",
+		box.Name, box.ID, state, box.Fleet, box.NodeHost)
 	return ExitOK
 }
 

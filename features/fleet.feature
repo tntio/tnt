@@ -43,15 +43,24 @@
   场景: 删除自己创建的机群
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
-    当 我执行 "tnt fleet delete team"
+    当 我把机器移出机群 team
+    并且 我执行 "tnt fleet delete team"
     那么 退出码应该是 0
     并且 输出应该包含 Fleet team deleted
+
+  场景: 机群里还有机器时不能删除
+    假如 我已经登录了 token tok_abc
+    并且 我创建了机群 team
+    当 我执行 "tnt fleet delete team"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 still has
 
   场景: 机群里还有沙箱时不能删除
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
     并且 我已经创建了沙箱 web
-    当 我执行 "tnt fleet delete team"
+    当 我把机器移出机群 team
+    并且 我执行 "tnt fleet delete team"
     那么 退出码应该是 1
     并且 错误输出应该包含 still holds
 

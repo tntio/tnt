@@ -12,10 +12,14 @@ func newTestBackend(t *testing.T) (*Store, *Backend) {
 	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
 	backend := NewBackend(store, "tok_abc")
 
-	// Every box lives in a fleet, so the test account needs one before it
-	// can create anything.
+	// Every box lives in a fleet and runs on a machine in it, so the test
+	// account needs a pool with a machine in it before it can create
+	// anything.
 	if _, err := backend.CreateFleet(context.Background(), "test"); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
+	}
+	if _, err := backend.RegisterNode(context.Background(), "test", "web-01"); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
 	}
 	return store, backend
 }
@@ -161,6 +165,9 @@ func TestBoxByOwner_别的账号看不到(t *testing.T) {
 	if _, err := other.CreateFleet(context.Background(), "theirs"); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
+	if _, err := other.RegisterNode(context.Background(), "theirs", "web-02"); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
 	if _, err := other.CreateBox(context.Background(), "mine"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
@@ -222,6 +229,9 @@ func TestListBoxes_只列自己的(t *testing.T) {
 	other := secondAdmin(t, store, "tok_other")
 	if _, err := other.CreateFleet(context.Background(), "theirs"); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
+	}
+	if _, err := other.RegisterNode(context.Background(), "theirs", "web-02"); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
 	}
 	if _, err := other.CreateBox(context.Background(), "theirs"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
