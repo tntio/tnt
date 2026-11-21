@@ -69,12 +69,14 @@ func startTestGateway(t *testing.T) *testGateway {
 	go gw.Serve(ctx, ln)
 	t.Cleanup(func() { ln.Close() })
 
-	// The machine's side: the box it carries, publishing its port.
-	box, err := sandbox.Listen("web", 22)
-	if err != nil {
-		t.Fatalf("sandbox.Listen failed: %v", err)
+	// The machine's side: the box it carries, publishing its port. The
+	// stand-in sandbox is what a machine runs when it has no container
+	// runtime.
+	stand := sandbox.NewStub()
+	t.Cleanup(func() { stand.Close() })
+	if _, err := stand.Ensure(ctx, "web", 22); err != nil {
+		t.Fatalf("the stand-in sandbox failed: %v", err)
 	}
-	t.Cleanup(func() { box.Close() })
 
 	user, err := db.EnsureUserForToken("tok_abc")
 	if err != nil {
@@ -98,7 +100,12 @@ func startTestGateway(t *testing.T) *testGateway {
 	})
 	publisher.SetGateway(ln.Addr().String())
 	publisher.SetNodeID(publish.Node)
-	if err := publisher.Publish(ctx, publish.ID, publish.Port, box.Addr().String()); err != nil {
+	// The address is a resolver, because a box that was restarted has
+	// another address and the machine is asked again.
+	resolver := func(ctx context.Context, refresh bool) (string, error) {
+		return stand.Ensure(ctx, "web", publish.Port)
+	}
+	if err := publisher.Publish(ctx, publish.ID, publish.Port, resolver); err != nil {
 		t.Fatalf("publisher.Publish failed: %v", err)
 	}
 	t.Cleanup(publisher.Close)

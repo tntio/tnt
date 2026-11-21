@@ -202,3 +202,32 @@ func TestListPublishes_箱子不存在(t *testing.T) {
 		t.Errorf("error = %v, want a box_not_found fault", err)
 	}
 }
+
+func TestDeleteBox_箱子没了入口也没了(t *testing.T) {
+	backend := setupPublish(t)
+	ctx := context.Background()
+
+	publish, err := backend.CreatePublish(ctx, "web", 22)
+	if err != nil {
+		t.Fatalf("CreatePublish failed: %v", err)
+	}
+
+	deleted, gone, err := backend.DeleteBox(ctx, "web")
+	if err != nil {
+		t.Fatalf("DeleteBox failed: %v", err)
+	}
+	if deleted.Name != "web" {
+		t.Errorf("the deleted box is %q, want %q", deleted.Name, "web")
+	}
+
+	// The machine has to be told about the ports it was publishing
+	// before they go, so it can stop publishing them.
+	if len(gone) != 1 || gone[0].ID != publish.ID {
+		t.Fatalf("the publishes that went are %v, want the one that was open", gone)
+	}
+
+	// And the name leads nowhere afterwards.
+	if _, ok := backend.store.FindPublish(publish.ID); ok {
+		t.Error("the publish is still there after the box was deleted")
+	}
+}

@@ -132,6 +132,11 @@ type globals struct {
 	fleet string
 	// fleetSet records whether --fleet was given.
 	fleetSet bool
+	// sandbox says how a machine runs its boxes: "auto" (the default),
+	// "podman" or "stub".
+	sandbox string
+	// fleetDir is where a machine keeps the rootfs and the boxes.
+	fleetDir string
 
 	rest    []string
 	unknown []string
@@ -228,6 +233,23 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 			}
 			g.fleet = v
 			g.fleetSet = true
+		case "--sandbox":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			switch v {
+			case "auto", "podman", "stub":
+			default:
+				return nil, fmt.Errorf("--sandbox must be auto, podman or stub, got %q", v)
+			}
+			g.sandbox = v
+		case "--fleet-dir":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			g.fleetDir = v
 		default:
 			g.unknown = append(g.unknown, arg)
 		}
@@ -430,6 +452,8 @@ Server flags (tnt server and tnt gateway only):
 		fmt.Fprint(w, `
 Fleet flags:
   --fleet <fleet>        The fleet this machine joins ("tnt fleet connect")
+  --fleet-dir <dir>      Where the machine keeps the rootfs and the boxes
+  --sandbox <mode>       How the machine runs its boxes: auto, podman or stub
 `)
 	}
 	fmt.Fprint(w, `
@@ -443,5 +467,7 @@ Environment:
   TNT_BASE_URL           Same as --endpoint
   TNT_GATEWAY            Same as --gateway
   TNT_TOKEN              Token to use instead of the stored one
+  TNT_FLEET_DIR          Same as --fleet-dir
+  TNT_PODMAN             The podman CLI to use (default "podman" on PATH)
 `)
 }

@@ -528,7 +528,7 @@ func TestDeleteBox_机群里的其他人也能删(t *testing.T) {
 
 	// An ordinary account that is not on the member list may not touch
 	// the fleet.
-	if err := other.DeleteBox(context.Background(), "web"); err == nil {
+	if _, _, err := other.DeleteBox(context.Background(), "web"); err == nil {
 		t.Fatal("deleting a box in a fleet the account cannot use should have been refused")
 	}
 
@@ -549,7 +549,7 @@ func TestDeleteBox_机群里的其他人也能删(t *testing.T) {
 		t.Fatalf("save failed: %v", err)
 	}
 
-	if err := other.DeleteBox(context.Background(), "web"); err != nil {
+	if _, _, err := other.DeleteBox(context.Background(), "web"); err != nil {
 		t.Fatalf("DeleteBox failed: %v", err)
 	}
 }

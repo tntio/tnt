@@ -242,7 +242,9 @@ func (e *e2e) joinFleet() {
 func (e *e2e) runNode() {
 	e.t.Helper()
 
-	lines, log := e.start("fleet node", "fleet", "node", "--endpoint", e.endpoint)
+	// The stand-in sandbox stands in for the containers: the journey is
+	// about the protocol, and the podman sandbox needs a Linux machine.
+	lines, log := e.start("fleet node", "fleet", "node", "--endpoint", e.endpoint, "--sandbox", "stub")
 	e.nodeLog = log
 
 	banner := waitLines(e.t, lines, []string{"serving fleet team"}, e2eTimeout)["serving fleet team"]

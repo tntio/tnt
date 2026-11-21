@@ -34,7 +34,7 @@
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
     并且 我把机器接入机群 team
-    当 我启动 "tnt fleet node"
+    当 我启动 "tnt fleet node --sandbox stub"
     那么 机群 team 里的节点状态应该是 ready
     当 我停止它
 
@@ -42,20 +42,20 @@
     假如 我已经登录了 token tok_abc
     并且 我创建了机群 team
     并且 我把机器接入机群 team
-    当 我启动 "tnt fleet node"
+    当 我启动 "tnt fleet node --sandbox stub"
     并且 机群 team 里的节点状态应该是 ready
     当 我停止它
     那么 机群 team 里的节点状态应该是 lost
 
   场景: 节点命令需要一个平台地址
     假如 我已经登录了 token tok_abc
-    当 我用自动启动的平台执行 "tnt fleet node"
+    当 我用自动启动的平台执行 "tnt fleet node --sandbox stub"
     那么 退出码应该是 2
     并且 错误输出应该包含 needs a platform endpoint
 
   场景: 没入网的机器不能当节点
     假如 我已经登录了 token tok_abc
-    当 我执行 "tnt fleet node"
+    当 我执行 "tnt fleet node --sandbox stub"
     那么 退出码应该是 1
     并且 错误输出应该包含 not connected to a fleet
 

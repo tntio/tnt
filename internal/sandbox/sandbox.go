@@ -1,101 +1,115 @@
-// Package sandbox stands in for the workload a box runs.
+// Package sandbox runs the workload a box carries.
 //
-// In a real deployment the box is a container on the machine, and the
-// machine publishes the container's port to the gateway. There is no
-// container runtime here, so the machine starts a listener that behaves
-// like one: port 22 echoes — a fake sshd — and any other port answers
-// with a small HTTP response.
+// A box is a container on the machine that holds it. The machine
+// materializes the fleet's rootfs for the box, starts it, and says how to
+// reach the box's ports.
 //
-// It says so in the answer. This is a stand-in, and pretending otherwise
-// would be a lie the reader cannot check.
+// **The box's first process is the rootfs's own init.** /sbin/init runs as
+// PID 1, always. A rootfs without one is refused: there is no second shape
+// of box, and a container whose PID 1 is a sleep is not a machine — it is
+// a process pretending to be one.
+//
+// **How the machine reaches a box.** The container is on the runtime's
+// bridge and has an address of its own, and the machine dials that address
+// directly. Nothing is published, nothing is forwarded, and no host port is
+// spent: a port becomes reachable the moment the client asks for it, and
+// the container does not change when it does.
+//
+// That is what a rootful podman on Linux does, and it is the only shape
+// this sandbox has. A rootless runtime cannot be reached that way — its
+// network lives in a namespace of its own — so the sandbox refuses one
+// rather than pretend.
 package sandbox
 
 import (
-	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
-	"net"
 	"strings"
-	"time"
 )
 
-// Listen opens a listener that behaves like a box serving the given port.
+// Sandbox is the machine's half of a box.
 //
-// The port is the one the box publishes, and it decides how the listener
-// answers. The listener binds a loopback port of its own — the box's port
-// is what the client asks for, not what the machine happens to be able to
-// bind.
-func Listen(box string, port int) (net.Listener, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, fmt.Errorf("listen for the sandbox: %w", err)
-	}
+// It is what the node talks to when the platform asks for a box's port to
+// be reachable: the sandbox makes the box runnable and says where to reach
+// it.
+type Sandbox interface {
+	// Ensure makes sure the box runs and that its port can be reached,
+	// and returns the address the machine dials to reach that port.
+	//
+	// It is called again for every connection that goes into the box, so
+	// it has to be cheap once the box is up.
+	Ensure(ctx context.Context, box string, port int) (string, error)
 
-	go serve(ln, box, port)
-	return ln, nil
+	// Refresh forgets what the machine knows about a box, so that the next
+	// Ensure looks at the runtime again.
+	//
+	// It is what happens when the address the machine had stopped
+	// working: the box was restarted, and it has another address now.
+	Refresh(box string)
+
+	// Remove stops the box and takes its files away.
+	Remove(ctx context.Context, box string) error
 }
 
-// serve accepts connections until the listener goes away.
-func serve(ln net.Listener, box string, port int) {
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		go handle(conn, box, port)
-	}
+// initBinary is the container's PID 1: the rootfs's own init.
+const initBinary = "/sbin/init"
+
+// containerPrefix is what every container this sandbox starts is called.
+const containerPrefix = "tnt-"
+
+// containerName is the container's name for a box.
+//
+// The name is derived from the box's, and it carries a hash of it: two
+// boxes whose names differ only in punctuation must not land on the same
+// container.
+func containerName(box string) string {
+	return containerPrefix + sanitize(box) + "-" + shortHash(box)
 }
 
-// handle serves one connection.
-func handle(conn net.Conn, box string, port int) {
-	defer conn.Close()
-
-	if port == 22 {
-		echo(conn)
-		return
-	}
-	serveHTTP(conn, box, port)
+// boxDir is the directory a box keeps its files in.
+//
+// The name is sanitized for the filesystem, and it carries the same hash,
+// so two boxes never share a directory.
+func boxDir(box string) string {
+	return sanitize(box) + "-" + shortHash(box)
 }
 
-// echo mirrors everything back, which is what a fake sshd would do.
-func echo(conn net.Conn) {
-	buf := make([]byte, 32*1024)
-	for {
-		n, err := conn.Read(buf)
-		if n > 0 {
-			if _, werr := conn.Write(buf[:n]); werr != nil {
-				return
-			}
-		}
-		if err != nil {
-			return
+// sanitize replaces the characters a container name or a directory name
+// cannot hold, keeping the result readable.
+func sanitize(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('-')
 		}
 	}
+	cleaned := strings.Trim(b.String(), "-.")
+	if cleaned == "" {
+		cleaned = "box"
+	}
+	return cleaned
 }
 
-// serveHTTP answers with a small HTTP response describing the box.
-func serveHTTP(conn net.Conn, box string, port int) {
-	// Read the request line, then whatever headers follow. A client may
-	// send a bare request line with no newline and no headers, so the
-	// reads have deadlines — waiting for a blank line that never comes
-	// would hang the connection.
-	conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	br := bufio.NewReader(conn)
-	first, err := br.ReadString('\n')
-	if err != nil && first == "" {
-		return
-	}
+// shortHash is a short, stable digest of a string.
+//
+// It is not a secret and does not have to be: it only has to tell two
+// names apart.
+func shortHash(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])[:8]
+}
 
-	conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-	for {
-		line, err := br.ReadString('\n')
-		if err != nil || strings.TrimSpace(line) == "" {
-			break
-		}
+// checkPort refuses a port that is not a port.
+func checkPort(port int) error {
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("%d is not a port", port)
 	}
-	conn.SetReadDeadline(time.Time{})
-
-	body := fmt.Sprintf("TNT local box %q (simulated) on port %d\n", box, port)
-	resp := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-		len(body), body)
-	conn.Write([]byte(resp))
+	return nil
 }

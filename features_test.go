@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -784,6 +785,70 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			// tokens it issued.
 			if _, err := store.NewStore(st.statePath).EnsureUserForToken(token); err != nil {
 				return ctx, err
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我准备好了没有 init 的 rootfs$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// A rootfs without an init: the box's first process would
+			// have nothing to be.
+			root := filepath.Join(st.credDir, "fleet", "rootfs")
+			if err := os.MkdirAll(filepath.Join(root, "sbin"), 0o755); err != nil {
+				return ctx, err
+			}
+			if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+				return ctx, err
+			}
+			if err := os.WriteFile(filepath.Join(root, "bin", "busybox"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我准备好了有 init 的 rootfs$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// A rootfs with an init in it: the box's first process is
+			// the rootfs's own /sbin/init, and it is a link into the
+			// guest, the way a real one is.
+			root := filepath.Join(st.credDir, "fleet", "rootfs")
+			if err := os.MkdirAll(filepath.Join(root, "sbin"), 0o755); err != nil {
+				return ctx, err
+			}
+			if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+				return ctx, err
+			}
+			if err := os.WriteFile(filepath.Join(root, "bin", "busybox"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+				return ctx, err
+			}
+			if err := os.Symlink("/bin/busybox", filepath.Join(root, "sbin", "init")); err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^机群节点只在 Linux 上跑$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// A fleet node runs its boxes in containers, and that needs
+			// Linux. On Linux the node starts; elsewhere it says why it
+			// cannot, and that is what is checked here.
+			if runtime.GOOS == "linux" {
+				return ctx, nil
+			}
+
+			runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			code := runCLI(runCtx, st, "tnt fleet node --sandbox podman --fleet-dir "+filepath.Join(st.credDir, "fleet"), apiURL, gw, gwTLS)
+			st.mu.Lock()
+			st.exitCode = code
+			st.done = true
+			st.mu.Unlock()
+
+			if code == 0 {
+				return ctx, fmt.Errorf("the node started on %s, but a fleet node needs Linux", runtime.GOOS)
+			}
+			if !strings.Contains(st.errOut(), "Linux") {
+				return ctx, fmt.Errorf("the error does not say what is wrong: %q", st.errOut())
 			}
 			return ctx, nil
 		})

@@ -7,6 +7,7 @@ import (
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/node"
+	"tnthub.com/tnt/internal/sandbox"
 )
 
 // fleetConnect joins this machine to a fleet.
@@ -175,6 +176,17 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 
+	// The sandbox is the machine's half of a box: it runs them and says
+	// where to reach them. It is settled before anything else, because
+	// a machine that cannot run boxes is no use to anybody — and the
+	// operator should hear about it now, not after a fleet's worth of
+	// setup.
+	boxes, err := nodeSandbox(ctx, g, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
+		return ExitError
+	}
+
 	cfg, err := node.LoadConfig(env.nodePath())
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
@@ -210,6 +222,7 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 		URL:           url,
 		Token:         token,
 		Publisher:     node.NewPublisher(certificate.TLSConfig),
+		Sandbox:       boxes,
 		Fleet:         cfg.Fleet,
 		Host:          cfg.Host,
 		Hostname:      cfg.Host,
@@ -222,6 +235,7 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 
 	fmt.Fprintf(env.Stdout, "node %s serving fleet %s, control %s\n",
 		cfg.Host, cfg.Fleet, url)
+	fmt.Fprintf(env.Stdout, "boxes run in %s\n", sandboxName(boxes))
 
 	if err := client.Run(ctx); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
@@ -275,4 +289,15 @@ func (e *Env) nodePath() string {
 		return e.NodePath
 	}
 	return node.DefaultConfigPath()
+}
+
+// sandboxName says how the boxes are run.
+//
+// The stand-in is a simulation, and the banner says so: a machine that
+// looks like it is serving boxes but is not must not pass for one.
+func sandboxName(box sandbox.Sandbox) string {
+	if _, ok := box.(*sandbox.Stub); ok {
+		return "the stand-in sandbox (a simulation, not containers)"
+	}
+	return "podman containers"
 }

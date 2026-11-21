@@ -648,10 +648,23 @@ func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, name string) 
 	}
 
 	backend := store.NewBackend(s.store, token)
-	if err := backend.DeleteBox(r.Context(), name); err != nil {
+	box, publishes, err := backend.DeleteBox(r.Context(), name)
+	if err != nil {
 		writeFault(r, w, err)
 		return
 	}
+
+	// The machine that carried the box takes it away: a deleted box
+	// leaves no container and no files behind. The ports it was
+	// publishing stop being published first — a name that leads to a box
+	// that is gone leads nowhere.
+	for _, publish := range publishes {
+		s.hub.Unassign(publish.Node, publish.ID)
+	}
+	if box.Node != "" {
+		s.hub.Remove(box.Node, box.Name)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": name})
 }
 

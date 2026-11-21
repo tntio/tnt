@@ -1,0 +1,205 @@
+package sandbox
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// tempRootfs makes a rootfs with an init in it.
+//
+// The init is a symlink to a busybox, the way a real one is: the box's
+// first process is the rootfs's own /sbin/init, and it is a link into the
+// guest.
+func tempRootfs(t *testing.T, init bool) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "sbin"), 0o755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+	// A file with the execute bits, so the copy has a mode to keep.
+	busybox := filepath.Join(dir, "bin", "busybox")
+	if err := os.WriteFile(busybox, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	if init {
+		if err := os.Symlink("/bin/busybox", filepath.Join(dir, "sbin", "init")); err != nil {
+			t.Fatalf("Symlink failed: %v", err)
+		}
+	}
+	return dir
+}
+
+func TestCheckInit_没有init的rootfs不能用(t *testing.T) {
+	dir := tempRootfs(t, false)
+
+	err := checkInit(dir)
+	if err == nil {
+		t.Fatal("a rootfs without an init should have been refused")
+	}
+	if !strings.Contains(err.Error(), "/sbin/init") {
+		t.Errorf("the error does not say what is missing: %v", err)
+	}
+}
+
+func TestCheckInit_有init的rootfs可以用(t *testing.T) {
+	dir := tempRootfs(t, true)
+
+	if err := checkInit(dir); err != nil {
+		t.Fatalf("checkInit failed: %v", err)
+	}
+}
+
+func TestRootfsArch_认得镜像里的链接(t *testing.T) {
+	dir := tempRootfs(t, true)
+
+	// The init is a script here, not an ELF binary: there is no
+	// architecture to report, and saying so is better than guessing.
+	arch, err := rootfsArch(dir)
+	if err != nil {
+		t.Fatalf("rootfsArch failed: %v", err)
+	}
+	if arch != "" {
+		t.Errorf("arch = %q, want nothing for a script", arch)
+	}
+}
+
+func TestMaterialize_只拷一次(t *testing.T) {
+	template := tempRootfs(t, true)
+	boxes := t.TempDir()
+	dest := filepath.Join(boxes, "web", "rootfs")
+
+	if err := materialize(template, dest); err != nil {
+		t.Fatalf("materialize failed: %v", err)
+	}
+
+	// The link is the link: the box's init has to be the same symlink
+	// pointing at the same busybox.
+	link, err := os.Readlink(filepath.Join(dest, "sbin", "init"))
+	if err != nil {
+		t.Fatalf("the init is not a symlink: %v", err)
+	}
+	if link != "/bin/busybox" {
+		t.Errorf("the init points at %q, want %q", link, "/bin/busybox")
+	}
+
+	// The mode is kept: a busybox without the execute bits cannot boot.
+	info, err := os.Stat(filepath.Join(dest, "bin", "busybox"))
+	if err != nil {
+		t.Fatalf("Stat failed: %v", err)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		t.Errorf("the mode is %v, want the execute bits kept", info.Mode().Perm())
+	}
+
+	// The box's own files are its own: a second materialization leaves
+	// them alone.
+	marker := filepath.Join(dest, "mine")
+	if err := os.WriteFile(marker, []byte("hello"), 0o644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	if err := materialize(template, dest); err != nil {
+		t.Fatalf("the second materialize failed: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the box's own file is gone: %v", err)
+	}
+}
+
+func TestMaterialize_拷贝是完整的(t *testing.T) {
+	template := tempRootfs(t, true)
+	if err := os.MkdirAll(filepath.Join(template, "etc", "apk"), 0o755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(template, "etc", "apk", "installed"), []byte("busybox\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	dest := filepath.Join(t.TempDir(), "rootfs")
+	if err := materialize(template, dest); err != nil {
+		t.Fatalf("materialize failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dest, "etc", "apk", "installed"))
+	if err != nil {
+		t.Fatalf("the file did not come across: %v", err)
+	}
+	if string(raw) != "busybox\n" {
+		t.Errorf("the file says %q", raw)
+	}
+}
+
+func TestRunArgv_一号进程是rootfs自己的init(t *testing.T) {
+	argv := runArgv("tnt-web-1234abcd", "/srv/tnt/boxes/web/rootfs", 2, 512)
+
+	joined := strings.Join(argv, " ")
+	if !strings.Contains(joined, "--rootfs /srv/tnt/boxes/web/rootfs") {
+		t.Errorf("the rootfs is not in the command: %s", joined)
+	}
+	if !strings.HasSuffix(joined, " "+initBinary) {
+		t.Errorf("the command does not end with the init: %s", joined)
+	}
+	if !strings.Contains(joined, "--network bridge") {
+		t.Errorf("the box is not on the bridge: %s", joined)
+	}
+	if !strings.Contains(joined, "--cpus=2") || !strings.Contains(joined, "--memory=512m") {
+		t.Errorf("the limits are not in the command: %s", joined)
+	}
+}
+
+func TestContainerName_两个箱子不是一个容器(t *testing.T) {
+	first := containerName("web")
+	second := containerName("web-2")
+
+	if first == second {
+		t.Errorf("two boxes share the container name %q", first)
+	}
+	if !strings.HasPrefix(first, containerPrefix) {
+		t.Errorf("the name %q does not start with %q", first, containerPrefix)
+	}
+	// The name has to survive podman: no spaces, no slashes.
+	if strings.ContainsAny(first, " /\\") {
+		t.Errorf("the name %q is not usable", first)
+	}
+}
+
+func TestStub_假箱子会回答(t *testing.T) {
+	stub := NewStub()
+	defer stub.Close()
+
+	address, err := stub.Ensure(context.Background(), "web", 8080)
+	if err != nil {
+		t.Fatalf("Ensure failed: %v", err)
+	}
+	if !strings.HasPrefix(address, "127.0.0.1:") {
+		t.Errorf("the address %q is not on the loopback", address)
+	}
+
+	// The same box and port give the same address: the stand-in is
+	// standing in for a box, and a box does not move.
+	again, err := stub.Ensure(context.Background(), "web", 8080)
+	if err != nil {
+		t.Fatalf("Ensure failed: %v", err)
+	}
+	if again != address {
+		t.Errorf("the address moved: %q then %q", address, again)
+	}
+
+	// A removed box is gone.
+	if err := stub.Remove(context.Background(), "web"); err != nil {
+		t.Fatalf("Remove failed: %v", err)
+	}
+}
+
+func TestHostArch_是这台机器的架构(t *testing.T) {
+	if hostArch() != runtime.GOARCH {
+		t.Errorf("hostArch = %q, want %q", hostArch(), runtime.GOARCH)
+	}
+}

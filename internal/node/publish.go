@@ -80,11 +80,20 @@ type Publisher struct {
 	published map[string]publishedPort
 }
 
+// LocalResolver gives the address to dial for a published port.
+//
+// refresh asks the machine to look at the box again: it is what the
+// publisher does when the address it had stopped working. A box that was
+// restarted has another address, and the machine is the only one that can
+// say what it is.
+type LocalResolver func(ctx context.Context, refresh bool) (string, error)
+
 // publishedPort is what a publish offers: a port and the local endpoint
 // it reaches.
 type publishedPort struct {
-	port  int
-	local string
+	port int
+	// local gives the address to dial, right now.
+	local LocalResolver
 }
 
 // controlConn is the machine's control connection to the gateway.
@@ -138,7 +147,11 @@ func (p *Publisher) machineID() string {
 //
 // The registration lives on a control connection that stays open: it is
 // how the gateway asks for a work connection when a client comes in.
-func (p *Publisher) Publish(ctx context.Context, id string, port int, local string) error {
+//
+// The local endpoint is not a fixed string but a resolver: the box's
+// address can move — the box was restarted — and the machine is asked
+// again when that happens.
+func (p *Publisher) Publish(ctx context.Context, id string, port int, local LocalResolver) error {
 	p.mu.Lock()
 	p.published[id] = publishedPort{port: port, local: local}
 	p.mu.Unlock()
@@ -181,7 +194,7 @@ func (p *Publisher) register(ctx context.Context, id string, port int) error {
 		go old.conn.Close()
 	}
 	p.controls[id] = control
-	local := ""
+	local := LocalResolver(nil)
 	if p, ok := p.published[id]; ok {
 		local = p.local
 	}
@@ -222,7 +235,7 @@ func (p *Publisher) Close() {
 //
 // A control connection that drops is opened again: a published port that
 // stops being published is a port that quietly stops working.
-func (p *Publisher) serve(ctx context.Context, control *controlConn, id, local string) {
+func (p *Publisher) serve(ctx context.Context, control *controlConn, id string, local LocalResolver) {
 	for {
 		line, err := control.br.ReadString('\n')
 		if err != nil {
@@ -263,7 +276,7 @@ func (p *Publisher) serve(ctx context.Context, control *controlConn, id, local s
 //
 // The gateway is waiting for it: it asked over the control connection and
 // will not answer the client until this arrives.
-func (p *Publisher) openWork(ctx context.Context, publishID, workID, local string) {
+func (p *Publisher) openWork(ctx context.Context, publishID, workID string, local LocalResolver) {
 	addr := p.gatewayAddress()
 	if addr == "" {
 		return
@@ -293,7 +306,8 @@ func (p *Publisher) openWork(ctx context.Context, publishID, workID, local strin
 	if dialLocal == nil {
 		dialLocal = (&net.Dialer{}).DialContext
 	}
-	localConn, err := dialLocal(ctx, "tcp", local)
+
+	localConn, err := p.dialLocal(ctx, dialLocal, local)
 	if err != nil {
 		conn.Close()
 		return
@@ -317,6 +331,32 @@ func (p *Publisher) openWork(ctx context.Context, publishID, workID, local strin
 	wg.Wait()
 	conn.Close()
 	localConn.Close()
+}
+
+// dialLocal opens the connection into the box.
+//
+// The address is asked for again when the first attempt fails: the box may
+// have been restarted, and it has another address now. The machine is the
+// only one that knows.
+func (p *Publisher) dialLocal(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), local LocalResolver) (net.Conn, error) {
+	if local == nil {
+		return nil, fmt.Errorf("the publish has no address to dial")
+	}
+
+	address, err := local(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := dial(ctx, "tcp", address)
+	if err == nil {
+		return conn, nil
+	}
+
+	address, refreshErr := local(ctx, true)
+	if refreshErr != nil {
+		return nil, err
+	}
+	return dial(ctx, "tcp", address)
 }
 
 // dial opens a TLS connection to the gateway.

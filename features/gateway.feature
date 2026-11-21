@@ -22,7 +22,7 @@
     并且 我把机器接入机群 team
     并且 我启动真网关
     并且 网关已经报出自己的地址
-    并且 我启动 "tnt fleet node"
+    并且 我启动 "tnt fleet node --sandbox stub"
     并且 节点已经连上平台
     当 我清空输出
     并且 我执行 "tnt box create mybox"
@@ -41,7 +41,7 @@
     并且 我把机器接入机群 team
     并且 我启动真网关
     并且 网关已经报出自己的地址
-    并且 我启动 "tnt fleet node"
+    并且 我启动 "tnt fleet node --sandbox stub"
     并且 节点已经连上平台
     当 我清空输出
     并且 我执行 "tnt box create mybox"

@@ -237,7 +237,9 @@ tnt fleet join <name>              Put yourself on a fleet's member list.
 tnt fleet delete <name>            Delete a fleet you own.
 tnt fleet connect [--fleet <f>]     Join this machine to a fleet as a node.
 tnt fleet disconnect                Take this machine out of the fleet.
-tnt fleet node                      Hold the node connection open.
+tnt fleet node [--fleet-dir <dir>]  Hold the node connection open.
+                                    --sandbox auto|podman|stub says how the
+                                    boxes are run (auto: containers).
 tnt fleet service install|start|stop|status
                                     Manage the fleet node service.
 tnt server [--addr <host:port>]    Serve the platform API locally.
@@ -639,6 +641,61 @@ A machine holds two links, and they do different jobs:
 | control | the platform, over WebSocket | who I am, what to publish |
 | data | the gateway, over mTLS | the clients' bytes |
 
+### The boxes are containers
+
+A box is a container on the machine that carries it. The machine makes
+one out of the fleet's rootfs, boots it, and dials it directly.
+
+**The box's first process is the rootfs's own init.** `/sbin/init` runs as
+PID 1, always. A rootfs without one is refused:
+
+```
+$ tnt fleet node --sandbox podman --fleet-dir /srv/tnt/fleet
+tnt fleet node: the rootfs /srv/tnt/fleet/rootfs has no /sbin/init — a box boots its own init as PID 1
+```
+
+There is no fallback. A container whose PID 1 is a sleep is a process
+pretending to be a machine, and a box is a machine.
+
+**The machine dials the box; nothing is published.** The container sits
+on podman's bridge and has an address of its own, and the machine
+connects to that address. Nothing is forwarded, no host port is spent,
+and a port becomes reachable the moment a client asks for it: the box
+does not change when another port of it is wanted.
+
+**A fleet node is a Linux machine.** The podman sandbox needs Linux and a
+**rootful** podman — a rootless runtime keeps its network in a namespace
+of its own, and the machine cannot route into it. Both are checked before
+the node starts, and both say what is wrong.
+
+The fleet directory holds the rootfs every box is made from:
+
+```
+/srv/tnt/fleet/
+├── rootfs/            the template — the fleet's rootfs
+└── boxes/
+    └── web/           one box: its own copy of the rootfs
+        └── rootfs/
+```
+
+The rootfs is copied once, when the box is first made. After that the
+box's files are its own: a template that changes does not reach into a
+box that is already running. A deleted box takes its files with it.
+
+The rootfs has to be built for the machine's architecture. One made for
+another one runs under emulation — it works, and it is slow enough to be
+useless — so the machine says so instead of letting it be found out
+through a tunnel that takes seconds to open:
+
+```
+tnt fleet node: the rootfs /srv/tnt/fleet/rootfs is built for x86_64, and this machine is arm64 — make a rootfs for this architecture
+```
+
+**The stand-in.** `--sandbox stub` runs a stand-in instead of containers:
+port 22 echoes, and any other port answers with a small HTTP response
+that says it is a simulation. It is what the tests use, and it is a
+development tool — not a box.
+
 ### Publishing a port: the machine's half of the gateway
 
 The gateway does not simulate a box, and it does not dial the machine:
@@ -943,6 +1000,8 @@ lingua franca.
 | `--output <text\|json>` | Output format (default `text`) |
 | `--json` | Shorthand for `--output json` |
 | `--fleet <fleet>` | The fleet this machine joins (`tnt fleet connect`) |
+| `--fleet-dir <dir>` | Where a machine keeps the rootfs and the boxes (default `$TNT_FLEET_DIR`) |
+| `--sandbox <auto\|podman\|stub>` | How a machine runs its boxes: containers, or the stand-in (default `auto`) |
 
 There is no `--local` / `--remote` switch any more: the client always talks
 to a server, and the flags say *which* one. Without them it starts the
@@ -968,6 +1027,8 @@ Environment:
 | `TNT_BASE_URL` | Same as `--endpoint` |
 | `TNT_GATEWAY` | Same as `--gateway` |
 | `TNT_TOKEN` | Token to use instead of the stored one |
+| `TNT_FLEET_DIR` | Same as `--fleet-dir` |
+| `TNT_PODMAN` | The podman CLI to use (default `podman` on PATH) |
 
 ## Exit codes
 
@@ -1047,6 +1108,24 @@ the sandbox, leave the fleet. The bytes really travel: HTTP to the
 platform, TLS to the gateway, with the certificate the platform issued.
 
 It is slow, so `go test -short` skips it.
+
+### The podman sandbox
+
+`internal/sandbox` has two implementations: the **podman** sandbox, which
+runs a box in a container, and the **stand-in**, which pretends. The
+stand-in is what the scenarios and the end-to-end test use — they are
+about the protocol, not about containers.
+
+The podman sandbox has a test of its own, and it needs a real rootfs and a
+rootful podman, so it is skipped when either is missing:
+
+```bash
+TNT_TEST_ROOTFS=/srv/tnt/fleet/rootfs go test -run TestPodman ./internal/sandbox/
+```
+
+It checks the things that are easy to get wrong: that the box's first
+process is the rootfs's own init, that a second port does not restart the
+box, and that a deleted box leaves no container behind.
 
 ### The spec is checked against the server
 

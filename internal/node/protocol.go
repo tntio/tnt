@@ -17,6 +17,7 @@
 //	platform -> node:  {"type":"assign","id":"pub-x","box":"web","port":80}
 //	node -> platform:  {"type":"published","id":"pub-x"}
 //	platform -> node:  {"type":"unassign","id":"pub-x"}
+//	platform -> node:  {"type":"remove","box":"web"}
 //	platform -> node:  {"type":"ping"}
 //	node -> platform:  {"type":"pong"}
 //
@@ -50,6 +51,8 @@ const (
 	TypePublished = "published"
 	// TypeUnassign tells the node to stop publishing.
 	TypeUnassign = "unassign"
+	// TypeRemove tells the node to take a box away.
+	TypeRemove = "remove"
 	// TypePing and TypePong keep the connection honest.
 	TypePing = "ping"
 	TypePong = "pong"

@@ -177,6 +177,25 @@ func (h *NodeHub) Unassign(nodeID, publishID string) {
 	conn.write(raw)
 }
 
+// Remove tells a machine to take a box away.
+//
+// A deleted box leaves nothing behind on the machine that carried it: the
+// container stops and the box's files go with it.
+func (h *NodeHub) Remove(nodeID, box string) {
+	h.mu.Lock()
+	conn, ok := h.nodes[nodeID]
+	h.mu.Unlock()
+	if !ok {
+		return
+	}
+
+	raw, err := node.Encode(node.Message{Type: node.TypeRemove, Box: box})
+	if err != nil {
+		return
+	}
+	conn.write(raw)
+}
+
 // ServeHTTP serves one machine's control connection.
 //
 // The connection is upgraded to a WebSocket, the machine says hello, and

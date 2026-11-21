@@ -3,9 +3,8 @@ package node
 import (
 	"context"
 	"fmt"
-	"net"
+	"io"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -32,6 +31,10 @@ type Client struct {
 	// Publisher opens the tunnels the platform asks for.
 	Publisher *Publisher
 
+	// Sandbox runs the boxes this machine carries. It is what makes a
+	// box runnable and says where to reach it.
+	Sandbox sandbox.Sandbox
+
 	// Fleet and Host say which fleet this machine serves.
 	Fleet string
 	Host  string
@@ -48,9 +51,6 @@ type Client struct {
 
 	// Logf writes a line to the log. nil means no logging.
 	Logf func(format string, args ...any)
-
-	mu        sync.Mutex
-	listeners map[string]net.Listener
 }
 
 // Run holds the control connection open, until the context is cancelled.
@@ -151,6 +151,8 @@ func (c *Client) session(ctx context.Context) error {
 			c.assign(ctx, conn, msg)
 		case TypeUnassign:
 			c.unassign(msg)
+		case TypeRemove:
+			c.removeBox(ctx, msg)
 		case TypePing:
 			c.reply(conn, Message{Type: TypePong})
 		default:
@@ -161,29 +163,36 @@ func (c *Client) session(ctx context.Context) error {
 
 // assign publishes a port, and says whether it worked.
 //
-// The machine's own side of the port is a stand-in for the box that runs
-// here: in a real deployment it would be the container's port.
+// The box is the machine's own: the platform says which box and which
+// port, and the machine makes the box runnable and says where to reach
+// it.
+//
+// The address is not a fixed string. A box that was restarted has another
+// address, so the machine is asked again whenever a connection into the
+// box fails.
 func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) {
-	ln, err := sandbox.Listen(msg.Box, msg.Port)
-	if err != nil {
-		c.logf("could not open the local side of %s:%d: %v", msg.Box, msg.Port, err)
+	if c.Sandbox == nil {
+		err := "this machine has no sandbox to run boxes in"
+		c.logf("could not publish %s:%d: %s", msg.Box, msg.Port, err)
+		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err})
+		return
+	}
+
+	resolver := func(ctx context.Context, refresh bool) (string, error) {
+		if refresh {
+			c.Sandbox.Refresh(msg.Box)
+		}
+		return c.Sandbox.Ensure(ctx, msg.Box, msg.Port)
+	}
+
+	if _, err := resolver(ctx, false); err != nil {
+		c.logf("could not run the box %s: %v", msg.Box, err)
 		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
 		return
 	}
 
-	c.mu.Lock()
-	if c.listeners == nil {
-		c.listeners = map[string]net.Listener{}
-	}
-	if old, ok := c.listeners[msg.ID]; ok {
-		old.Close()
-	}
-	c.listeners[msg.ID] = ln
-	c.mu.Unlock()
-
-	if err := c.Publisher.Publish(ctx, msg.ID, msg.Port, ln.Addr().String()); err != nil {
+	if err := c.Publisher.Publish(ctx, msg.ID, msg.Port, resolver); err != nil {
 		c.logf("could not publish %s:%d: %v", msg.Box, msg.Port, err)
-		ln.Close()
 		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
 		return
 	}
@@ -193,16 +202,26 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 }
 
 // unassign stops publishing a port.
+//
+// The box keeps running: a client that goes away does not take the box
+// with it.
 func (c *Client) unassign(msg Message) {
 	c.Publisher.Unpublish(msg.ID)
+}
 
-	c.mu.Lock()
-	ln, ok := c.listeners[msg.ID]
-	delete(c.listeners, msg.ID)
-	c.mu.Unlock()
-	if ok {
-		ln.Close()
+// removeBox takes a box away.
+//
+// The platform says so when a box is deleted: the machine stops the box
+// and takes its files away with it.
+func (c *Client) removeBox(ctx context.Context, msg Message) {
+	if c.Sandbox == nil {
+		return
 	}
+	if err := c.Sandbox.Remove(ctx, msg.Box); err != nil {
+		c.logf("could not take the box %s away: %v", msg.Box, err)
+		return
+	}
+	c.logf("removed the box %s", msg.Box)
 }
 
 // reply sends one frame back to the platform.
@@ -215,17 +234,19 @@ func (c *Client) reply(conn *websocket.Conn, msg Message) {
 }
 
 // Close closes everything the machine holds open.
+//
+// The boxes keep running: they are containers, and a machine that loses
+// its control connection has not lost its work.
 func (c *Client) Close() {
 	if c.Publisher != nil {
 		c.Publisher.Close()
 	}
 
-	c.mu.Lock()
-	listeners := c.listeners
-	c.listeners = map[string]net.Listener{}
-	c.mu.Unlock()
-	for _, ln := range listeners {
-		ln.Close()
+	// A stand-in sandbox holds its listeners in this process, and they
+	// go with it. A podman sandbox has nothing to close: its containers
+	// are the boxes, and they stay up.
+	if closer, ok := c.Sandbox.(io.Closer); ok {
+		closer.Close()
 	}
 }
 

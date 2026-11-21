@@ -291,17 +291,21 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 
 // DeleteBox deletes a sandbox.
 //
+// It returns the box that was deleted and the publishes that led to it:
+// the machine that carried the box has to stop publishing those ports,
+// and the box's container and files go with it.
+//
 // The owner may always delete their own box. Everybody else needs access
 // to the fleet the box lives in — that is the whole point of a fleet: it
 // is a shared place, and the accounts that may use it may clear it out.
-func (b *Backend) DeleteBox(ctx context.Context, name string) error {
+func (b *Backend) DeleteBox(ctx context.Context, name string) (Box, []Publish, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
 	owner, err := b.store.userForToken(b.token)
 	if err != nil {
-		return err
+		return Box{}, nil, err
 	}
 
 	idx := -1
@@ -330,9 +334,10 @@ func (b *Backend) DeleteBox(ctx context.Context, name string) error {
 		}
 	}
 	if idx < 0 {
-		return api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", name)
+		return Box{}, nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", name)
 	}
 
+	deleted := b.store.data.Boxes[idx]
 	kept := b.store.data.Boxes[:0]
 	for i, box := range b.store.data.Boxes {
 		if i != idx {
@@ -341,7 +346,24 @@ func (b *Backend) DeleteBox(ctx context.Context, name string) error {
 	}
 	b.store.data.Boxes = kept
 
-	return b.store.save()
+	// A deleted box leaves no publish behind: a name that leads to a box
+	// that is gone leads nowhere. The machine is told about them before
+	// they go, so it can stop publishing them.
+	gone := []Publish{}
+	keptPublishes := b.store.data.Publishes[:0]
+	for _, publish := range b.store.data.Publishes {
+		if publish.Box == deleted.ID {
+			gone = append(gone, publish)
+			continue
+		}
+		keptPublishes = append(keptPublishes, publish)
+	}
+	b.store.data.Publishes = keptPublishes
+
+	if err := b.store.save(); err != nil {
+		return Box{}, nil, err
+	}
+	return deleted, gone, nil
 }
 
 // ListBoxes returns the boxes owned by the current account.

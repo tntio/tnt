@@ -36,6 +36,7 @@ import (
 	"tnthub.com/tnt/internal/node"
 	"tnthub.com/tnt/internal/pki"
 	"tnthub.com/tnt/internal/platform"
+	"tnthub.com/tnt/internal/sandbox"
 )
 
 // specDoc is the part of the OpenAPI document this test reads.
@@ -463,8 +464,11 @@ func startNode(t *testing.T, base, token, fleet, host string) {
 		URL:       url,
 		Token:     token,
 		Publisher: publisher,
-		Fleet:     fleet,
-		Host:      host,
+		// The stand-in sandbox stands in for the containers: this test
+		// is about the platform's HTTP surface, not about podman.
+		Sandbox: sandbox.NewStub(),
+		Fleet:   fleet,
+		Host:    host,
 	}
 	t.Cleanup(client.Close)
 	go client.Run(ctx)
