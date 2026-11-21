@@ -12,6 +12,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/sandbox"
 )
 
@@ -287,13 +288,17 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 
 	if _, err := resolver(ctx, false); err != nil {
 		c.logf("could not run the box %s: %v", msg.Box, err)
+		// The box could not be started. The platform is told, so the
+		// box's state says what happened and not only that it is not
+		// running.
+		c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
 		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
 		return
 	}
 
 	// The box is running: the platform is told, so it knows the box
 	// is awake.
-	c.ReportState(msg.BoxID, BoxStateReady)
+	c.ReportState(msg.BoxID, api.BoxStateRunning, "the box came up")
 
 	if err := c.Publisher.Publish(ctx, msg.ID, msg.BoxID, msg.Port, resolver); err != nil {
 		c.logf("could not publish %s:%d: %v", msg.Box, msg.Port, err)
@@ -381,28 +386,22 @@ func (c *Client) releaseBox(msg Message) {
 			c.logf("could not let the box %s go: %v", name, err)
 			return
 		}
+		// The box is asleep here. It runs on another machine now.
+		c.ReportState(box, api.BoxStateSuspend, "the box runs on another machine now")
 		c.logf("let the box %s go — it runs on another machine now", name)
 	}()
 }
 
-// The states a box is in.
-//
-// The machine says them, and the platform keeps them: a box that
-// nobody is using is asleep, and a sleeping box has to be woken before
-// it can be reached.
-const (
-	// BoxStateReady means the box is running.
-	BoxStateReady = "ready"
-	// BoxStateStopped means the box is asleep: its container is
-	// stopped, its files are kept, and the next connection wakes it.
-	BoxStateStopped = "stopped"
-)
-
 // ReportState tells the platform what state a box is in.
 //
-// The machine knows: it is the one running the box, and the one that
-// puts it to sleep.
-func (c *Client) ReportState(box, state string) {
+// The states a box is in live in the api package: they are what the
+// platform says out loud — running, suspend or error. The machine says
+// them, and the platform keeps them: a box that nobody is using is
+// asleep, and a sleeping box has to be woken before it can be reached.
+//
+// The message says why, when there is a why: what went wrong, or what
+// the box did. The platform writes it down with the event.
+func (c *Client) ReportState(box, state, message string) {
 	if strings.TrimSpace(box) == "" || strings.TrimSpace(state) == "" {
 		return
 	}
@@ -414,7 +413,7 @@ func (c *Client) ReportState(box, state string) {
 		return
 	}
 
-	raw, err := Encode(Message{Type: TypeState, BoxID: box, State: state})
+	raw, err := Encode(Message{Type: TypeState, BoxID: box, State: state, Message: message})
 	if err != nil {
 		return
 	}

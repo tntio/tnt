@@ -185,7 +185,7 @@ func TestCreateBox(t *testing.T) {
 		r.Body.Read(buf)
 		gotBody = string(buf)
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"id":"box_1","name":"web","state":"ready"}`))
+		w.Write([]byte(`{"id":"box_1","name":"web","state":"suspend"}`))
 	}))
 	defer srv.Close()
 
@@ -207,8 +207,8 @@ func TestCreateBox(t *testing.T) {
 	if !strings.Contains(gotBody, `"name":"web"`) {
 		t.Errorf("body = %q, want it to carry the name", gotBody)
 	}
-	if box.ID != "box_1" || box.Name != "web" || box.State != "ready" {
-		t.Errorf("box = %+v, want id=box_1 name=web state=ready", box)
+	if box.ID != "box_1" || box.Name != "web" || box.State != "suspend" {
+		t.Errorf("box = %+v, want id=box_1 name=web state=suspend", box)
 	}
 }
 
@@ -219,7 +219,7 @@ func TestListBoxes(t *testing.T) {
 		gotPath = r.URL.Path
 		gotAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"boxes":[{"id":"box_1","name":"web","state":"ready"}]}`))
+		w.Write([]byte(`{"boxes":[{"id":"box_1","name":"web","state":"suspend"}]}`))
 	}))
 	defer srv.Close()
 
@@ -241,8 +241,8 @@ func TestListBoxes(t *testing.T) {
 	if len(boxes) != 1 {
 		t.Fatalf("got %d boxes, want 1", len(boxes))
 	}
-	if boxes[0].ID != "box_1" || boxes[0].Name != "web" || boxes[0].State != "ready" {
-		t.Errorf("box = %+v, want id=box_1 name=web state=ready", boxes[0])
+	if boxes[0].ID != "box_1" || boxes[0].Name != "web" || boxes[0].State != "suspend" {
+		t.Errorf("box = %+v, want id=box_1 name=web state=suspend", boxes[0])
 	}
 }
 
@@ -254,9 +254,9 @@ func TestListBoxes_接受多种响应形状(t *testing.T) {
 		body string
 		want int
 	}{
-		{"数组", `[{"id":"box_1","name":"web","state":"ready"}]`, 1},
-		{"boxes 信封", `{"boxes":[{"id":"box_1","name":"web","state":"ready"}]}`, 1},
-		{"items 信封", `{"items":[{"id":"box_1","name":"web","state":"ready"}]}`, 1},
+		{"数组", `[{"id":"box_1","name":"web","state":"suspend"}]`, 1},
+		{"boxes 信封", `{"boxes":[{"id":"box_1","name":"web","state":"suspend"}]}`, 1},
+		{"items 信封", `{"items":[{"id":"box_1","name":"web","state":"suspend"}]}`, 1},
 		{"空数组", `[]`, 0},
 		{"空信封", `{"boxes":[]}`, 0},
 		{"空响应", ``, 0},

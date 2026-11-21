@@ -161,9 +161,9 @@ func TestPlaceBox_机器还在就不动(t *testing.T) {
 	}
 }
 
-// TestSetBoxState_箱子的状态记下来了 is the machine telling the platform
+// TestReportState_箱子的状态记下来了 is the machine telling the platform
 // that a box went to sleep.
-func TestSetBoxState_箱子的状态记下来了(t *testing.T) {
+func TestReportState_箱子的状态记下来了(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	createFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -173,8 +173,8 @@ func TestSetBoxState_箱子的状态记下来了(t *testing.T) {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
-	if err := store.SetBoxState(box.ID, BoxStateStopped); err != nil {
-		t.Fatalf("SetBoxState failed: %v", err)
+	if err := store.ReportState(box.Node, box.ID, api.BoxStateSuspend, "the box fell asleep"); err != nil {
+		t.Fatalf("ReportState failed: %v", err)
 	}
 
 	store.mu.Lock()
@@ -182,8 +182,8 @@ func TestSetBoxState_箱子的状态记下来了(t *testing.T) {
 	state := store.data.Boxes[0].State
 	store.mu.Unlock()
 
-	if state != BoxStateStopped {
-		t.Errorf("the box is %q, want %q", state, BoxStateStopped)
+	if state != api.BoxStateSuspend {
+		t.Errorf("the box is %q, want %q", state, api.BoxStateSuspend)
 	}
 }
 

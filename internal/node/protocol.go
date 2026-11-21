@@ -18,7 +18,7 @@
 //	node -> platform:  {"type":"published","id":"pub-x"}
 //	platform -> node:  {"type":"unassign","id":"pub-x"}
 //	platform -> node:  {"type":"remove","box_id":"box_y","box":"web"}
-//	node -> platform:  {"type":"state","box_id":"box_y","state":"stopped"}
+//	node -> platform:  {"type":"state","box_id":"box_y","state":"suspend"}
 //	platform -> node:  {"type":"release","box_id":"box_y","box":"web"}
 //	platform -> node:  {"type":"ping"}
 //	node -> platform:  {"type":"pong"}
@@ -145,6 +145,9 @@ type Message struct {
 
 	// state: what state the box is in.
 	State string `json:"state,omitempty"`
+	// state: why, when there is a why. What went wrong, or what the
+	// box did. The platform writes it down with the event.
+	Message string `json:"message,omitempty"`
 
 	// published: what went wrong, if anything.
 	Error string `json:"error,omitempty"`

@@ -119,11 +119,11 @@ $ tnt auth login --endpoint http://127.0.0.1:8080/api/v1
 Logged in as joshua
 
 $ tnt box create web --endpoint http://127.0.0.1:8080/api/v1
-Box web created (id=box_04bf35178985, state=ready)
+Box web created (id=box_04bf35178985, state=suspend)
 
 $ tnt box list --endpoint http://127.0.0.1:8080/api/v1
 NAME  ID                STATE
-web   box_04bf35178985  ready
+web   box_04bf35178985  suspend
 ```
 
 The endpoints it serves:
@@ -137,6 +137,7 @@ The endpoints it serves:
 | `GET` | `/api/v1/boxes` | The boxes the token owns |
 | `POST` | `/api/v1/boxes` | Create a box |
 | `DELETE` | `/api/v1/boxes/<name>` | Delete a box |
+| `GET` | `/api/v1/boxes/<name>/events` | What happened to a box, newest first |
 | `GET` | `/api/v1/boxes/<name>/publishes` | The open publishes on a box |
 | `POST` | `/api/v1/boxes/<name>/publishes` | Open a way into a port of a box |
 | `DELETE` | `/api/v1/boxes/<name>/publishes/<id>` | Close a publish |
@@ -229,6 +230,7 @@ tnt auth logout                    Revoke the certificates and remove the stored
 tnt box create <box>                Create a sandbox (the platform picks the fleet).
 tnt box list                       List the sandboxes you own.
 tnt box delete <box>               Delete a sandbox.
+tnt box events <box>               Show what happened to a sandbox, newest first.
 tnt box port-forward <box> [L:]R   Forward a local port to a port inside the box.
 tnt box ssh-proxy <box> [port]     Proxy SSH into the box (for an sshd ProxyCommand).
 tnt fleet create <name>            Create a fleet. --idle-minutes <n> says
@@ -271,9 +273,9 @@ build does not have. The platform refuses the underlying requests with
 ```
 $ tnt box list
 NAME  ID                STATE  FLEET
-api   box_6dedfb39da73  ready  team
-db    box_f21fda175cb3  ready  team
-web   box_8850a22948ac  ready  team
+api   box_6dedfb39da73  suspend  team
+db    box_f21fda175cb3  running  team
+web   box_8850a22948ac  error  team
 ```
 
 Only the boxes the current token owns are listed — a box belongs to the
@@ -285,10 +287,40 @@ $ tnt box list --json
   {
     "id": "box_8850a22948ac",
     "name": "web",
-    "state": "ready",
+    "state": "error",
     "fleet": "team"
   }
 ]
+```
+
+The state says where the box is, and there are only three answers:
+
+| State | What it means |
+|---|---|
+| `running` | The box is running. |
+| `suspend` | The box is asleep: its container is gone, its files are kept, and the next connection wakes it. |
+| `error` | The box could not be started. It is asleep like a suspended box, and the reason is in its events. |
+
+A new box is `suspend`: it has never run. The first connection wakes it,
+and it becomes `running` — or `error`, if it did not come up.
+
+`tnt box events` says how the box got there, newest first:
+
+```
+$ tnt box events web
+WHEN                 KIND     MESSAGE
+2026-11-21T20:04:12Z running  the box came up
+2026-11-21T20:03:41Z suspend  the box fell asleep — nobody used it for 5m0s
+2026-11-21T19:58:02Z created  the box was created
+```
+
+Ten events are kept, and ten are shown. The reason a box is in error is
+in there too:
+
+```
+$ tnt box events web
+WHEN                 KIND     MESSAGE
+2026-11-21T20:04:12Z error    the box "tnt-box_…" did not come up: it exited with code 1 and said: the box cannot boot: this init gives up
 ```
 
 Port forwarding follows the `kubectl port-forward` syntax:
@@ -548,7 +580,7 @@ $ tnt box create web --fleet two
 tnt box create: --fleet belongs to `tnt fleet connect` and `tnt fleet service install`
 
 $ tnt box create web
-Box web created (id=box_5d1597e67b3b, state=ready, fleet=team, node=web-01)
+Box web created (id=box_5d1597e67b3b, state=suspend, fleet=team, node=web-01)
 ```
 
 An administrator sees where the box landed; an ordinary account is told
@@ -557,24 +589,24 @@ neither the fleet nor the machine:
 ```
 $ tnt box list
 NAME  ID                STATE  FLEET  NODE
-web   box_5d1597e67b3b  ready  team   web-01
+web   box_5d1597e67b3b  suspend  team   web-01
 ```
 
 ```
 $ tnt box create web                      # ordinary account
-Box web created (id=box_f2a2e4b464dc, state=ready)
+Box web created (id=box_f2a2e4b464dc, state=suspend)
 
 $ tnt box list
 NAME  ID                STATE
-web   box_f2a2e4b464dc  ready
+web   box_f2a2e4b464dc  suspend
 
 $ tnt box create web                      # administrator
-Box web created (id=box_5d1597e67b3b, state=ready, fleet=two)
+Box web created (id=box_5d1597e67b3b, state=suspend, fleet=two)
 
 $ tnt box list
 NAME  ID                STATE  FLEET
-api   box_1bfcf8fad235  ready  one
-web   box_5d1597e67b3b  ready  two
+api   box_1bfcf8fad235  suspend  one
+web   box_5d1597e67b3b  suspend  two
 ```
 
 ### The administrator edits the state by hand
@@ -666,6 +698,32 @@ The **nodes** section says which machines serve the fleet:
 
 The platform re-reads the file before every operation, so an edit takes
 effect immediately — nothing has to be restarted.
+
+The **boxes** section is where a box's state lives, and the events that
+say how it got there:
+
+```json
+{
+  "id": "box_04bf35178985",
+  "name": "web",
+  "state": "error",
+  "owner": "u_6f54e07c",
+  "fleet": "flt_25671f528c0a",
+  "node": "nod_b2b2cc831d3d",
+  "events": [
+    {
+      "at": "2026-11-21T09:14:02Z",
+      "kind": "error",
+      "message": "the box cannot boot: this init gives up"
+    }
+  ]
+}
+```
+
+- `state` — `running`, `suspend` or `error`. The machine says which, and
+  the platform keeps the answer.
+- `events` — the last ten things that happened to the box, oldest first.
+  The platform writes one line whenever the state changes.
 
 ### Joining
 
@@ -843,13 +901,24 @@ they are, and the container is made anew, because the runtime takes
 containers away when they exit. Waking a machine is a boot, not a
 resume: stopping the box kills its init and everything under it, so
 there is nothing to pick up where it left off. The platform is told, so
-`tnt box list` says `stopped` rather than pretending the box is
+`tnt box list` says `suspend` rather than pretending the box is
 running.
 
 ```
 $ tnt box list
 NAME  ID                STATE    FLEET  NODE
-web   box_1e0d89508cfb  stopped  team   192.168.127.2
+web   box_1e0d89508cfb  suspend  team   192.168.127.2
+```
+
+The machine says why it put the box to sleep, and the platform writes it
+down with the rest of the box's history:
+
+```
+$ tnt box events web
+WHEN                 KIND     MESSAGE
+2026-11-21T20:04:12Z suspend  the box fell asleep — nobody used it for 5m0s
+2026-11-21T19:58:02Z running  the box came up
+2026-11-21T19:57:40Z created  the box was created
 ```
 
 A fleet that says nothing about idleness has boxes that never sleep:
@@ -1166,14 +1235,15 @@ then the bytes of that one client
 {"type":"unassign","id":"pub-x"}
 {"type":"remove","box_id":"box_y","box":"web"}
 {"type":"release","box_id":"box_y","box":"web"}
-{"type":"state","box_id":"box_y","state":"stopped"}
+{"type":"state","box_id":"box_y","state":"suspend","message":"the box fell asleep — nobody used it for 5m0s"}
 {"type":"error","error":"the fleet \"team\" already has a machine…"}
 ```
 
 The welcome frame carries the fleet's rule: how big its boxes are and how
 long they may sit idle. The assign frame repeats the idle time, because
-that is the rule right now. The state frame is the machine saying that a
-box fell asleep.
+that is the rule right now. The state frame is the machine saying where
+its box is — `running`, `suspend` or `error` — and why, when there is a
+why.
 
 The hello frame says where the machine keeps its boxes: `shared_fs` is
 true when the fleet directory is on JuiceFS. The platform uses it to keep

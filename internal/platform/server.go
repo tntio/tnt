@@ -20,6 +20,7 @@
 //	GET    /api/v1/boxes              the boxes you own
 //	POST   /api/v1/boxes             create a box
 //	POST   /api/v1/boxes/{name}/publishes   open a way into a port
+//	GET    /api/v1/boxes/{name}/events      what happened to the box
 //	GET    /api/v1/fleets/...         fleets, their members and nodes
 //
 // The /api/v1 prefix is optional, so both
@@ -47,6 +48,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +65,16 @@ const APIPrefix = "/api/v1"
 // LoopbackAddr is where the in-process server listens: a loopback address
 // with a port the operating system picks.
 const LoopbackAddr = "127.0.0.1:0"
+
+// How many events the platform answers with.
+//
+// Ten is the default: enough to see what happened to a box. A hundred is
+// the most it will answer with — the events of a box that has been up and
+// down a thousand times are not worth reading all at once.
+const (
+	defaultEventLimit = 10
+	maxEventLimit     = 100
+)
 
 // DefaultStatePath returns the path of the platform's state file.
 //
@@ -352,6 +364,8 @@ func (s *Server) routeBox(w http.ResponseWriter, r *http.Request, rest string) {
 		s.listPublishes(w, r, name)
 	case len(parts) == 2 && parts[1] == "publishes" && r.Method == http.MethodPost:
 		s.createPublish(w, r, name)
+	case len(parts) == 2 && parts[1] == "events" && r.Method == http.MethodGet:
+		s.listBoxEvents(w, r, name)
 	case len(parts) == 3 && parts[1] == "publishes" && r.Method == http.MethodDelete:
 		id, err := url.PathUnescape(parts[2])
 		if err != nil {
@@ -666,6 +680,65 @@ func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, name string) 
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": name})
+}
+
+// listBoxEvents answers with what happened to a box.
+//
+// The events are the box's history, newest first: the state says where
+// the box is, the events say how it got there. They are the owner's, so
+// a box that is not yours is not there.
+func (s *Server) listBoxEvents(w http.ResponseWriter, r *http.Request, name string) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	box, found := s.store.BoxByOwner(user.ID, name)
+	if !found {
+		writeError(r, w, http.StatusNotFound, "box_not_found",
+			fmt.Sprintf("box %q does not exist", name))
+		return
+	}
+
+	limit, err := eventLimit(r)
+	if err != nil {
+		writeError(r, w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+
+	events := s.store.BoxEvents(box.ID, limit)
+	if events == nil {
+		events = []api.Event{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": events})
+}
+
+// eventLimit is how many events the caller wants.
+//
+// Ten is the default — enough to see what happened to a box — and a
+// hundred is the most the platform will answer with.
+func eventLimit(r *http.Request) (int, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get("limit"))
+	if raw == "" {
+		return defaultEventLimit, nil
+	}
+	limit, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("the limit %q is not a number of events", raw)
+	}
+	if limit < 1 {
+		return defaultEventLimit, nil
+	}
+	if limit > maxEventLimit {
+		return maxEventLimit, nil
+	}
+	return limit, nil
 }
 
 // listFleets answers with the fleets the caller can see.

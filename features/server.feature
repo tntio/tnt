@@ -23,7 +23,7 @@
     并且 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
-    并且 输出应该包含 state=ready
+    并且 输出应该包含 state=suspend
     当 我停止它
 
   场景: 通过服务器列出沙箱
@@ -38,7 +38,7 @@
     并且 我执行 "tnt box list"
     那么 退出码应该是 0
     并且 输出应该包含 web
-    并且 输出应该包含 ready
+    并且 输出应该包含 suspend
     当 我停止它
 
   场景: 服务器拒绝没登录的请求

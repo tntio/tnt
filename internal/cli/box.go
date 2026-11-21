@@ -14,10 +14,16 @@ import (
 	"tnthub.com/tnt/internal/gateway"
 )
 
+// eventCount is how many events `tnt box events` shows.
+//
+// Ten is what a person reads: what just happened, and what happened
+// before that.
+const eventCount = 10
+
 // runBox dispatches the box subcommands.
 func runBox(ctx context.Context, g *globals, args []string, env *Env) int {
 	if len(args) == 0 {
-		fmt.Fprintln(env.Stderr, "tnt box: expected a subcommand (create, list, delete, port-forward, ssh-proxy)")
+		fmt.Fprintln(env.Stderr, "tnt box: expected a subcommand (create, list, delete, port-forward, ssh-proxy, events)")
 		return ExitUsage
 	}
 
@@ -48,10 +54,83 @@ func runBox(ctx context.Context, g *globals, args []string, env *Env) int {
 		return boxPortForward(ctx, g, rest, env)
 	case "ssh-proxy":
 		return boxSSHProxy(ctx, g, rest, env)
+	case "events", "history":
+		return boxEvents(ctx, g, rest, env)
 	default:
 		fmt.Fprintf(env.Stderr, "tnt box: unknown subcommand %q\n", sub)
 		return ExitUsage
 	}
+}
+
+// boxEvents shows what happened to a box.
+//
+// The state says where the box is; the events say how it got there. The
+// newest are first: what just happened is what a person is asking about.
+func boxEvents(ctx context.Context, g *globals, args []string, env *Env) int {
+	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box events: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box events: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetFlag(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box events: %v\n", err)
+		return ExitUsage
+	}
+	if len(args) != 1 {
+		fmt.Fprintln(env.Stderr, "tnt box events: expected exactly one box name")
+		return ExitUsage
+	}
+
+	name := args[0]
+	if err := gateway.ValidateBoxName(name); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box events: %v\n", err)
+		return ExitUsage
+	}
+
+	token, err := tokenFromStore(env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box events: %v\n", err)
+		return ExitError
+	}
+
+	conn, err := g.openPlatform(ctx, env, token)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box events: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+
+	events, err := conn.client.ListEvents(ctx, name, eventCount)
+	if err != nil {
+		reportAPIError(env, "tnt box events", err)
+		return ExitError
+	}
+	if events == nil {
+		events = []api.Event{}
+	}
+
+	if g.output == "json" {
+		return reportJSON(env, events)
+	}
+
+	if len(events) == 0 {
+		fmt.Fprintln(env.Stdout, "No events yet.")
+		return ExitOK
+	}
+
+	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprint(w, "WHEN\tKIND\tMESSAGE\n")
+	for _, e := range events {
+		fmt.Fprintf(w, "%s\t%s\t%s\n", e.At, e.Kind, e.Message)
+	}
+	if err := w.Flush(); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box events: %v\n", err)
+		return ExitError
+	}
+	return ExitOK
 }
 
 // boxList lists the boxes that belong to the current account.

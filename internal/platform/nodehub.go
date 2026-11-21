@@ -162,6 +162,10 @@ func (h *NodeHub) HostOnline(host string) bool {
 func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int) error {
 	conn, err := h.waitForNode(nodeID)
 	if err != nil {
+		// The machine never came. The box is still asleep — it was
+		// never even tried — but the attempt is written down, so the
+		// box's history says why the client got nothing.
+		h.recordEvent(boxID, "the box could not be woken: "+err.Error())
 		return err
 	}
 
@@ -237,6 +241,21 @@ func (h *NodeHub) waitForNode(nodeID string) (*nodeConn, error) {
 			"the machine carrying this box is not connected")
 	}
 	return conn, nil
+}
+
+// recordEvent writes one thing that happened to a box.
+//
+// The box's history is written by the machine, which is the one that
+// knows. The platform writes one line of its own when a client could not
+// be served at all — the machine was not there — because a client that
+// got nothing should find out why.
+func (h *NodeHub) recordEvent(boxID, message string) {
+	if boxID == "" {
+		return
+	}
+	if err := h.store.RecordEvent(boxID, api.BoxStateError, message); err != nil {
+		h.logf("could not write the event of the box %s: %v", boxID, err)
+	}
 }
 
 // idleSeconds is how long the box may sit idle before the machine puts
@@ -504,7 +523,11 @@ func (h *NodeHub) serve(conn *websocket.Conn, nc *nodeConn) {
 			if msg.BoxID == "" {
 				continue
 			}
-			if err := h.store.SetBoxState(msg.BoxID, msg.State); err != nil {
+			// The machine that carries the box is the one that may
+			// say what state it is in. A box that has moved to
+			// another machine is not this machine's business any
+			// more.
+			if err := h.store.ReportState(nc.id, msg.BoxID, msg.State, msg.Message); err != nil {
 				h.logf("could not record the state of the box %s: %v", msg.BoxID, err)
 			}
 		case node.TypePong:

@@ -87,6 +87,12 @@ type Box struct {
 	// or two machines would write to one box's files. The id is here
 	// until that machine has done it.
 	Release string `json:"release,omitempty"`
+	// Events are the things that happened to the box, oldest first.
+	//
+	// The state says where the box is; the events say how it got
+	// there. Only the last few are kept — a box that has been up and
+	// down a hundred times does not need a hundred lines of history.
+	Events []api.Event `json:"events,omitempty"`
 }
 
 // state is the on-disk shape.
@@ -287,7 +293,10 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 		return nil, err
 	}
 
-	box := Box{ID: id, Name: name, State: "ready", Owner: owner.ID, Fleet: fleet.ID, Node: node.ID}
+	// A box is made asleep: it has never run, and nothing has asked
+	// it to. The first connection wakes it.
+	box := Box{ID: id, Name: name, State: api.BoxStateSuspend, Owner: owner.ID, Fleet: fleet.ID, Node: node.ID}
+	addEvent(&box, api.EventCreated, "the box was created")
 	b.store.data.Boxes = append(b.store.data.Boxes, box)
 
 	if err := b.store.save(); err != nil {

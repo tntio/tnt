@@ -462,6 +462,7 @@ Usage:
 `)
 	fmt.Fprint(w, `  tnt box list                          List the sandboxes you own
   tnt box delete <box-name>             Delete a sandbox
+  tnt box events <box-name>             Show what happened to a sandbox
   tnt box port-forward <box> [L:]R      Forward a local port to a port in the box
   tnt box ssh-proxy <box> [port]        Proxy SSH into the box (for sshd ProxyCommand)
 `)

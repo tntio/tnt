@@ -15,6 +15,7 @@ import (
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/node"
+	"tnthub.com/tnt/internal/sandbox"
 	"tnthub.com/tnt/internal/store"
 )
 
@@ -58,7 +59,16 @@ func startHub(t *testing.T) (*Server, *httptest.Server, string) {
 // shared says the machine keeps its fleet directory on a shared
 // filesystem: a fleet may have more than one machine only when that is
 // true of all of them.
+//
+// The machine runs the stand-in sandbox: the journey is about the
+// protocol, and the podman sandbox needs a Linux machine.
 func startMachine(t *testing.T, srv *Server, ts *httptest.Server, token, fleet, host string, shared bool, logf func(string, ...any)) (context.CancelFunc, *node.Client) {
+	t.Helper()
+	return startMachineWith(t, srv, ts, token, fleet, host, shared, logf, sandbox.NewStub())
+}
+
+// startMachineWith connects a node that runs the given sandbox.
+func startMachineWith(t *testing.T, srv *Server, ts *httptest.Server, token, fleet, host string, shared bool, logf func(string, ...any), boxes sandbox.Sandbox) (context.CancelFunc, *node.Client) {
 	t.Helper()
 
 	url, err := node.ControlURL(ts.URL)
@@ -71,6 +81,7 @@ func startMachine(t *testing.T, srv *Server, ts *httptest.Server, token, fleet, 
 		URL:       url,
 		Token:     token,
 		Publisher: node.NewPublisher(nil),
+		Sandbox:   boxes,
 		Fleet:     fleet,
 		Host:      host,
 		SharedFS:  shared,
@@ -213,6 +224,82 @@ func TestNodeHub_欢迎帧说清楚是谁(t *testing.T) {
 	if !said {
 		t.Errorf("the machine did not learn its node id: %q", lines)
 	}
+}
+
+// TestNodeHub_机器说箱子起不来 is the machine telling the platform that a
+// box could not be started.
+//
+// The platform keeps the state and the reason: the box is in error, and
+// its events say why.
+func TestNodeHub_机器说箱子起不来(t *testing.T) {
+	srv, ts, statePath := startHub(t)
+	_, client := startMachine(t, srv, ts, "tok_abc", "team", "web-01", false, nil)
+	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
+
+	backend := store.NewBackend(store.NewStore(statePath), "tok_abc")
+	box, err := backend.CreateBox(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+
+	reason := "the box cannot boot: this init gives up"
+	client.ReportState(box.ID, api.BoxStateError, reason)
+
+	deadline := time.Now().Add(3 * time.Second)
+	var got boxRecord
+	for time.Now().Before(deadline) {
+		got = boxRecordOf(t, statePath, box.ID)
+		if got.State == api.BoxStateError {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if got.State != api.BoxStateError {
+		t.Fatalf("the box is %q, want %q", got.State, api.BoxStateError)
+	}
+	if len(got.Events) == 0 {
+		t.Fatal("the box has no events")
+	}
+	// The file keeps the events in the order they happened, so the
+	// newest is the last one.
+	newest := got.Events[len(got.Events)-1]
+	if newest.Kind != api.BoxStateError || newest.Message != reason {
+		t.Errorf("the newest event is %+v, want the error and the reason", newest)
+	}
+}
+
+// boxRecord is what the test reads about one box.
+type boxRecord struct {
+	State  string      `json:"state"`
+	Events []api.Event `json:"events"`
+}
+
+// boxRecordOf reads one box out of the state file.
+func boxRecordOf(t *testing.T, statePath, boxID string) boxRecord {
+	t.Helper()
+
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read the state file: %v", err)
+	}
+	var state struct {
+		Boxes []struct {
+			ID     string      `json:"id"`
+			State  string      `json:"state"`
+			Events []api.Event `json:"events"`
+		} `json:"boxes"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatalf("parse the state file: %v", err)
+	}
+
+	for _, box := range state.Boxes {
+		if box.ID == boxID {
+			return boxRecord{State: box.State, Events: box.Events}
+		}
+	}
+	return boxRecord{}
 }
 
 func TestNodeHub_普通账号连不上(t *testing.T) {

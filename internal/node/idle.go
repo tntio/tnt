@@ -34,8 +34,9 @@ type IdleKeeper struct {
 	stop func(ctx context.Context, box string) error
 	// logger writes a line to the log.
 	logger func(format string, args ...any)
-	// asleep is called when a box has gone to sleep.
-	asleep func(box string)
+	// asleep is called when a box has gone to sleep. It is told how
+	// long the box was idle: that is the reason it is asleep.
+	asleep func(box string, timeout time.Duration)
 }
 
 // idleBox is what the keeper knows about one box.
@@ -52,7 +53,7 @@ type idleBox struct {
 //
 // logf and asleep may be nil: a keeper without a log says nothing, and
 // a keeper without a listener falls asleep quietly.
-func NewIdleKeeper(stop func(ctx context.Context, box string) error, logf func(format string, args ...any), asleep func(box string)) *IdleKeeper {
+func NewIdleKeeper(stop func(ctx context.Context, box string) error, logf func(format string, args ...any), asleep func(box string, timeout time.Duration)) *IdleKeeper {
 	return &IdleKeeper{
 		boxes:  map[string]*idleBox{},
 		stop:   stop,
@@ -203,7 +204,7 @@ func (k *IdleKeeper) sleep(box string) {
 	}
 	k.logf("put the box %s to sleep — nobody has used it for %s", box, timeout)
 	if k.asleep != nil {
-		k.asleep(box)
+		k.asleep(box, timeout)
 	}
 }
 

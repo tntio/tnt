@@ -10,7 +10,7 @@
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
-    并且 输出应该包含 state=ready
+    并且 输出应该包含 state=suspend
 
   场景: 同名沙箱不能重复创建
     假如 我已经登录了 token tok_abc
@@ -29,7 +29,7 @@
     并且 输出应该包含 STATE
     并且 输出应该包含 web
     并且 输出应该包含 api
-    并且 输出应该包含 ready
+    并且 输出应该包含 suspend
 
   场景: 没有沙箱时列出空列表
     假如 我已经登录了 token tok_abc
@@ -52,7 +52,36 @@
     当 我执行 "tnt box list --json"
     那么 退出码应该是 0
     并且 输出应该包含 "name": "web"
-    并且 输出应该包含 "state": "ready"
+    并且 输出应该包含 "state": "suspend"
+
+  场景: 沙箱的事件
+    假如 我已经登录了 token tok_abc
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt box events web"
+    那么 退出码应该是 0
+    并且 输出应该包含 WHEN
+    并且 输出应该包含 KIND
+    并且 输出应该包含 created
+    并且 输出应该包含 the box was created
+
+  场景: 沙箱的事件可以输出 JSON
+    假如 我已经登录了 token tok_abc
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt box events web --json"
+    那么 退出码应该是 0
+    并且 输出应该包含 "kind": "created"
+
+  场景: 不存在的沙箱没有事件
+    假如 我已经登录了 token tok_abc
+    当 我执行 "tnt box events ghost"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 box_not_found
+
+  场景: 沙箱事件需要一个名字
+    假如 我已经登录了 token tok_abc
+    当 我执行 "tnt box events"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 expected exactly one box name
 
   场景: 沙箱列表不接受参数
     假如 我已经登录了 token tok_abc

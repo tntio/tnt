@@ -969,19 +969,12 @@ func (s *Store) nodeByID(id string) (Node, bool) {
 	return Node{}, false
 }
 
-// The states a box is in.
+// maxBoxEvents is how many events a box keeps.
 //
-// A box is a machine: it is either awake and running, or asleep with
-// its files kept. The machine says which, and the platform keeps the
-// answer, because a sleeping box has to be woken before it can be
-// reached.
-const (
-	// BoxStateReady means the box is running.
-	BoxStateReady = "ready"
-	// BoxStateStopped means the box is asleep: its container is
-	// stopped, its files are kept, and the next connection wakes it.
-	BoxStateStopped = "stopped"
-)
+// The state says where the box is; the events say how it got there. Ten
+// is enough to see what happened, and enough not to let the state file
+// grow without end.
+const maxBoxEvents = 10
 
 // PlaceBox puts a box on a machine of its fleet.
 //
@@ -1045,6 +1038,16 @@ func (s *Store) PlaceBox(boxID string) (Box, Node, error) {
 		if s.data.Boxes[i].ID == boxID {
 			s.data.Boxes[i].Node = node.ID
 			s.data.Boxes[i].Release = box.Release
+			if previous != "" && previous != node.ID {
+				// The box has moved. It is not running where it was,
+				// and it is not running here yet: it is asleep until
+				// the new machine starts it.
+				if s.data.Boxes[i].State == api.BoxStateRunning {
+					s.data.Boxes[i].State = api.BoxStateSuspend
+				}
+				addEvent(&s.data.Boxes[i], api.EventMoved,
+					fmt.Sprintf("the box moved to the machine %s", node.Host))
+			}
 		}
 	}
 	if err := s.save(); err != nil {
@@ -1094,12 +1097,22 @@ func (s *Store) ClearRelease(boxID string) error {
 	return nil
 }
 
-// SetBoxState records what state a box is in.
+// ReportState records what a machine says about a box.
 //
-// The machine says: a box that nobody is using is put to sleep, and the
-// platform has to know, because a sleeping box is woken when somebody
-// comes back.
-func (s *Store) SetBoxState(boxID, state string) error {
+// The states a box is in live in the api package: they are what the
+// platform says out loud — running, suspend or error.
+//
+// The machine that carries the box is the one that knows: it is the one
+// running it, and the one that puts it to sleep. A machine that does not
+// carry the box any more — the box has moved to another machine — is
+// ignored: what it says is about a box that is not there any more.
+//
+// The state is one of the three a box has. A state that is not one of
+// them is refused: the platform does not write down what it does not
+// understand.
+//
+// The change is an event: the box's history says how it got where it is.
+func (s *Store) ReportState(nodeID, boxID, state, message string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadLocked()
@@ -1108,18 +1121,120 @@ func (s *Store) SetBoxState(boxID, state string) error {
 	if state == "" {
 		return nil
 	}
+	switch state {
+	case api.BoxStateRunning, api.BoxStateSuspend, api.BoxStateError:
+	default:
+		return fmt.Errorf("the machine said %q, which is not a state of a box", state)
+	}
+	message = strings.TrimSpace(message)
 
 	for i := range s.data.Boxes {
-		if s.data.Boxes[i].ID != boxID {
+		box := &s.data.Boxes[i]
+		if box.ID != boxID {
 			continue
 		}
-		if s.data.Boxes[i].State == state {
+		// The box belongs to another machine now. What this one says
+		// about it is about the past.
+		if nodeID != "" && box.Node != nodeID {
 			return nil
 		}
-		s.data.Boxes[i].State = state
+
+		if box.State == state {
+			// The state did not change. A new reason is still worth
+			// writing down — the box failed a second time and this
+			// time it said something else — but the same words again
+			// are not news.
+			if message == "" {
+				return nil
+			}
+			if len(box.Events) > 0 && box.Events[len(box.Events)-1].Message == message {
+				return nil
+			}
+			addEvent(box, state, message)
+			return s.save()
+		}
+
+		box.State = state
+		addEvent(box, state, message)
 		return s.save()
 	}
 	return nil
+}
+
+// RecordEvent writes one thing that happened to a box.
+//
+// It does not change the state: the machine is the one that says where a
+// box is. The platform writes a line of its own when a client could not
+// be served at all.
+//
+// The same words twice are not news: a client that keeps failing for the
+// same reason does not fill the box's history with the same line.
+func (s *Store) RecordEvent(boxID, kind, message string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	kind = strings.TrimSpace(kind)
+	message = strings.TrimSpace(message)
+	if boxID == "" || kind == "" || message == "" {
+		return nil
+	}
+
+	for i := range s.data.Boxes {
+		box := &s.data.Boxes[i]
+		if box.ID != boxID {
+			continue
+		}
+		if len(box.Events) > 0 {
+			last := box.Events[len(box.Events)-1]
+			if last.Kind == kind && last.Message == message {
+				return nil
+			}
+		}
+		addEvent(box, kind, message)
+		return s.save()
+	}
+	return nil
+}
+
+// BoxEvents returns what happened to a box, the newest first.
+//
+// The limit says how many are wanted. Zero means all of them.
+func (s *Store) BoxEvents(boxID string, limit int) []api.Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	for _, box := range s.data.Boxes {
+		if box.ID != boxID {
+			continue
+		}
+		events := make([]api.Event, 0, len(box.Events))
+		for i := len(box.Events) - 1; i >= 0; i-- {
+			events = append(events, box.Events[i])
+		}
+		if limit > 0 && len(events) > limit {
+			events = events[:limit]
+		}
+		return events
+	}
+	return []api.Event{}
+}
+
+// addEvent writes one thing that happened to a box.
+//
+// Only the last few are kept: the state file is read by people, and a
+// box that has been up and down a hundred times does not need a hundred
+// lines of history.
+func addEvent(box *Box, kind, message string) {
+	box.Events = append(box.Events, api.Event{
+		At:      time.Now().UTC().Format(time.RFC3339),
+		Kind:    kind,
+		Message: message,
+	})
+	if len(box.Events) > maxBoxEvents {
+		box.Events = box.Events[len(box.Events)-maxBoxEvents:]
+	}
 }
 
 // FleetByID returns a fleet by its id.

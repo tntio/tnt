@@ -755,6 +755,44 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /boxes/{name}/events:
+    get:
+      operationId: listBoxEvents
+      tags: [boxes]
+      summary: What happened to a sandbox
+      description: |
+        The events are the box's history, newest first: the state says where
+        the box is, the events say how it got there.
+
+        A box that is in `error` says why in its last event — the machine
+        tells the platform what went wrong, and the platform writes it down.
+
+        They are the owner's: a box that is not yours is not there.
+      parameters:
+        - $ref: "#/components/parameters/BoxName"
+        - name: limit
+          in: query
+          required: false
+          description: How many events to answer with. Ten is the default.
+          schema:
+            type: integer
+            default: 10
+            minimum: 1
+            maximum: 100
+      responses:
+        "200":
+          description: The events, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoxEventList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /boxes/{name}/publishes:
     get:
       operationId: listPublishes
@@ -1045,7 +1083,16 @@ components:
           example: web
         state:
           type: string
-          example: ready
+          description: |
+            Where the box is.
+
+            - `running` — the box is running.
+            - `suspend` — the box is asleep: its container is gone, its
+              files are kept, and the next connection wakes it.
+            - `error` — the box could not be started. It is asleep like a
+              suspended box, and the reason is in its events.
+          enum: [running, suspend, error]
+          example: suspend
         fleet:
           type: string
           description: The fleet the sandbox was placed in. Administrators only.
@@ -1067,6 +1114,43 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Box"
+
+    BoxEvent:
+      type: object
+      required: [at, kind]
+      properties:
+        at:
+          type: string
+          format: date-time
+          description: When it happened.
+          example: "2026-11-21T20:04:12Z"
+        kind:
+          type: string
+          description: |
+            What happened.
+
+            - `created` — the box was made.
+            - `running` — the box came up.
+            - `suspend` — the box fell asleep.
+            - `error` — the box could not be started.
+            - `moved` — the box moved to another machine.
+          enum: [created, running, suspend, error, moved]
+          example: running
+        message:
+          type: string
+          description: |
+            It in words. It carries the reason when there is one — what
+            went wrong, or why the box fell asleep.
+          example: the box came up
+
+    BoxEventList:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/BoxEvent"
 
     Fleet:
       type: object
@@ -1293,7 +1377,7 @@ x-tnt-node-control:
     - direction: platform -> machine
       frame: '{"type":"release","box_id":"box_y","box":"web"}'
     - direction: machine -> platform
-      frame: '{"type":"state","box_id":"box_y","state":"stopped"}'
+      frame: '{"type":"state","box_id":"box_y","state":"suspend","message":"the box fell asleep"}'
     - direction: platform -> machine
       frame: '{"type":"error","error":"the fleet \"team\" already has a machine…"}'
   notes: |
@@ -1302,9 +1386,10 @@ x-tnt-node-control:
     also carries the fleet's rule — how big its boxes are and how long
     they may sit idle.
 
-    The state frame is the machine saying that a box fell asleep: the
-    platform keeps it, because a sleeping box has to be woken before it
-    can be reached.
+    The state frame is the machine saying that a box fell asleep, came up,
+    or could not be started: the platform keeps it, because a sleeping box
+    has to be woken before it can be reached. The `message` says why, when
+    there is a why — what went wrong, or how long the box sat idle.
 
     The hello frame says where the machine keeps its boxes: `shared_fs`
     is true when the fleet directory is on JuiceFS. The platform keeps a

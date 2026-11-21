@@ -118,8 +118,8 @@ func TestCreateBox(t *testing.T) {
 	if box.Name != "web" {
 		t.Errorf("Name = %q, want %q", box.Name, "web")
 	}
-	if box.State != "ready" {
-		t.Errorf("State = %q, want %q", box.State, "ready")
+	if box.State != api.BoxStateSuspend {
+		t.Errorf("State = %q, want %q", box.State, api.BoxStateSuspend)
 	}
 	if !strings.HasPrefix(box.ID, "box_") {
 		t.Errorf("ID = %q, want it to start with box_", box.ID)
@@ -215,8 +215,8 @@ func TestListBoxes_按名字排序(t *testing.T) {
 		if boxes[i].Name != name {
 			t.Errorf("box %d = %q, want %q", i, boxes[i].Name, name)
 		}
-		if boxes[i].State != "ready" {
-			t.Errorf("box %q state = %q, want ready", boxes[i].Name, boxes[i].State)
+		if boxes[i].State != api.BoxStateSuspend {
+			t.Errorf("box %q state = %q, want suspend", boxes[i].Name, boxes[i].State)
 		}
 	}
 }

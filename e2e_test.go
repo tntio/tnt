@@ -79,6 +79,8 @@ func Test端到端(t *testing.T) {
 	e.t.Log("沙箱列出来了")
 	e.portForward()
 	e.t.Log("端口转发穿过真网关，字节回来了")
+	e.boxEvents()
+	e.t.Log("沙箱的事件说它起来了")
 	e.sshProxy()
 	e.t.Log("ssh 代理穿过真网关，字节回来了")
 	e.deleteBox()
@@ -334,7 +336,7 @@ func (e *e2e) listBoxes() {
 	if code != 0 {
 		e.t.Fatalf("列沙箱失败 (exit=%d)\n%s\n%s", code, out, errOut)
 	}
-	for _, want := range []string{"NAME", "STATE", "FLEET", "NODE", "web", "ready", "team"} {
+	for _, want := range []string{"NAME", "STATE", "FLEET", "NODE", "web", "suspend", "team"} {
 		if !strings.Contains(out, want) {
 			e.t.Errorf("沙箱列表里没有 %q:\n%s", want, out)
 		}
@@ -380,6 +382,32 @@ func (e *e2e) portForward() {
 	}
 	if !strings.Contains(string(body), "TNT local box") {
 		e.t.Errorf("隧道里没有沙箱的回答:\n%s", body)
+	}
+}
+
+// boxEvents reads the box's history.
+//
+// The port-forward woke the box up, so the machine told the platform, and
+// the platform wrote it down: the state says where the box is, the events
+// say how it got there.
+func (e *e2e) boxEvents() {
+	e.t.Helper()
+
+	out, errOut, code := e.run("box", "events", "web", "--endpoint", e.endpoint)
+	if code != 0 {
+		e.t.Fatalf("看沙箱的事件失败 (exit=%d)\n%s\n%s", code, out, errOut)
+	}
+	for _, want := range []string{"WHEN", "KIND", "running", "created", "the box came up"} {
+		if !strings.Contains(out, want) {
+			e.t.Errorf("沙箱的事件里没有 %q:\n%s", want, out)
+		}
+	}
+
+	// The newest event comes first: the box came up after it was made.
+	running := strings.Index(out, "running")
+	created := strings.Index(out, "created")
+	if running < 0 || created < 0 || running > created {
+		e.t.Errorf("沙箱的事件不是由新到旧排的:\n%s", out)
 	}
 }
 

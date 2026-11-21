@@ -88,7 +88,7 @@ func TestIdleKeeper_睡着了要说一声(t *testing.T) {
 	asleep := make(chan string, 1)
 	keeper := NewIdleKeeper(func(_ context.Context, box string) error {
 		return nil
-	}, nil, func(box string) {
+	}, nil, func(box string, _ time.Duration) {
 		asleep <- box
 	})
 
