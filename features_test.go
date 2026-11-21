@@ -640,6 +640,9 @@ type scenarioState struct {
 	fleetSeq int
 	// nodeSeq numbers the machines the harness puts into a pool.
 	nodeSeq int
+	// certSerial is the certificate the last exchange bought, so a
+	// scenario can ask what happened to it afterwards.
+	certSerial string
 }
 
 // ensureState returns the scenario state, creating it on first use.
@@ -1015,6 +1018,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 				Certificate string `json:"certificate"`
 				PrivateKey  string `json:"private_key"`
 				CA          string `json:"ca"`
+				Serial      string `json:"serial"`
 			}
 			if err := json.Unmarshal(raw, &issued); err != nil {
 				return ctx, fmt.Errorf("parse the certificate: %v\n%s", err, raw)
@@ -1036,6 +1040,32 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			if leaf.Subject.CommonName == "" {
 				return ctx, fmt.Errorf("the certificate does not say who the account is")
 			}
+			if issued.Serial == "" {
+				return ctx, fmt.Errorf("the platform did not say which certificate it signed")
+			}
+			st.mu.Lock()
+			st.certSerial = issued.Serial
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^刚刚换到的证书应该被吊销$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			st.mu.Lock()
+			serial := st.certSerial
+			st.mu.Unlock()
+			if serial == "" {
+				return ctx, fmt.Errorf("no certificate was bought in this scenario")
+			}
+
+			known, revoked := store.NewStore(st.statePath).CertificateStatus(serial)
+			if !known {
+				return ctx, fmt.Errorf("the platform does not know the certificate it signed (%s)", serial)
+			}
+			if !revoked {
+				return ctx, fmt.Errorf("the certificate %s is still valid after logging out", serial)
+			}
 			return ctx, nil
 		})
 
@@ -1055,44 +1085,6 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			}
 			if len(state.Users) == 0 {
 				return ctx, fmt.Errorf("the state file holds no account:\n%s", raw)
-			}
-			return ctx, nil
-		})
-
-		sc.Step(`^平台报的节点通道地址和服务器说的一样$`, func(ctx context.Context) (context.Context, error) {
-			ctx, st := ensureState(ctx, t)
-
-			st.mu.Lock()
-			endpoint := st.endpoint
-			said := addressAfter(st.stdout.String(), "node channel: ")
-			st.mu.Unlock()
-
-			// The node asks the platform where the channel is. The answer
-			// has to be the address the server is serving.
-			resp, err := http.Get(endpoint + "/nodes/channel")
-			if err != nil {
-				return ctx, err
-			}
-			defer resp.Body.Close()
-
-			raw, err := io.ReadAll(resp.Body)
-			if err != nil {
-				return ctx, err
-			}
-			if resp.StatusCode != http.StatusOK {
-				return ctx, fmt.Errorf("the platform answered %d: %s", resp.StatusCode, raw)
-			}
-			var info struct {
-				Address string `json:"address"`
-			}
-			if err := json.Unmarshal(raw, &info); err != nil {
-				return ctx, fmt.Errorf("parse the answer: %v\n%s", err, raw)
-			}
-			if info.Address == "" {
-				return ctx, fmt.Errorf("the platform did not report a node channel: %s", raw)
-			}
-			if said != "" && info.Address != said {
-				return ctx, fmt.Errorf("the platform says the node channel is %q, the server says %q", info.Address, said)
 			}
 			return ctx, nil
 		})

@@ -85,6 +85,7 @@ var serverRoutes = []string{
 	"POST /auth/tokens",
 	"GET /auth/whoami",
 	"POST /auth/certificates",
+	"DELETE /auth/certificates",
 	"GET /boxes",
 	"POST /boxes",
 	"DELETE /boxes/{name}",
@@ -266,6 +267,14 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			method: "DELETE", path: "/fleets/{name}", want: 200,
 			run: func(t *testing.T, base, token string) (int, []byte) {
 				return request(t, http.MethodDelete, base+"/fleets/team", token, nil)
+			},
+		},
+		{
+			// Last, like logging out: everything above may have issued
+			// certificates, and this is where they stop counting.
+			method: "DELETE", path: "/auth/certificates", want: 200,
+			run: func(t *testing.T, base, token string) (int, []byte) {
+				return request(t, http.MethodDelete, base+"/auth/certificates", token, nil)
 			},
 		},
 	}

@@ -376,7 +376,7 @@ func usage(w io.Writer, admin bool) {
 Usage:
   tnt auth login [--token <token>]      Log in, creating a token if none is given
   tnt auth whoami                       Show the account behind the stored token
-  tnt auth logout                       Remove the stored token
+  tnt auth logout                       Revoke the certificates and forget the token
 `)
 	// The fleet is not the client's to choose — the platform puts the box
 	// into the newest fleet the account may use — so there is no --fleet

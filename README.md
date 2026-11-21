@@ -133,6 +133,7 @@ The endpoints it serves:
 | `POST` | `/api/v1/auth/tokens` | Issue a token (a new account) |
 | `GET` | `/api/v1/auth/whoami` | The account behind the token |
 | `POST` | `/api/v1/auth/certificates` | Trade the token for a client certificate |
+| `DELETE` | `/api/v1/auth/certificates` | Revoke every certificate the account holds |
 | `GET` | `/api/v1/boxes` | The boxes the token owns |
 | `POST` | `/api/v1/boxes` | Create a box |
 | `DELETE` | `/api/v1/boxes/<name>` | Delete a box |
@@ -219,7 +220,7 @@ unless you know what you are doing.
 ```
 tnt auth login [--token <token>]   Log in. Without --token the platform issues a token.
 tnt auth whoami                    Show the account behind the stored token.
-tnt auth logout                    Remove the stored token.
+tnt auth logout                    Revoke the certificates and remove the stored token.
 tnt box create <box>                Create a sandbox (the platform picks the fleet).
 tnt box list                       List the sandboxes you own.
 tnt box delete <box>               Delete a sandbox.
@@ -758,12 +759,34 @@ gets a **client certificate** back:
 
 ```
 POST /api/v1/auth/certificates        Authorization: Bearer <token>
-→ {"certificate": "…", "private_key": "…", "ca": "…", "expires_at": "…"}
+→ {"certificate": "…", "private_key": "…", "ca": "…",
+   "serial": "6f3a2c8b1d4e5f07", "expires_at": "…"}
 ```
 
 The certificate says which account it is — its common name is the account id
 — and the platform signs it with the authority in `~/.config/tnt/pki/`. That
 is the only time the token is on the wire.
+
+**It lasts fifteen minutes, and it is on the record.** A certificate is a
+bearer credential — whoever holds it is the account — so a long life is a
+long exposure. Fifteen minutes is short enough that a leaked one is not
+worth much, and long enough that a tunnel is not cut off by it: TLS checks
+the certificate once, in the handshake, so a connection that is already up
+keeps running. What does refresh is every *new* connection — the machine
+and the client both fetch again once less than a third of the life is
+left, which is invisible to a `port-forward` that runs all afternoon.
+
+Every certificate the platform signs is recorded, keyed by its serial
+number (`state.json` → `certificates`). That is what makes revocation mean
+anything: the gateway looks the serial up on every handshake and refuses
+one the platform no longer vouches for. A certificate from the right
+authority that is not in the record is refused too — the platform cannot
+account for it, so it does not vouch for it.
+
+`tnt auth logout` revokes everything the token bought before it forgets
+the token. If the platform cannot be reached the logout still happens; the
+certificates expire on their own within fifteen minutes, and that is what
+the message says.
 
 **Then, the tunnel.** The client connects to the gateway:
 
@@ -774,9 +797,11 @@ client certificate                ← identity
 
 The gateway verifies the certificate against the same authority and reads
 the account out of it. A connection without a certificate the platform
-signed is not a connection at all; a valid certificate for somebody who
-does not own the publish gets `404 no such publish`. Then the gateway asks
-the machine for a work connection and pipes the two together.
+signed is not a connection at all; one whose serial has been revoked — or
+was never recorded — is refused at the handshake, with a line in the log
+saying which. A valid certificate for somebody who does not own the
+publish gets `404 no such publish`. Then the gateway asks the machine for a
+work connection and pipes the two together.
 
 Because the publish id goes straight into a server name, it is a plain DNS
 label — lowercase letters, digits and hyphens.
@@ -956,8 +981,13 @@ commands.
 `pki/` is the platform's certificate authority. It lives next to the state
 file so the platform and the gateway — two processes serving the same state
 — use the same root: the platform signs client certificates with it, and
-the gateway checks them against it. Delete it and every certificate issued
-so far stops working; that is the intended way to revoke everything.
+the gateway checks them against it.
+
+The state file's `certificates` list is the other half: every certificate
+the platform signs, by serial number, with a `revoked_at` when it stops
+vouching for one. `tnt auth logout` writes that timestamp. Deleting `pki/`
+is the blunt way to invalidate every certificate at once — every chain
+breaks, including the gateway's own.
 
 ## Running the tests
 

@@ -14,13 +14,6 @@ import (
 // machine unless the user says so.
 const DefaultServerAddr = "127.0.0.1:8080"
 
-// DefaultNodeAddr is the address the node channel listens on.
-//
-// The node channel is the platform's control plane for machines: nodes
-// connect to it and hold the connection open. It is TLS, because a node
-// proves who it is with a certificate.
-const DefaultNodeAddr = "127.0.0.1:8444"
-
 // runServer starts the platform API server.
 //
 // The server is a stand-in for the platform: it speaks the same API, so the
@@ -61,10 +54,6 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 		srv.SetLogger(env.Stderr)
 	}
 
-	// The node channel is the platform's control plane for machines: nodes
-	// connect to it and hold the connection open. It is TLS, because a node
-	// presents a certificate.
-	//
 	// The gateway's address is what the machines are told to publish to,
 	// and what the clients are told to dial: the platform knows where its
 	// own data plane is.

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -136,17 +137,31 @@ func TestNodeHub_连上就在线断开就掉线(t *testing.T) {
 func TestNodeHub_欢迎帧说清楚是谁(t *testing.T) {
 	_, ts, statePath := startHub(t)
 
-	var lines []string
+	var (
+		mu    sync.Mutex
+		lines []string
+	)
 	startMachine(t, ts, "tok_abc", "team", "web-01", func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
 		lines = append(lines, fmt.Sprintf(format, args...))
 	})
 
 	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
 
 	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && len(lines) == 0 {
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		said := len(lines) > 0
+		mu.Unlock()
+		if said {
+			break
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
+
+	mu.Lock()
+	defer mu.Unlock()
 	if len(lines) == 0 {
 		t.Fatal("the machine did not say it connected")
 	}

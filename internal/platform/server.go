@@ -13,10 +13,12 @@
 //
 // The endpoints are:
 //
-//	GET  /api/v1/auth/whoami   the account behind the token
-//	POST /api/v1/auth/tokens   issue a new token
-//	GET  /api/v1/boxes         the boxes you own
-//	POST /api/v1/boxes         create a box
+//	GET    /api/v1/auth/whoami        the account behind the token
+//	POST   /api/v1/auth/tokens        issue a new token
+//	POST   /api/v1/auth/certificates  trade the token for a client certificate
+//	DELETE /api/v1/auth/certificates  revoke the certificates the token bought
+//	GET    /api/v1/boxes              the boxes you own
+//	POST   /api/v1/boxes             create a box
 //
 // The /api/v1 prefix is optional, so both
 //
@@ -302,6 +304,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.createToken(w, r)
 	case path == "/auth/certificates" && r.Method == http.MethodPost:
 		s.issueCertificate(w, r)
+	case path == "/auth/certificates" && r.Method == http.MethodDelete:
+		s.revokeCertificates(w, r)
 	case path == "/boxes" && r.Method == http.MethodGet:
 		s.listBoxes(w, r)
 	case path == "/boxes" && r.Method == http.MethodPost:
@@ -440,12 +444,41 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, created)
 }
 
+// IssueClient signs a client certificate for the account and records it.
+//
+// Signing and recording are one step on purpose: a certificate nobody
+// recorded cannot be revoked, and revocation is the only way back from a
+// certificate that got out.
+func (s *Server) IssueClient(accountID, login string) (*pki.Issued, error) {
+	authority, err := s.pki()
+	if err != nil {
+		return nil, err
+	}
+	issued, err := authority.IssueClient(accountID, login, pki.ClientLifetime)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	if err := s.store.RecordCertificate(store.Certificate{
+		Serial:    issued.Serial,
+		Account:   accountID,
+		Login:     login,
+		IssuedAt:  now.UTC().Format(time.RFC3339),
+		ExpiresAt: issued.ExpiresAt.UTC().Format(time.RFC3339),
+	}); err != nil {
+		return nil, err
+	}
+	return issued, nil
+}
+
 // issueCertificate trades a token for a client certificate.
 //
 // This is the handshake before the handshake: the token never travels to
 // the gateway. The client presents it to the platform once, gets a
 // certificate that says which account it is, and the gateway trusts that
-// certificate because the platform signed it.
+// certificate because the platform signed it — and because this platform
+// still has it on the list of certificates it vouches for.
 func (s *Server) issueCertificate(w http.ResponseWriter, r *http.Request) {
 	token, ok := s.requireToken(w, r)
 	if !ok {
@@ -458,12 +491,13 @@ func (s *Server) issueCertificate(w http.ResponseWriter, r *http.Request) {
 	}
 	noteUser(r, user.Login)
 
-	authority, err := s.pki()
+	issued, err := s.IssueClient(user.ID, user.Login)
 	if err != nil {
 		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
 		return
 	}
-	issued, err := authority.IssueClient(user.ID, user.Login, pki.ClientLifetime)
+
+	authority, err := s.pki()
 	if err != nil {
 		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
 		return
@@ -473,8 +507,34 @@ func (s *Server) issueCertificate(w http.ResponseWriter, r *http.Request) {
 		"certificate": string(issued.Certificate),
 		"private_key": string(issued.PrivateKey),
 		"ca":          string(authority.PEM()),
+		"serial":      issued.Serial,
 		"expires_at":  issued.ExpiresAt.UTC().Format(time.RFC3339),
 	})
+}
+
+// revokeCertificates revokes every certificate the account still holds.
+//
+// It is what logging out calls. The certificates themselves stay valid
+// until their expiry as far as TLS is concerned, so the gateway asks the
+// record — which is why revocation reaches the gateway at all.
+func (s *Server) revokeCertificates(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.requireToken(w, r)
+	if !ok {
+		return
+	}
+	user, found := s.store.UserByToken(token)
+	if !found {
+		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+		return
+	}
+	noteUser(r, user.Login)
+
+	revoked, err := s.store.RevokeCertificates(user.ID)
+	if err != nil {
+		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revoked": revoked})
 }
 
 // listBoxes answers with the boxes the token owns.

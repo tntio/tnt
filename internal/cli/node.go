@@ -2,15 +2,11 @@ package cli
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"runtime"
-	"sync"
-	"time"
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/node"
-	"tnthub.com/tnt/internal/pki"
 )
 
 // fleetConnect joins this machine to a fleet.
@@ -198,42 +194,16 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitError
 	}
 
-	// The certificate is short-lived, so it is fetched again before it
-	// expires rather than letting a tunnel die on a schedule.
-	var (
-		mu      sync.Mutex
-		tlsCfg  *tls.Config
-		expires time.Time
-	)
-	certificate := func(ctx context.Context) (*tls.Config, error) {
-		mu.Lock()
-		defer mu.Unlock()
-
-		if tlsCfg == nil || time.Until(expires) < time.Hour {
-			issued, err := conn.client.IssueCertificate(ctx)
-			if err != nil {
-				return nil, err
-			}
-			expires, err = time.Parse(time.RFC3339, issued.ExpiresAt)
-			if err != nil {
-				expires = time.Now().Add(pki.ClientLifetime)
-			}
-			tlsCfg, err = pki.ClientConfig(
-				[]byte(issued.Certificate),
-				[]byte(issued.PrivateKey),
-				[]byte(issued.CA),
-			)
-			if err != nil {
-				return nil, err
-			}
-		}
-		return tlsCfg, nil
-	}
+	// The certificate is short-lived, so the publisher fetches a fresh one
+	// as it goes: every new connection is opened with a certificate that
+	// has a while left, and the control connection keeps running on the
+	// one it was opened with.
+	certificate := newCertificateSource(conn.client)
 
 	client := &node.Client{
 		URL:           url,
 		Token:         token,
-		Publisher:     node.NewPublisher(certificate),
+		Publisher:     node.NewPublisher(certificate.TLSConfig),
 		Fleet:         cfg.Fleet,
 		Host:          cfg.Host,
 		Hostname:      cfg.Host,

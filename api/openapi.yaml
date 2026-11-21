@@ -181,10 +181,18 @@ paths:
 
         The token buys a certificate here, at the platform, and the
         certificate is what the gateway asks for in the TLS handshake. The
-        token itself never travels to the gateway — nor to the node
+        token itself never travels to the gateway — nor to the control
         channel.
 
-        The certificate is short-lived. Fetch it again before it expires.
+        The certificate is short-lived — minutes, not days — because it is
+        a bearer credential: whoever holds it is the account. Expiry does
+        not cut a connection that is already up (TLS checks the
+        certificate once, in the handshake), so fetch a new one for every
+        new connection.
+
+        Every certificate is recorded when it is signed. That record is
+        what makes revocation possible: the gateway looks the serial number
+        up and refuses one this platform no longer vouches for.
       responses:
         "201":
           description: The certificate, its key and the authority that signed it.
@@ -192,6 +200,40 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Certificate"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    delete:
+      operationId: revokeCertificates
+      tags: [auth]
+      summary: Revoke every certificate the account still holds
+      description: |
+        Logging out gives up the token and the certificates it bought. A
+        certificate is a bearer credential, so one that outlives the
+        logout is a credential nobody is using but somebody else might.
+
+        Revocation takes effect at the next handshake: the gateway checks
+        the serial number against this platform's record. Connections
+        already up are not cut — they end when their certificate would
+        have expired, minutes later.
+      responses:
+        "200":
+          description: How many live certificates were revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revoked]
+                properties:
+                  revoked:
+                    type: integer
+                    description: |
+                      Certificates that were still valid and are now
+                      revoked. Expired ones are not counted — there is
+                      nothing left to revoke.
+                    example: 2
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "500":
@@ -754,7 +796,7 @@ components:
 
     Certificate:
       type: object
-      required: [certificate, private_key, ca]
+      required: [certificate, private_key, ca, serial]
       properties:
         certificate:
           type: string
@@ -767,6 +809,13 @@ components:
           description: |
             The PEM encoded authority that signed it — the same authority
             the gateway presents its own certificate under.
+        serial:
+          type: string
+          description: |
+            The certificate's serial number in hex. The platform records
+            it; the gateway reads the same value out of the certificate and
+            refuses it once it is revoked.
+          example: 6f3a2c8b1d4e5f07
         expires_at:
           type: string
           format: date-time
@@ -999,6 +1048,11 @@ x-tnt-gateway:
     (`gateway`) and in the machine's welcome frame. `--gateway` overrides
     it.
   authentication: client-certificate
+  revocation: |
+    The certificate's serial number is checked against the platform's
+    record on every handshake. One that was revoked — or that the platform
+    never issued — is refused before a frame is read. Expiry is TLS's job;
+    the record is what makes a certificate stop working early.
   serverName: "<publish-id>.tnthub.app"
   frames:
     - direction: client -> gateway

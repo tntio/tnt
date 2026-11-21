@@ -231,6 +231,10 @@ type Certificate struct {
 	// CA is the PEM encoded authority that signed it — the same authority
 	// the gateway presents its own certificate under.
 	CA string `json:"ca"`
+	// Serial is the certificate's serial number in hex. The platform
+	// records it, and the gateway checks it, which is how a revoked
+	// certificate stops working before it expires.
+	Serial string `json:"serial"`
 	// ExpiresAt is when the certificate stops being valid.
 	ExpiresAt string `json:"expires_at"`
 }
@@ -248,6 +252,22 @@ func (c *Client) IssueCertificate(ctx context.Context) (*Certificate, error) {
 		return nil, fmt.Errorf("the platform returned an incomplete certificate")
 	}
 	return &cert, nil
+}
+
+// RevokeCertificates revokes every certificate the account still holds.
+//
+// It is what logging out does: the token is given up, and so are the
+// certificates it bought. A revoked certificate is refused at the next
+// handshake, so this reaches the gateway even though the gateway never sees
+// the token.
+func (c *Client) RevokeCertificates(ctx context.Context) (int, error) {
+	var out struct {
+		Revoked int `json:"revoked"`
+	}
+	if err := c.do(ctx, http.MethodDelete, pathIssueCertificate, nil, &out); err != nil {
+		return 0, err
+	}
+	return out.Revoked, nil
 }
 
 // Box is a sandbox.

@@ -192,3 +192,41 @@ func TestDirForState_在状态文件旁边(t *testing.T) {
 		t.Errorf("DirForState = %q, want %q", got, want)
 	}
 }
+
+func TestIssueClient_序号和有效期(t *testing.T) {
+	authority, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	before := time.Now()
+	issued, err := authority.IssueClient("u_1234", "joshua", ClientLifetime)
+	if err != nil {
+		t.Fatalf("IssueClient failed: %v", err)
+	}
+
+	// The serial is the handle revocation uses, so it has to be the serial
+	// that is actually in the certificate.
+	cert, err := tls.X509KeyPair(issued.Certificate, issued.PrivateKey)
+	if err != nil {
+		t.Fatalf("the issued key pair does not load: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse the certificate: %v", err)
+	}
+	if got := leaf.SerialNumber.Text(16); got != issued.Serial {
+		t.Errorf("Issued.Serial = %q, the certificate says %q", issued.Serial, got)
+	}
+	if issued.Serial == "" {
+		t.Error("the issued certificate has no serial")
+	}
+
+	// Short-lived: minutes, so a leaked certificate is not good for long.
+	if life := issued.ExpiresAt.Sub(before); life > ClientLifetime+time.Minute {
+		t.Errorf("the certificate lives %s, want at most %s", life, ClientLifetime)
+	}
+	if ClientLifetime > time.Hour {
+		t.Errorf("ClientLifetime = %s, want minutes, not hours", ClientLifetime)
+	}
+}

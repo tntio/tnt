@@ -141,8 +141,8 @@ func (e *e2e) env() []string {
 // startPlatform starts the platform API server.
 //
 // It is a real process, listening on a real port, serving the real HTTP
-// API out of the local state file. The node channel is a second listener
-// next to it.
+// API out of the local state file. The machines' control channel is a
+// WebSocket on the same port.
 func (e *e2e) startPlatform() {
 	e.t.Helper()
 

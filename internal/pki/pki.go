@@ -45,18 +45,29 @@ import (
 // Lifetimes.
 //
 // The client certificate is the one that matters: it is a bearer
-// credential, so it is short-lived compared with the CA. A real platform
-// would issue minutes and refresh them; this one issues a working day,
-// because a `tnt box port-forward` may sit open for a while and there is no
-// refresh loop here.
+// credential, so it is short-lived compared with the CA. Fifteen minutes is
+// short enough that a leaked certificate is not worth much, and long enough
+// that a tunnel opened just before a refresh is not cut off by it.
+//
+// Expiry does not interrupt a connection that is already up — TLS checks
+// the certificate once, in the handshake — so short lifetimes and
+// long-running tunnels coexist. What does have to refresh is every *new*
+// connection, which is why the machine and the client fetch a certificate
+// again once a third of its life is left.
 const (
 	// CALifetime is how long the authority's own certificate lasts.
 	CALifetime = 10 * 365 * 24 * time.Hour
 	// ClientLifetime is how long a client certificate lasts.
-	ClientLifetime = 12 * time.Hour
+	ClientLifetime = 15 * time.Minute
 	// ServerLifetime is how long the gateway's certificate lasts.
 	ServerLifetime = 30 * 24 * time.Hour
 )
+
+// RefreshAt is how much of a certificate's life must be left before it is
+// replaced. A certificate is fetched again when less than this remains, so
+// a connection opened at any moment uses one that outlives the handshake
+// comfortably.
+const RefreshAt = ClientLifetime / 3
 
 // File names inside the PKI directory.
 const (
@@ -107,6 +118,10 @@ type Issued struct {
 	Certificate []byte
 	// PrivateKey is the PEM encoded private key.
 	PrivateKey []byte
+	// Serial is the certificate's serial number, in hex. It is what the
+	// platform records at issuance and what a gateway looks up when it
+	// asks whether a certificate has been revoked.
+	Serial string
 	// ExpiresAt is when the certificate stops being valid.
 	ExpiresAt time.Time
 }
@@ -118,9 +133,8 @@ type Issued struct {
 // authority's own certificate comes with it, so the client can check the
 // peer right back — mutual TLS, with both sides trusting one root.
 //
-// It is used by the tunnel and by the node channel alike: both are the
-// same account talking to the same platform, and the certificate says who
-// the account is either way.
+// It is what the publisher uses, on every connection it opens to the
+// gateway: the certificate says which account the machine is acting for.
 func ClientConfig(certificatePEM, keyPEM, authorityPEM []byte) (*tls.Config, error) {
 	cert, err := tls.X509KeyPair(certificatePEM, keyPEM)
 	if err != nil {
@@ -258,7 +272,7 @@ func (a *Authority) IssueClient(accountID, login string, ttl time.Duration) (*Is
 //
 // The names cover every box: a box is reached as `<box>.tnthub.app`, so one
 // wildcard serves them all. The loopback names are there because the mock
-// gateway and the node channel listen on 127.0.0.1.
+// gateway listens on 127.0.0.1.
 func (a *Authority) IssueServer(commonName string, ttl time.Duration) (*Issued, error) {
 	if commonName == "" {
 		commonName = "tnt"
@@ -298,6 +312,7 @@ func (a *Authority) issue(tmpl *x509.Certificate, ttl time.Duration) (*Issued, e
 	return &Issued{
 		Certificate: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
 		PrivateKey:  pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+		Serial:      tmpl.SerialNumber.Text(16),
 		ExpiresAt:   tmpl.NotAfter,
 	}, nil
 }

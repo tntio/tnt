@@ -85,6 +85,10 @@ type state struct {
 	// Publishes are the open ways into the boxes. A publish is a name
 	// the gateway resolves back to a box and a port.
 	Publishes []Publish `json:"publishes"`
+	// Certificates are the client certificates the platform has signed.
+	// A gateway looks a certificate up here by serial number, so that a
+	// revoked one stops working before it expires.
+	Certificates []Certificate `json:"certificates"`
 }
 
 // Store is the local state.
@@ -147,6 +151,9 @@ func (s *Store) save() error {
 	}
 	if s.data.Publishes == nil {
 		s.data.Publishes = []Publish{}
+	}
+	if s.data.Certificates == nil {
+		s.data.Certificates = []Certificate{}
 	}
 
 	raw, err := json.MarshalIndent(s.data, "", "  ")

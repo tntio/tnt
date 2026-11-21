@@ -8,7 +8,6 @@ import (
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/gateway"
-	"tnthub.com/tnt/internal/pki"
 	"tnthub.com/tnt/internal/platform"
 )
 
@@ -73,13 +72,6 @@ func (g *globals) openPlatform(ctx context.Context, env *Env, token string) (*pl
 	}, nil
 }
 
-// openTunnel returns the dialer for the box tunnel.
-//
-// The ticket into the gateway is a **client certificate**, not the token:
-// the token is traded for one at the platform, and the gateway asks for the
-// certificate during the TLS handshake. The token itself never goes near
-// the gateway.
-//
 // gatewayAddress says where the gateway is.
 //
 // The platform knows: the machine published its port to the gateway the
@@ -99,44 +91,49 @@ func (g *globals) gatewayAddress(fromPlatform string) string {
 // certificate during the TLS handshake. The token itself never goes near
 // the gateway.
 //
+// The certificate is fetched by the dialer, once per connection, and
+// replaced before it expires — a `port-forward` that runs all afternoon
+// keeps working without anyone restarting it.
+//
 // The address is the gateway's: there is no in-process gateway here,
 // because the tunnel the client wants lives in the gateway the machine
 // published to.
 func (g *globals) openTunnel(ctx context.Context, env *Env, conn *platformConn, addr string) (*gateway.Dialer, func(), error) {
-	issued, err := conn.client.IssueCertificate(ctx)
-	if err != nil {
-		return nil, nil, err
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return nil, nil, fmt.Errorf("the platform did not say where the gateway is — pass --gateway")
 	}
+
+	// The certificate is short-lived, so it is fetched by the dialer: once
+	// per new connection, and replaced before it expires. A port-forward
+	// that runs all afternoon keeps working without a restart.
+	source := newCertificateSource(conn.client)
 
 	if env.Dialer != nil {
 		// An injected dialer wins — that is how the tests point at a
 		// fake. It still gets the certificate the platform issued, so the
 		// exchange is part of what is being tested.
-		cert, err := tls.X509KeyPair([]byte(issued.Certificate), []byte(issued.PrivateKey))
-		if err != nil {
-			return nil, nil, fmt.Errorf("load the client certificate: %w", err)
+		base := env.Dialer
+		dialer := *base
+		dialer.TLSConfigFunc = func(ctx context.Context) (*tls.Config, error) {
+			fresh, err := source.TLSConfig(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if base.TLSConfig == nil {
+				return fresh, nil
+			}
+			// Keep the injected trust settings; only the identity
+			// changes from connection to connection.
+			cfg := base.TLSConfig.Clone()
+			cfg.Certificates = fresh.Certificates
+			return cfg, nil
 		}
-		cfg := &tls.Config{MinVersion: tls.VersionTLS12}
-		if env.Dialer.TLSConfig != nil {
-			cfg = env.Dialer.TLSConfig.Clone()
-		}
-		cfg.Certificates = []tls.Certificate{cert}
-		dialer := *env.Dialer
-		dialer.TLSConfig = cfg
 		return &dialer, func() {}, nil
 	}
 
-	cfg, err := pki.ClientConfig(
-		[]byte(issued.Certificate),
-		[]byte(issued.PrivateKey),
-		[]byte(issued.CA),
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if strings.TrimSpace(addr) == "" {
-		return nil, nil, fmt.Errorf("the platform did not say where the gateway is — pass --gateway")
-	}
-	return &gateway.Dialer{Addr: addr, TLSConfig: cfg}, func() {}, nil
+	return &gateway.Dialer{
+		Addr:          addr,
+		TLSConfigFunc: source.TLSConfig,
+	}, func() {}, nil
 }

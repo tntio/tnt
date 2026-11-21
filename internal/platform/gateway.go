@@ -225,7 +225,22 @@ func (g *Gateway) handle(raw net.Conn) {
 	}
 	// The account is the common name; that is what the platform put there
 	// when it issued the certificate.
-	account := state.PeerCertificates[0].Subject.CommonName
+	leaf := state.PeerCertificates[0]
+	account := leaf.Subject.CommonName
+
+	// A certificate the platform signed but does not vouch for any more is
+	// not a way in. The chain proves who signed it; the record proves the
+	// platform still means it — which is what makes revocation reach a
+	// certificate that has not expired yet.
+	serial := leaf.SerialNumber.Text(16)
+	if known, revoked := g.store.CertificateStatus(serial); !known || revoked {
+		reason := "it is not one this platform issued"
+		if known {
+			reason = "it was revoked"
+		}
+		g.logf("refused account=%s serial=%s: %s", account, serial, reason)
+		return
+	}
 	serverName := state.ServerName
 	from := raw.RemoteAddr().String()
 

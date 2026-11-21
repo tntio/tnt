@@ -97,6 +97,14 @@ type Dialer struct {
 	// per box; everything else (root CAs, client certificates) is kept.
 	TLSConfig *tls.Config
 
+	// TLSConfigFunc, when set, builds the configuration for each new
+	// connection. It is how a long-running command keeps up with a
+	// short-lived client certificate: the certificate is fetched again
+	// when the config it is in is about to expire, and every connection
+	// after that uses the fresh one. When it is nil, TLSConfig is used as
+	// it is.
+	TLSConfigFunc func(ctx context.Context) (*tls.Config, error)
+
 	// DialContext opens the raw TCP connection. nil means net.Dialer.
 	// Tests inject a custom dialer here.
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -131,9 +139,22 @@ func (d *Dialer) Dial(ctx context.Context, publishID string) (net.Conn, error) {
 		return nil, fmt.Errorf("connect to gateway %s: %w", addr, err)
 	}
 
-	cfg := &tls.Config{}
-	if d.TLSConfig != nil {
+	var cfg *tls.Config
+	switch {
+	case d.TLSConfigFunc != nil:
+		fresh, err := d.TLSConfigFunc(ctx)
+		if err != nil {
+			raw.Close()
+			return nil, err
+		}
+		if fresh != nil {
+			cfg = fresh.Clone()
+		}
+	case d.TLSConfig != nil:
 		cfg = d.TLSConfig.Clone()
+	}
+	if cfg == nil {
+		cfg = &tls.Config{}
 	}
 	// This is the routing: the gateway reads the server name to know
 	// which publish the client wants.

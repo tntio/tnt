@@ -1,0 +1,162 @@
+package store
+
+import (
+	"fmt"
+	"testing"
+	"time"
+)
+
+// freshCertificate is a record that is alive now.
+func freshCertificate(account, serial string, ttl time.Duration) Certificate {
+	now := time.Now()
+	return Certificate{
+		Serial:    serial,
+		Account:   account,
+		Login:     "joshua",
+		IssuedAt:  now.UTC().Format(time.RFC3339),
+		ExpiresAt: now.Add(ttl).UTC().Format(time.RFC3339),
+	}
+}
+
+func newCertificateStore(t *testing.T) *Store {
+	t.Helper()
+	return NewStore(t.TempDir() + "/state.json")
+}
+
+func TestRecordCertificate_签过就查得到(t *testing.T) {
+	s := newCertificateStore(t)
+
+	if err := s.RecordCertificate(freshCertificate("u_a", "abc123", 15*time.Minute)); err != nil {
+		t.Fatalf("RecordCertificate failed: %v", err)
+	}
+
+	known, revoked := s.CertificateStatus("abc123")
+	if !known {
+		t.Fatal("the certificate the platform signed is not known")
+	}
+	if revoked {
+		t.Error("a fresh certificate is already revoked")
+	}
+
+	known, _ = s.CertificateStatus("never-signed")
+	if known {
+		t.Error("a serial nobody signed is known")
+	}
+}
+
+func TestRevokeCertificates_掉线之后全部作废(t *testing.T) {
+	s := newCertificateStore(t)
+
+	for i := 0; i < 2; i++ {
+		if err := s.RecordCertificate(freshCertificate("u_a", fmt.Sprintf("serial-%d", i), 15*time.Minute)); err != nil {
+			t.Fatalf("RecordCertificate failed: %v", err)
+		}
+	}
+	// Somebody else's certificate is not caught by the sweep.
+	if err := s.RecordCertificate(freshCertificate("u_b", "serial-b", 15*time.Minute)); err != nil {
+		t.Fatalf("RecordCertificate failed: %v", err)
+	}
+
+	revoked, err := s.RevokeCertificates("u_a")
+	if err != nil {
+		t.Fatalf("RevokeCertificates failed: %v", err)
+	}
+	if revoked != 2 {
+		t.Errorf("revoked = %d, want 2", revoked)
+	}
+
+	for _, serial := range []string{"serial-0", "serial-1"} {
+		if _, revoked := s.CertificateStatus(serial); !revoked {
+			t.Errorf("%s is still vouched for", serial)
+		}
+	}
+	if _, revoked := s.CertificateStatus("serial-b"); revoked {
+		t.Error("revoking one account's certificates revoked somebody else's")
+	}
+
+	// Nothing live is left, so a second logout has nothing to do.
+	again, err := s.RevokeCertificates("u_a")
+	if err != nil {
+		t.Fatalf("RevokeCertificates failed: %v", err)
+	}
+	if again != 0 {
+		t.Errorf("revoked = %d on the second sweep, want 0", again)
+	}
+}
+
+func TestRevokeCertificates_过期的不算(t *testing.T) {
+	s := newCertificateStore(t)
+
+	expired := freshCertificate("u_a", "dead", 15*time.Minute)
+	expired.ExpiresAt = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	if err := s.RecordCertificate(expired); err != nil {
+		t.Fatalf("RecordCertificate failed: %v", err)
+	}
+
+	revoked, err := s.RevokeCertificates("u_a")
+	if err != nil {
+		t.Fatalf("RevokeCertificates failed: %v", err)
+	}
+	if revoked != 0 {
+		t.Errorf("revoked = %d, want 0 — an expired certificate is already dead", revoked)
+	}
+}
+
+func TestCertificates_按账号分开(t *testing.T) {
+	s := newCertificateStore(t)
+
+	if err := s.RecordCertificate(freshCertificate("u_a", "a", time.Minute)); err != nil {
+		t.Fatalf("RecordCertificate failed: %v", err)
+	}
+	if err := s.RecordCertificate(freshCertificate("u_b", "b", time.Minute)); err != nil {
+		t.Fatalf("RecordCertificate failed: %v", err)
+	}
+
+	mine := s.Certificates("u_a")
+	if len(mine) != 1 || mine[0].Serial != "a" {
+		t.Errorf("Certificates(u_a) = %+v, want only serial a", mine)
+	}
+	if all := s.Certificates(""); len(all) != 2 {
+		t.Errorf("Certificates(all) has %d records, want 2", len(all))
+	}
+}
+
+func TestRecordCertificate_过期很久的记录会被清掉(t *testing.T) {
+	s := newCertificateStore(t)
+
+	old := freshCertificate("u_a", "old", 15*time.Minute)
+	old.ExpiresAt = time.Now().Add(-7 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	if err := s.RecordCertificate(old); err != nil {
+		t.Fatalf("RecordCertificate failed: %v", err)
+	}
+	fresh := freshCertificate("u_a", "fresh", 15*time.Minute)
+	if err := s.RecordCertificate(fresh); err != nil {
+		t.Fatalf("RecordCertificate failed: %v", err)
+	}
+
+	if known, _ := s.CertificateStatus("old"); known {
+		t.Error("a record that expired a week ago is still in the file")
+	}
+	if known, _ := s.CertificateStatus("fresh"); !known {
+		t.Error("the fresh record was pruned with the old one")
+	}
+}
+
+func TestCertificateStatus_吊销后仍在记录里(t *testing.T) {
+	s := newCertificateStore(t)
+
+	if err := s.RecordCertificate(freshCertificate("u_a", "gone", time.Minute)); err != nil {
+		t.Fatalf("RecordCertificate failed: %v", err)
+	}
+	if _, err := s.RevokeCertificates("u_a"); err != nil {
+		t.Fatalf("RevokeCertificates failed: %v", err)
+	}
+
+	// The gateway has to be able to tell "revoked" from "never seen": the
+	// first is a refusal it can explain, the second is a refusal it can
+	// only guess about.
+	known, revoked := s.CertificateStatus("gone")
+	if !known || !revoked {
+		t.Errorf("CertificateStatus = (known=%v, revoked=%v), want (true, true)", known, revoked)
+	}
+}

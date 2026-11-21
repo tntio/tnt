@@ -7,6 +7,7 @@ import (
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/credential"
+	"tnthub.com/tnt/internal/pki"
 )
 
 // runAuth dispatches the auth subcommands.
@@ -191,11 +192,38 @@ func authWhoami(ctx context.Context, g *globals, args []string, env *Env) int {
 	return ExitOK
 }
 
-// authLogout removes the stored token.
+// authLogout gives up the stored token, and the certificates it bought.
+//
+// A certificate is a bearer credential: whoever holds it is the account,
+// whether or not they still have the token. So logging out revokes them at
+// the platform first — the gateway checks the record on every handshake,
+// which is how a certificate stops working before its fifteen minutes are
+// up.
+//
+// Revoking is best effort. An unreachable platform must not trap somebody
+// in a session they want out of: the token is forgotten anyway, and the
+// certificates expire on their own soon enough.
 func authLogout(ctx context.Context, g *globals, args []string, env *Env) int {
 	if len(args) > 0 {
 		fmt.Fprintf(env.Stderr, "tnt auth logout: unexpected argument %q\n", args[0])
 		return ExitUsage
+	}
+
+	revoked := 0
+	if cred, err := env.Store.Load(); err == nil {
+		endpoint := g.endpoint
+		if endpoint == "" {
+			endpoint = cred.Endpoint
+		}
+		n, err := revokeCertificates(ctx, g, env, cred.Token, endpoint)
+		switch {
+		case err != nil:
+			fmt.Fprintf(env.Stderr, "tnt auth logout: the platform did not revoke the certificates: %v\n", err)
+			fmt.Fprintf(env.Stderr, "tnt auth logout: they expire on their own within %d minutes\n",
+				int(pki.ClientLifetime.Minutes()))
+		default:
+			revoked = n
+		}
 	}
 
 	if err := env.Store.Clear(); err != nil {
@@ -204,10 +232,28 @@ func authLogout(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 
 	if g.output == "json" {
-		return reportJSON(env, map[string]any{"logged_out": true})
+		return reportJSON(env, map[string]any{"logged_out": true, "revoked": revoked})
 	}
 	fmt.Fprintln(env.Stdout, "Logged out")
 	return ExitOK
+}
+
+// revokeCertificates asks the platform to revoke everything the token
+// bought.
+//
+// The endpoint may come from the stored credential, so logging out reaches
+// the platform the token was issued for even when no --endpoint is given.
+func revokeCertificates(ctx context.Context, g *globals, env *Env, token, endpoint string) (int, error) {
+	local := *g
+	local.endpoint = endpoint
+
+	conn, err := local.openPlatform(ctx, env, token)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.close()
+
+	return conn.client.RevokeCertificates(ctx)
 }
 
 // describeUser renders a user for human output.

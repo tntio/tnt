@@ -48,6 +48,21 @@
     并且 输出应该包含 Logged out
     并且 本地没有保存 token
 
+  场景: 登出把发出去的证书一并吊销
+    假如 我已经登录了 token tok_abc
+    并且 token 可以换成客户端证书
+    当 我执行 "tnt auth logout"
+    那么 退出码应该是 0
+    并且 刚刚换到的证书应该被吊销
+
+  场景: 登出时平台连不上也要退出
+    假如 我已经登录了 token tok_abc
+    并且 token 可以换成客户端证书
+    当 我执行 "tnt auth logout --endpoint http://127.0.0.1:1/api/v1"
+    那么 退出码应该是 0
+    并且 输出应该包含 Logged out
+    并且 本地没有保存 token
+
   场景: 环境变量里的 token 优先于本地存的
     假如 我已经登录了 token tok_abc
     并且 平台认识这个 token tok_env

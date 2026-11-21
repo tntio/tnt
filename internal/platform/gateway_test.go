@@ -22,6 +22,7 @@ import (
 // and the state behind them.
 type testGateway struct {
 	gw        *Gateway
+	srv       *Server
 	addr      string
 	statePath string
 	publish   store.Publish
@@ -79,8 +80,18 @@ func startTestGateway(t *testing.T) *testGateway {
 	if err != nil {
 		t.Fatalf("EnsureUserForToken failed: %v", err)
 	}
-	authority := authorityOf(t, statePath)
-	tlsConfig := clientTLS(t, authority, user.ID, user.Login)
+
+	// The platform issues the machine's certificate, and records it: the
+	// gateway refuses a certificate it cannot look up.
+	srv := NewLocalServer(statePath)
+	issued, err := srv.IssueClient(user.ID, user.Login)
+	if err != nil {
+		t.Fatalf("IssueClient failed: %v", err)
+	}
+	tlsConfig, err := pki.ClientConfig(issued.Certificate, issued.PrivateKey, authorityOf(t, statePath).PEM())
+	if err != nil {
+		t.Fatalf("ClientConfig failed: %v", err)
+	}
 
 	publisher := node.NewPublisher(func(context.Context) (*tls.Config, error) {
 		return tlsConfig, nil
@@ -94,6 +105,7 @@ func startTestGateway(t *testing.T) *testGateway {
 
 	return &testGateway{
 		gw:        gw,
+		srv:       srv,
 		addr:      ln.Addr().String(),
 		statePath: statePath,
 		publish:   *publish,
@@ -112,22 +124,21 @@ func authorityOf(t *testing.T, statePath string) *pki.Authority {
 
 // clientTLS returns the TLS configuration a client of the given account
 // uses for the gateway.
-func clientTLS(t *testing.T, authority *pki.Authority, account, login string) *tls.Config {
+//
+// The certificate comes from the platform — signing and recording happen
+// together — because the gateway refuses one it cannot look up.
+func clientTLS(t *testing.T, e *testGateway, account, login string) *tls.Config {
 	t.Helper()
 
-	issued, err := authority.IssueClient(account, login, time.Hour)
+	issued, err := e.srv.IssueClient(account, login)
 	if err != nil {
 		t.Fatalf("IssueClient failed: %v", err)
 	}
-	cert, err := tls.X509KeyPair(issued.Certificate, issued.PrivateKey)
+	cfg, err := pki.ClientConfig(issued.Certificate, issued.PrivateKey, authorityOf(t, e.statePath).PEM())
 	if err != nil {
-		t.Fatalf("the issued key pair does not load: %v", err)
+		t.Fatalf("ClientConfig failed: %v", err)
 	}
-	return &tls.Config{
-		ServerName:   "localhost",
-		RootCAs:      authority.Pool(),
-		Certificates: []tls.Certificate{cert},
-	}
+	return cfg
 }
 
 // dialPublish opens a client connection to a published port.
@@ -202,12 +213,11 @@ func TestGateway_别的CA签的证书会被拒绝(t *testing.T) {
 func TestGateway_证书说你是谁就能进你的端口(t *testing.T) {
 	e := startTestGateway(t)
 
-	authority := authorityOf(t, e.statePath)
 	user, err := store.NewStore(e.statePath).EnsureUserForToken("tok_abc")
 	if err != nil {
 		t.Fatalf("EnsureUserForToken failed: %v", err)
 	}
-	conn := dialPublish(t, e.addr, clientTLS(t, authority, user.ID, user.Login), e.publish.ID)
+	conn := dialPublish(t, e.addr, clientTLS(t, e, user.ID, user.Login), e.publish.ID)
 
 	// The frame carries the port and nothing else: who is asking was
 	// settled by the certificate.
@@ -242,8 +252,7 @@ func TestGateway_别人的证书进不了我的端口(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureUserForToken failed: %v", err)
 	}
-	authority := authorityOf(t, e.statePath)
-	conn := dialPublish(t, e.addr, clientTLS(t, authority, other.ID, other.Login), e.publish.ID)
+	conn := dialPublish(t, e.addr, clientTLS(t, e, other.ID, other.Login), e.publish.ID)
 
 	fmt.Fprint(conn, "TNT/1 port=22\n")
 	line, err := bufio.NewReader(conn).ReadString('\n')
@@ -258,12 +267,11 @@ func TestGateway_别人的证书进不了我的端口(t *testing.T) {
 func TestGateway_没发布过的端口进不去(t *testing.T) {
 	e := startTestGateway(t)
 
-	authority := authorityOf(t, e.statePath)
 	user, err := store.NewStore(e.statePath).EnsureUserForToken("tok_abc")
 	if err != nil {
 		t.Fatalf("EnsureUserForToken failed: %v", err)
 	}
-	conn := dialPublish(t, e.addr, clientTLS(t, authority, user.ID, user.Login), e.publish.ID)
+	conn := dialPublish(t, e.addr, clientTLS(t, e, user.ID, user.Login), e.publish.ID)
 
 	// The publish is for port 22; asking for another port is asking for
 	// something nobody published.
@@ -280,12 +288,11 @@ func TestGateway_没发布过的端口进不去(t *testing.T) {
 func TestGateway_一条publish可以接多个客户端(t *testing.T) {
 	e := startTestGateway(t)
 
-	authority := authorityOf(t, e.statePath)
 	user, err := store.NewStore(e.statePath).EnsureUserForToken("tok_abc")
 	if err != nil {
 		t.Fatalf("EnsureUserForToken failed: %v", err)
 	}
-	cfg := clientTLS(t, authority, user.ID, user.Login)
+	cfg := clientTLS(t, e, user.ID, user.Login)
 
 	// Two clients, one after the other: the publish is one way in, and
 	// every client gets its own connection through it.
@@ -311,4 +318,46 @@ func TestGateway_一条publish可以接多个客户端(t *testing.T) {
 		}
 		conn.Close()
 	}
+}
+
+func TestGateway_吊销的证书进不来(t *testing.T) {
+	e := startTestGateway(t)
+
+	user, err := store.NewStore(e.statePath).EnsureUserForToken("tok_abc")
+	if err != nil {
+		t.Fatalf("EnsureUserForToken failed: %v", err)
+	}
+	// A perfectly good certificate, issued and recorded — and then
+	// revoked, the way logging out does.
+	cfg := clientTLS(t, e, user.ID, user.Login)
+	if _, err := e.srv.store.RevokeCertificates(user.ID); err != nil {
+		t.Fatalf("RevokeCertificates failed: %v", err)
+	}
+
+	expectRejected(t, e.addr, &tls.Config{
+		ServerName:   e.publish.ID + ".tnthub.app",
+		RootCAs:      cfg.RootCAs,
+		Certificates: cfg.Certificates,
+	})
+}
+
+func TestGateway_没记录的证书进不来(t *testing.T) {
+	e := startTestGateway(t)
+
+	// Signed by the right authority, but never recorded by the platform:
+	// the gateway cannot account for it, so it does not vouch for it.
+	issued, err := authorityOf(t, e.statePath).IssueClient("u_unrecorded", "unrecorded", time.Hour)
+	if err != nil {
+		t.Fatalf("IssueClient failed: %v", err)
+	}
+	cert, err := tls.X509KeyPair(issued.Certificate, issued.PrivateKey)
+	if err != nil {
+		t.Fatalf("the issued key pair does not load: %v", err)
+	}
+
+	expectRejected(t, e.addr, &tls.Config{
+		ServerName:   e.publish.ID + ".tnthub.app",
+		RootCAs:      authorityOf(t, e.statePath).Pool(),
+		Certificates: []tls.Certificate{cert},
+	})
 }
