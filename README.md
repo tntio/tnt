@@ -791,6 +791,14 @@ pid to `tnt-server.pid` and the output to `tnt-server.log`, and `stop`
 asks it to go away. Installing never needs root, and the same commands work
 on a laptop and on a server.
 
+The fleet node's service takes the fleet directory with it — a service has
+no home directory to guess from:
+
+```
+$ tnt fleet service install --fleet-dir /srv/tnt/fleet
+Service tnt-fleet installed (unit: /root/.config/tnt/services/tnt-fleet.service)
+```
+
 The files live next to the credential file, so `$TNT_CONFIG_DIR` moves
 them:
 

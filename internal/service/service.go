@@ -75,10 +75,16 @@ func Gateway(exe, addr, statePath string) Descriptor {
 //
 // The agent needs a platform endpoint: it is a separate process, so it
 // cannot start a platform inside itself and expect it to stay.
-func Fleet(exe, endpoint string) Descriptor {
+func Fleet(exe, endpoint, fleetDir string) Descriptor {
 	exec := []string{exe, "fleet", "node"}
 	if endpoint != "" {
 		exec = append(exec, "--endpoint", endpoint)
+	}
+	// The fleet directory is where the machine keeps the rootfs and the
+	// boxes. A service has no home directory to guess from, so it is
+	// named in the unit when the operator says where it is.
+	if fleetDir != "" {
+		exec = append(exec, "--fleet-dir", fleetDir)
 	}
 	return Descriptor{
 		Name:        "tnt-fleet",

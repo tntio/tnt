@@ -221,7 +221,7 @@ func serviceDescriptor(group string, g *globals, env *Env) (service.Descriptor, 
 			return service.Descriptor{}, fmt.Errorf(
 				"the fleet node needs a platform endpoint — pass --endpoint or set TNT_BASE_URL")
 		}
-		return service.Fleet(exe, g.endpoint), nil
+		return service.Fleet(exe, g.endpoint, g.fleetDir), nil
 	case "gateway":
 		addr := g.addr
 		if addr == "" {
