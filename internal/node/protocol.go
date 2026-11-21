@@ -15,7 +15,7 @@
 //	node -> platform:  {"type":"hello","fleet":"team","host":"web-01",…}
 //	platform -> node:  {"type":"welcome","node_id":"nod_x","fleet":"team","gateway":"host:port"}
 //	platform -> node:  {"type":"start","box_id":"box_y","box":"web"}
-//	platform -> node:  {"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80,"idle_seconds":300}
+//	platform -> node:  {"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80}
 //	node -> platform:  {"type":"published","id":"pub-x"}
 //	platform -> node:  {"type":"unassign","id":"pub-x"}
 //	platform -> node:  {"type":"remove","box_id":"box_y","box":"web"}
@@ -138,12 +138,13 @@ type Message struct {
 	BoxCPUs      int `json:"box_cpus,omitempty"`
 	BoxMemoryMiB int `json:"box_memory_mib,omitempty"`
 
-	// welcome and assign: how long a box of this fleet may sit idle
-	// before it is put to sleep. Zero means it never sleeps.
+	// welcome: how long a box of this fleet may sit idle before it is
+	// put to sleep. Zero means it never sleeps.
 	//
-	// The welcome says what the fleet's rule is; the assign says what
-	// the rule is right now, for this box; the sleep says how long the
-	// box sat idle before the platform put it to sleep.
+	// The welcome says what the fleet's rule is; the sleep says how
+	// long the box sat idle before the platform put it to sleep. The
+	// rule itself is the platform's business — it is the one that
+	// decides — so it is not repeated on every box.
 	IdleSeconds int `json:"idle_seconds,omitempty"`
 
 	// assign, unassign, published and remove: which publish this is

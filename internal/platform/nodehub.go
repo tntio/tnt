@@ -183,12 +183,11 @@ func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int) error {
 	}()
 
 	raw, err := node.Encode(node.Message{
-		Type:        node.TypeAssign,
-		ID:          publishID,
-		BoxID:       boxID,
-		Box:         box,
-		Port:        port,
-		IdleSeconds: h.idleSeconds(boxID),
+		Type:  node.TypeAssign,
+		ID:    publishID,
+		BoxID: boxID,
+		Box:   box,
+		Port:  port,
 	})
 	if err != nil {
 		return err
@@ -223,10 +222,9 @@ func (h *NodeHub) Start(nodeID, boxID, box string) error {
 	}
 
 	raw, err := node.Encode(node.Message{
-		Type:        node.TypeStart,
-		BoxID:       boxID,
-		Box:         box,
-		IdleSeconds: h.idleSeconds(boxID),
+		Type:  node.TypeStart,
+		BoxID: boxID,
+		Box:   box,
 	})
 	if err != nil {
 		return err
@@ -326,23 +324,6 @@ func (h *NodeHub) recordEvent(boxID, message string) {
 	if err := h.store.RecordEvent(boxID, api.BoxStateError, message); err != nil {
 		h.logf("could not write the event of the box %s: %v", boxID, err)
 	}
-}
-
-// idleSeconds is how long the box may sit idle before the machine puts
-// it to sleep.
-//
-// It is the fleet's answer: the fleet says how long its boxes may sleep,
-// and the machine is told.
-func (h *NodeHub) idleSeconds(boxID string) int {
-	box, ok := h.store.BoxByID(boxID)
-	if !ok {
-		return 0
-	}
-	fleet, ok := h.store.FleetByID(box.Fleet)
-	if !ok {
-		return 0
-	}
-	return fleet.IdleMinutes * 60
 }
 
 // Unassign tells a machine to stop publishing.

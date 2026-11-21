@@ -105,9 +105,12 @@ type Client struct {
 	conn    *websocket.Conn
 	writeMu sync.Mutex
 
-	// idle is how long a box may sit idle before the machine puts it to
-	// sleep. The fleet says: it is the fleet's policy, and every box of
-	// the fleet follows it.
+	// idle is how long a box of this fleet may sit idle before it is put
+	// to sleep.
+	//
+	// The fleet says it, and the platform is the one that applies it: the
+	// machine is told what to do, not when. The machine keeps the number
+	// so it can say what the fleet's rule is.
 	idle time.Duration
 }
 
@@ -277,14 +280,6 @@ func (c *Client) start(conn *websocket.Conn, msg Message) {
 		return
 	}
 
-	// The fleet says how long this box may sit idle. The platform
-	// decides when it falls asleep; the machine only carries it out.
-	idle := c.idle
-	if msg.IdleSeconds > 0 {
-		idle = time.Duration(msg.IdleSeconds) * time.Second
-	}
-	c.logf("the box %s may sit idle for %s", msg.Box, idle)
-
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 		defer cancel()
@@ -359,15 +354,10 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 
 	// The box is named by its id: a name is unique per account, and two
 	// accounts may each own a box called "web".
-	// The fleet says how long this box may sit idle: the platform is the
-	// one that decides when a box falls asleep, and the publish carries
-	// the rule that is right now.
-	idle := c.idle
-	if msg.IdleSeconds > 0 {
-		idle = time.Duration(msg.IdleSeconds) * time.Second
-	}
-	c.logf("the box %s may sit idle for %s", msg.Box, idle)
-
+	//
+	// How long the box may sit idle is the platform's business: it is the
+	// one that decides when a box falls asleep. The machine is told what
+	// to do, not when.
 	resolver := func(ctx context.Context, refresh bool) (string, error) {
 		if refresh {
 			c.Sandbox.Refresh(msg.BoxID)

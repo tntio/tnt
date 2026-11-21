@@ -1314,8 +1314,8 @@ then the bytes of that one client
 ```
 {"type":"hello","fleet":"team","host":"web-01","shared_fs":true,…}
 {"type":"welcome","node_id":"nod_x","gateway":"127.0.0.1:8443","box_cpus":2,"box_memory_mib":1024,"idle_seconds":300}
-{"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80,"idle_seconds":300}
-{"type":"start","box_id":"box_y","box":"web","idle_seconds":300}
+{"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80}
+{"type":"start","box_id":"box_y","box":"web"}
 {"type":"published","id":"pub-x"}
 {"type":"unassign","id":"pub-x"}
 {"type":"remove","box_id":"box_y","box":"web"}
@@ -1326,10 +1326,10 @@ then the bytes of that one client
 ```
 
 The welcome frame carries the fleet's rule: how big its boxes are and how
-long they may sit idle. The assign frame repeats the idle time, because
-that is the rule right now. The state frame is the machine saying where
-its box is — `running`, `suspend` or `error` — and why, when there is a
-why.
+long they may sit idle. The rule is not repeated on every box: the
+platform decides when a box falls asleep, and it tells the machine what to
+do, not when. The state frame is the machine saying where its box is —
+`running`, `suspend` or `error` — and why, when there is a why.
 
 The start frame is the platform saying that a box was made: a new box is
 not asleep, it is a machine that has to be booted. The machine starts it
