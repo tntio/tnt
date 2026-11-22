@@ -71,7 +71,7 @@ info:
     | `unknown_project` | 401 | The platform does not know the project the signature names. |
     | `expired_signature` | 401 | The request is dated too far from the platform's clock. |
     | `replayed_request` | 401 | The request's nonce has been seen before: it is a copy. |
-    | `admin_required` | 403 | The command is for administrators only. |
+    | `system_required` | 403 | The command is for the system project only. |
     | `fleet_forbidden` | 403 | The account may not use that fleet. |
     | `box_forbidden` | 403 | The account may not touch that sandbox. |
     | `no_permission` | 403 | The account may not do that at all. An ordinary account is not told that fleets exist. |
@@ -161,9 +161,9 @@ paths:
         the same key always names the same project and nobody may claim an
         id that belongs to another key.
 
-        The first project on a platform is the administrator: the fleet
-        commands are for administrators only, and an ordinary project is
-        not even told that fleets exist.
+        The first project on a platform is the system project: the fleet
+        commands are for it only, and an ordinary project is not even told
+        that fleets exist.
       security: []
       requestBody:
         required: true
@@ -207,7 +207,7 @@ paths:
       summary: Delete a project
       description: |
         The project goes away for good. A project that still holds
-        sandboxes is not deleted: they would lose their owner.
+        sandboxes is not deleted: they would lose their project.
       parameters:
         - $ref: "#/components/parameters/ProjectID"
       responses:
@@ -361,7 +361,7 @@ paths:
         picked.
 
         A sandbox cannot be created when the account may use no fleet at
-        all. An administrator is told `no_fleet`; an ordinary account is
+        all. Only the system project is told `no_fleet`; an ordinary project is
         told `no_permission`, because it is not told that fleets exist.
 
         When there is no machine to put it on — the fleet has none
@@ -457,9 +457,9 @@ paths:
       summary: Create a fleet
       description: |
         A fleet is a pool of machines. It has no owner: it belongs to the
-        platform, and every administrator may manage it.
+        platform, and the system project manages it.
 
-        Administrators only.
+        The system project only.
       requestBody:
         required: true
         content:
@@ -588,7 +588,7 @@ paths:
       tags: [fleets]
       summary: Delete a fleet
       description: |
-        Fleets have no owner: any administrator may delete any fleet.
+        Fleets have no owner: the system project may delete any fleet.
 
         A fleet that still holds machines (`fleet_not_empty`) or sandboxes
         (`fleet_not_empty`) cannot be deleted — the machines have to leave
@@ -628,10 +628,10 @@ paths:
       tags: [fleets]
       summary: The accounts on a fleet's member list
       description: |
-        Members are the ordinary accounts that may use the fleet. The list
-        is by account id; the login is resolved for display.
+        Members are the ordinary projects that may use the fleet. The list
+        stores project ids; the name is resolved for display.
 
-        Administrators only.
+        The system project only.
       parameters:
         - $ref: "#/components/parameters/FleetName"
       responses:
@@ -657,8 +657,8 @@ paths:
         member of the collection, not a verb.
 
         An empty `account` means the caller. Otherwise the account is named
-        by **id** — an id is the account's identity, and a login name can
-        name more than one account.
+        by **id** — an id is the project's identity, and a name can
+        name more than one project.
 
         Adding an account that is already a member changes nothing.
 
@@ -870,7 +870,7 @@ paths:
         A box that is in `error` says why in its last event — the machine
         tells the platform what went wrong, and the platform writes it down.
 
-        They are the owner's: a box that is not yours is not there.
+        They are the project's: a box that is not yours is not there.
       parameters:
         - $ref: "#/components/parameters/BoxName"
         - name: limit
@@ -911,7 +911,7 @@ paths:
         to is a box that stays awake, and this is the list the platform
         looks at before it puts a box to sleep.
 
-        They are the owner's: a box that is not yours is not there.
+        They are the project's: a box that is not yours is not there.
       responses:
         "200":
           description: The connections that are open.
@@ -1190,19 +1190,15 @@ components:
         name:
           type: string
           example: web
-        login:
-          type: string
-          description: The OS user name of whoever created it. A display name.
-          example: joshua
         public_key:
           type: string
           description: The project's public key, in base64url.
           example: FaHn7mAXbqdNlg96f9CIwU5cc9b6S4NRRGoq7Avxmlg
-        admin:
+        system:
           type: boolean
           description: |
-            Whether the project may run the administrative commands — the
-            fleet ones, today.
+            Whether this is the platform's own project — tnt itself. It is
+            the project that may run the fleet commands.
           default: false
 
     ProjectRequest:
@@ -1358,7 +1354,7 @@ components:
           example: box_04bf35178985
         box_name:
           type: string
-          description: The box's name.
+          description: The box's name, read from the box record.
           example: web
         publish:
           type: string
@@ -1401,9 +1397,9 @@ components:
           type: string
           description: |
             How the caller may use this fleet: `member` (on the member
-            list), `public` (everybody) or `administrator` (every
-            administrator may use every fleet — fleets have no owner).
-          enum: [member, public, administrator]
+            list), `public` (everybody) or `system` (the platform's own
+            project may use every fleet — fleets have no owner).
+          enum: [member, public, system]
         public:
           type: boolean
           description: |
@@ -1463,12 +1459,12 @@ components:
           type: string
           description: The account id — the identity, and what the list stores.
           example: u_6f54e07c
-        login:
+        name:
           type: string
           description: |
-            The account's login, for display. Empty when the id no longer
-            names an account.
-          example: joshua
+            The project's name, for display. Empty when the id no longer
+            names a project.
+          example: web
 
     MemberList:
       type: object

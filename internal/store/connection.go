@@ -21,8 +21,6 @@ type Connection struct {
 	ID string
 	// Box is the id of the box the connection goes into.
 	Box string
-	// BoxName is the box's name, for a person to read.
-	BoxName string
 	// Publish is the publish the connection came in on.
 	Publish string
 	// Project is the project that connected.
@@ -233,4 +231,15 @@ func staleConnection(c Connection) bool {
 // nowStamp is the time, as the database writes it.
 func nowStamp() string {
 	return time.Now().UTC().Format(time.RFC3339)
+}
+
+// orderedStamp is a time that sorts as text.
+//
+// RFC 3339 with a fixed nine-digit fraction: the plain form sometimes has
+// a fraction and sometimes does not, and "Z" sorts after "." — so two
+// times in the same second would not come back in order. The fixed width
+// keeps the order, which is what the fleet choice and the box's events
+// rely on. It is still RFC 3339.
+func orderedStamp(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
 }

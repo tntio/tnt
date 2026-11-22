@@ -81,11 +81,11 @@ func aBox(t *testing.T, st *Store, name string) aBoxFixture {
 	return aBoxFixture{Box: box.ID, Project: project.ID, Publish: publish.ID}
 }
 
-// makeAdmin appoints a project as an administrator.
+// makeSystem appoints a project as an system project.
 //
 // This is the edit an operator makes by hand in the database — the same
 // thing the platform will grow into a database column.
-func makeAdmin(t *testing.T, st *Store, projectID string) {
+func makeSystem(t *testing.T, st *Store, projectID string) {
 	t.Helper()
 
 	st.mu.Lock()
@@ -95,7 +95,7 @@ func makeAdmin(t *testing.T, st *Store, projectID string) {
 	found := false
 	for i := range st.data.Projects {
 		if st.data.Projects[i].ID == projectID {
-			st.data.Projects[i].Admin = true
+			st.data.Projects[i].System = true
 			found = true
 		}
 	}

@@ -22,8 +22,6 @@ type Certificate struct {
 	Serial string
 	// Project is the project the certificate names.
 	Project string
-	// Login is the project's login, kept for an operator reading the file.
-	Login string
 	// IssuedAt is when the platform signed it.
 	IssuedAt string
 	// ExpiresAt is when the certificate stops being valid. TLS refuses an

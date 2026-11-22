@@ -12,16 +12,16 @@ import (
 // Fleet is a group of sandboxes.
 //
 // A box always lives in exactly one fleet. The fleet decides who may
-// create boxes in it: its members, everybody when it is public, and every
-// administrator. It has no owner — fleets are the platform's
-// administrative layer, and any administrator manages them.
+// create boxes in it: its members, everybody when it is public, and the
+// system project. It has no owner — fleets are the platform's layer, and
+// the system project manages them.
 type Fleet struct {
 	// ID is the fleet's identifier.
 	ID string `json:"id"`
 	// Name is the fleet's name, unique across the platform.
 	Name string `json:"name"`
 	// Access says how the caller may use this fleet: "member", "public"
-	// or "administrator".
+	// or "system".
 	Access string `json:"access"`
 	// Public reports whether everybody may use the fleet.
 	Public bool `json:"public"`
@@ -51,7 +51,7 @@ type Fleet struct {
 	OversubscriptionRatio float64 `json:"oversubscription_ratio,omitempty"`
 }
 
-// FleetSettings are the parts of a fleet an administrator chooses.
+// FleetSettings are the parts of a fleet the system project chooses.
 //
 // They say what the fleet's boxes are like: how big they are, and how
 // long they may sit unused before the machine puts them to sleep.
@@ -103,10 +103,10 @@ const (
 	AccessMember = "member"
 	// AccessPublic means the fleet is open to everybody.
 	AccessPublic = "public"
-	// AccessAdmin means the caller may use the fleet because it is an
-	// administrator. Fleets have no owner, and administrators can use
-	// every fleet.
-	AccessAdmin = "administrator"
+	// AccessSystem means the caller may use the fleet because it is the
+	// system project. Fleets have no owner, and the system project can
+	// use every fleet.
+	AccessSystem = "system"
 )
 
 // CreateFleet creates a fleet owned by the current account.

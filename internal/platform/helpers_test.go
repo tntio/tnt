@@ -19,9 +19,8 @@ import (
 // half does — so the tests keep it next to the database, where the
 // helpers can find it.
 type testProject struct {
-	id    string
-	login string
-	key   sign.Keypair
+	id  string
+	key sign.Keypair
 }
 
 // testKeys are the projects a test made, by name.
@@ -34,7 +33,6 @@ type testKeys map[string]testKey
 // testKey is one project's key, as it is written down.
 type testKey struct {
 	ID         string `json:"id"`
-	Login      string `json:"login"`
 	PrivateKey string `json:"private_key"`
 }
 
@@ -56,7 +54,6 @@ func saveTestProject(t *testing.T, statePath, name string, p testProject) {
 	}
 	keys[name] = testKey{
 		ID:         p.id,
-		Login:      p.login,
 		PrivateKey: base64.RawURLEncoding.EncodeToString(p.key.Seed()),
 	}
 	raw, err := json.MarshalIndent(keys, "", "  ")
@@ -91,7 +88,7 @@ func loadTestProject(t *testing.T, statePath, name string) testProject {
 	if err != nil {
 		t.Fatalf("decode the key of %q: %v", name, err)
 	}
-	return testProject{id: k.ID, login: k.Login, key: sign.FromSeed(seed)}
+	return testProject{id: k.ID, key: sign.FromSeed(seed)}
 }
 
 // newTestProject makes a project in the store and remembers its key.
@@ -113,7 +110,7 @@ func newTestProject(t *testing.T, db *store.Store, name string) testProject {
 	if err != nil {
 		t.Fatalf("create the project %s: %v", name, err)
 	}
-	project := testProject{id: p.ID, login: p.Login, key: key}
+	project := testProject{id: p.ID, key: key}
 	saveTestProject(t, db.Path(), name, project)
 	return project
 }
@@ -137,7 +134,7 @@ func tryLoadTestProject(statePath, name string) (testProject, bool) {
 	if err != nil {
 		return testProject{}, false
 	}
-	return testProject{id: k.ID, login: k.Login, key: sign.FromSeed(seed)}, true
+	return testProject{id: k.ID, key: sign.FromSeed(seed)}, true
 }
 
 // testBackend returns a backend for a project, making the project if the

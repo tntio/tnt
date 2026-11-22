@@ -374,7 +374,7 @@ func Run(ctx context.Context, args []string, env *Env) int {
 		if !helpWord {
 			path = g.rest
 		}
-		if !printHelp(env.Stdout, path, g.isAdmin(ctx, env)) {
+		if !printHelp(env.Stdout, path, g.isSystem(ctx, env)) {
 			switch {
 			case len(path) == 0:
 				topHelp(env.Stderr, false)
@@ -402,7 +402,7 @@ func Run(ctx context.Context, args []string, env *Env) int {
 	}
 
 	if len(g.rest) == 0 {
-		topHelp(env.Stderr, g.isAdmin(ctx, env))
+		topHelp(env.Stderr, g.isSystem(ctx, env))
 		return ExitUsage
 	}
 
@@ -415,13 +415,13 @@ func Run(ctx context.Context, args []string, env *Env) int {
 	case "box":
 		return runBox(ctx, g, rest, env)
 	case "fleet":
-		// The fleet commands are an administrator's tools. To everybody
+		// The fleet commands are the system project's tools. To everybody
 		// else they do not exist at all — not "forbidden", not "hidden in
 		// the help": absent, exactly like a command this build does not
-		// have. Anything else would tell an ordinary account that the
+		// have. Anything else would tell an ordinary project that the
 		// concept is there and it is being kept out, which is a lot more
 		// than it needs to know.
-		if !g.isAdmin(ctx, env) {
+		if !g.isSystem(ctx, env) {
 			return unknownCommand(group, false, env)
 		}
 		return runFleet(ctx, g, rest, env)
@@ -433,7 +433,7 @@ func Run(ctx context.Context, args []string, env *Env) int {
 		fmt.Fprintf(env.Stdout, "tnt %s\n", Version)
 		return ExitOK
 	default:
-		return unknownCommand(group, g.isAdmin(ctx, env), env)
+		return unknownCommand(group, g.isSystem(ctx, env), env)
 	}
 }
 
@@ -449,12 +449,12 @@ func endpointFlagAllowed(rest []string) bool {
 // unknownCommand is what a command that does not exist says.
 //
 // It is also what `tnt fleet …` says to an account that is not an
-// administrator: the fleet commands are not there for that account, and
+// system project: the fleet commands are not there for that account, and
 // pretending otherwise would only tell it about a concept it is not
 // supposed to see.
-func unknownCommand(group string, admin bool, env *Env) int {
+func unknownCommand(group string, system bool, env *Env) int {
 	fmt.Fprintf(env.Stderr, "tnt: unknown command %q\n", group)
-	topHelp(env.Stderr, admin)
+	topHelp(env.Stderr, system)
 	return ExitUsage
 }
 

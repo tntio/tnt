@@ -16,7 +16,7 @@ func TestCurrentProject_请求带签名(t *testing.T) {
 		gotAuth = r.Header.Get("Authorization")
 		gotPath = r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"id":"prj_1","name":"web","login":"joshua"}`))
+		w.Write([]byte(`{"id":"prj_1","name":"web","system":true}`))
 	}))
 	defer srv.Close()
 
@@ -38,8 +38,8 @@ func TestCurrentProject_请求带签名(t *testing.T) {
 	if gotPath != pathCurrentProject {
 		t.Errorf("path = %q, want %q", gotPath, pathCurrentProject)
 	}
-	if project.Login != "joshua" {
-		t.Errorf("Login = %q, want %q", project.Login, "joshua")
+	if !project.System {
+		t.Error("the project should be the system project")
 	}
 }
 
@@ -148,7 +148,7 @@ func TestCreateProject(t *testing.T) {
 		gotMethod = r.Method
 		gotPath = r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"id":"prj_9","name":"web","login":"newuser"}`))
+		w.Write([]byte(`{"id":"prj_9","name":"web"}`))
 	}))
 	defer srv.Close()
 
@@ -164,8 +164,8 @@ func TestCreateProject(t *testing.T) {
 	if project.ID != "prj_9" {
 		t.Errorf("ID = %q, want %q", project.ID, "prj_9")
 	}
-	if project.Login != "newuser" {
-		t.Errorf("Login = %q, want %q", project.Login, "newuser")
+	if project.Name != "web" {
+		t.Errorf("Name = %q, want web", project.Name)
 	}
 	if gotMethod != http.MethodPost {
 		t.Errorf("method = %q, want POST", gotMethod)

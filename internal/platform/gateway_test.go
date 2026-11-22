@@ -85,7 +85,7 @@ func startTestGateway(t *testing.T) *testGateway {
 	// The platform issues the machine's certificate, and records it: the
 	// gateway refuses a certificate it cannot look up.
 	srv := NewLocalServer(statePath)
-	issued, err := srv.IssueClient(user.id, user.login)
+	issued, err := srv.IssueClient(user.id)
 	if err != nil {
 		t.Fatalf("IssueClient failed: %v", err)
 	}
@@ -98,7 +98,11 @@ func startTestGateway(t *testing.T) *testGateway {
 		return tlsConfig, nil
 	})
 	publisher.SetGateway(ln.Addr().String())
-	publisher.SetNodeID(publish.Node)
+	box, ok := db.BoxByID(publish.Box)
+	if !ok {
+		t.Fatalf("the box %s is not in the database", publish.Box)
+	}
+	publisher.SetNodeID(box.Node)
 	// The address is a resolver, because a box that was restarted has
 	// another address and the machine is asked again.
 	resolver := func(ctx context.Context, refresh bool) (string, error) {
@@ -133,10 +137,10 @@ func authorityOf(t *testing.T, statePath string) *pki.Authority {
 //
 // The certificate comes from the platform — signing and recording happen
 // together — because the gateway refuses one it cannot look up.
-func clientTLS(t *testing.T, e *testGateway, account, login string) *tls.Config {
+func clientTLS(t *testing.T, e *testGateway, account string) *tls.Config {
 	t.Helper()
 
-	issued, err := e.srv.IssueClient(account, login)
+	issued, err := e.srv.IssueClient(account)
 	if err != nil {
 		t.Fatalf("IssueClient failed: %v", err)
 	}
@@ -219,7 +223,7 @@ func TestGateway_别的CA签的证书会被拒绝(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pki.Load failed: %v", err)
 	}
-	issued, err := stranger.IssueClient("u_mallory", "mallory", time.Hour)
+	issued, err := stranger.IssueClient("u_mallory", time.Hour)
 	if err != nil {
 		t.Fatalf("IssueClient failed: %v", err)
 	}
@@ -239,7 +243,7 @@ func TestGateway_证书说你是谁就能进你的端口(t *testing.T) {
 	e := startTestGateway(t)
 
 	user := loadTestProject(t, e.statePath, "tok_abc")
-	conn := dialPublish(t, e.addr, clientTLS(t, e, user.id, user.login), e.publish.ID)
+	conn := dialPublish(t, e.addr, clientTLS(t, e, user.id), e.publish.ID)
 
 	// The frame carries the port and nothing else: who is asking was
 	// settled by the certificate.
@@ -278,7 +282,7 @@ func TestGateway_客户端来了就记下连接(t *testing.T) {
 	e := startTestGateway(t)
 
 	user := loadTestProject(t, e.statePath, "tok_abc")
-	conn := dialPublish(t, e.addr, clientTLS(t, e, user.id, user.login), e.publish.ID)
+	conn := dialPublish(t, e.addr, clientTLS(t, e, user.id), e.publish.ID)
 
 	fmt.Fprint(conn, "TNT/1 port=22\n")
 	br := bufio.NewReader(conn)
@@ -321,7 +325,7 @@ func TestGateway_别人的证书进不了我的端口(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureUserForToken failed: %v", err)
 	}
-	conn := dialPublish(t, e.addr, clientTLS(t, e, other.ID, other.Login), e.publish.ID)
+	conn := dialPublish(t, e.addr, clientTLS(t, e, other.ID), e.publish.ID)
 
 	fmt.Fprint(conn, "TNT/1 port=22\n")
 	line, err := bufio.NewReader(conn).ReadString('\n')
@@ -337,7 +341,7 @@ func TestGateway_没发布过的端口进不去(t *testing.T) {
 	e := startTestGateway(t)
 
 	user := loadTestProject(t, e.statePath, "tok_abc")
-	conn := dialPublish(t, e.addr, clientTLS(t, e, user.id, user.login), e.publish.ID)
+	conn := dialPublish(t, e.addr, clientTLS(t, e, user.id), e.publish.ID)
 
 	// The publish is for port 22; asking for another port is asking for
 	// something nobody published.
@@ -355,7 +359,7 @@ func TestGateway_一条publish可以接多个客户端(t *testing.T) {
 	e := startTestGateway(t)
 
 	user := loadTestProject(t, e.statePath, "tok_abc")
-	cfg := clientTLS(t, e, user.id, user.login)
+	cfg := clientTLS(t, e, user.id)
 
 	// Two clients, one after the other: the publish is one way in, and
 	// every client gets its own connection through it.
@@ -391,7 +395,7 @@ func TestGateway_吊销的证书进不来(t *testing.T) {
 	user := loadTestProject(t, e.statePath, "tok_abc")
 	// A perfectly good certificate, issued and recorded — and then
 	// revoked, the way logging out does.
-	cfg := clientTLS(t, e, user.id, user.login)
+	cfg := clientTLS(t, e, user.id)
 	if _, err := e.srv.store.RevokeCertificates(user.id); err != nil {
 		t.Fatalf("RevokeCertificates failed: %v", err)
 	}
@@ -408,7 +412,7 @@ func TestGateway_没记录的证书进不来(t *testing.T) {
 
 	// Signed by the right authority, but never recorded by the platform:
 	// the gateway cannot account for it, so it does not vouch for it.
-	issued, err := authorityOf(t, e.statePath).IssueClient("u_unrecorded", "unrecorded", time.Hour)
+	issued, err := authorityOf(t, e.statePath).IssueClient("u_unrecorded", time.Hour)
 	if err != nil {
 		t.Fatalf("IssueClient failed: %v", err)
 	}

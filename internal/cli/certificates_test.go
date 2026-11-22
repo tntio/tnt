@@ -28,7 +28,7 @@ func TestCertificateSource_快过期才换(t *testing.T) {
 		expires = time.Now().Add(pki.ClientLifetime)
 	)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		issued, err := authority.IssueClient("u_test", "joshua", pki.ClientLifetime)
+		issued, err := authority.IssueClient("u_test", pki.ClientLifetime)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

@@ -54,13 +54,13 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 	// A box that has nowhere to go waits for capacity: the client is
 	// told at once, and the platform puts the box on a machine as soon
 	// as one has room.
-	box, found := s.store.BoxByOwner(project.ID, boxName)
+	box, found := s.store.BoxByProject(project.ID, boxName)
 	if !found {
 		writeError(r, w, http.StatusNotFound, "box_not_found",
 			fmt.Sprintf("box %q does not exist", boxName))
 		return
 	}
-	placed, machine, err := s.store.PlaceBox(box.ID)
+	placed, machine, left, err := s.store.PlaceBox(box.ID)
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -71,13 +71,11 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 	// files — the fleet directory is shared — and two containers
 	// writing to one box would ruin it.
 	//
-	// A machine that is not there is told when it comes back.
-	if placed.Release != "" && placed.Release != machine.ID {
-		if s.hub.Release(placed.Release, placed.ID, placed.Name) {
-			if err := s.store.ClearRelease(placed.ID); err != nil {
-				s.hub.logf("could not record that the machine let the box %s go: %v", placed.ID, err)
-			}
-		}
+	// A machine that is not there hears about it when it comes back:
+	// it reports the boxes it still runs, and the platform tells it to
+	// let go of the ones that moved away.
+	if left != "" {
+		s.hub.Release(left, placed.ID, placed.Name)
 	}
 
 	backend := store.NewBackend(s.store, project.ID)
@@ -105,7 +103,7 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 	// The machine may not be there after all. The box waits for a
 	// machine then, and the client is told at once rather than waiting
 	// for one that may never come back.
-	if err := s.hub.Assign(publish.Node, publish.ID, publish.Box, boxName, publish.Port); err != nil {
+	if err := s.hub.Assign(machine.ID, publish.ID, publish.Box, boxName, publish.Port); err != nil {
 		backend.DeletePublish(r.Context(), publish.ID)
 		if fault, ok := api.AsFault(err); ok && fault.Code == api.CodeWaitingCapacity {
 			if err := s.store.WaitForCapacity(placed.ID,
@@ -167,7 +165,7 @@ func (s *Server) deletePublish(w http.ResponseWriter, r *http.Request, boxName, 
 	}
 	noteProject(r, project)
 
-	box, ok := s.store.BoxByOwner(project.ID, boxName)
+	box, ok := s.store.BoxByProject(project.ID, boxName)
 	if !ok {
 		writeError(r, w, http.StatusNotFound, "box_not_found",
 			fmt.Sprintf("box %q does not exist", boxName))
@@ -176,7 +174,7 @@ func (s *Server) deletePublish(w http.ResponseWriter, r *http.Request, boxName, 
 
 	// Find it first: the machine has to be told to stop publishing.
 	publish, found := s.store.FindPublish(id)
-	if !found || publish.Owner != project.ID || publish.Box != box.ID {
+	if !found || publish.Project != project.ID || publish.Box != box.ID {
 		writeError(r, w, http.StatusNotFound, "publish_not_found",
 			fmt.Sprintf("there is no publish with that id on box %q", boxName))
 		return
@@ -188,6 +186,6 @@ func (s *Server) deletePublish(w http.ResponseWriter, r *http.Request, boxName, 
 		return
 	}
 
-	s.hub.Unassign(publish.Node, publish.ID)
+	s.hub.Unassign(box.Node, publish.ID)
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 }

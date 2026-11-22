@@ -48,9 +48,9 @@ func TestCreateProject_新项目有名字和id(t *testing.T) {
 	if p.ID != sign.IDFor(key.Public) {
 		t.Errorf("ID = %q, want %q", p.ID, sign.IDFor(key.Public))
 	}
-	// The login is the person running the process.
-	if p.Login != CurrentUserName() {
-		t.Errorf("Login = %q, want %q", p.Login, CurrentUserName())
+	// The name is a label, not identity.
+	if p.Name != "web" {
+		t.Errorf("Name = %q, want web", p.Name)
 	}
 }
 
@@ -74,8 +74,8 @@ func TestCreateProject_两把钥匙是两个项目(t *testing.T) {
 		t.Fatalf("CreateProject failed: %v", err)
 	}
 
-	// Different keys mean different projects even though they share the
-	// login name — that is what keeps their boxes apart.
+	// Different keys mean different projects, even when somebody gives
+	// them similar names: the key is the identity.
 	if one.ID == two.ID {
 		t.Error("two keys should mean two projects")
 	}
@@ -99,8 +99,8 @@ func TestCurrentProject_同一把钥匙永远是同一个项目(t *testing.T) {
 	if first.ID != second.ID {
 		t.Errorf("the same project gave two ids: %q and %q", first.ID, second.ID)
 	}
-	if first.Login != second.Login {
-		t.Errorf("the same project gave two logins: %q and %q", first.Login, second.Login)
+	if first.Name != second.Name {
+		t.Errorf("the same project gave two names: %q and %q", first.Name, second.Name)
 	}
 }
 
@@ -163,12 +163,12 @@ func TestCreateBox_落盘(t *testing.T) {
 
 	// A fresh store over the same file must see the box.
 	fresh := NewStore(store.path)
-	if _, ok := fresh.BoxByOwner(mustProjectID(t, store, "main"), "web"); !ok {
+	if _, ok := fresh.BoxByProject(mustProjectID(t, store, "main"), "web"); !ok {
 		t.Error("the box was not written to disk")
 	}
 }
 
-func TestBoxByOwner_别的账号看不到(t *testing.T) {
+func TestBoxByProject_别的账号看不到(t *testing.T) {
 	store, b := newTestBackend(t)
 
 	if _, err := b.CreateBox(context.Background(), "web"); err != nil {
@@ -176,8 +176,8 @@ func TestBoxByOwner_别的账号看不到(t *testing.T) {
 	}
 
 	// The other account has a fleet of its own — a box cannot be created
-	// without one, and a fleet is an administrator's business.
-	other := secondAdmin(t, store, "tok_other")
+	// without one, and a fleet is an system project's business.
+	other := secondSystem(t, store, "tok_other")
 	if _, err := other.CreateFleet(context.Background(), "theirs", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
@@ -189,10 +189,10 @@ func TestBoxByOwner_别的账号看不到(t *testing.T) {
 	}
 
 	fresh := NewStore(store.path)
-	if _, ok := fresh.BoxByOwner(mustProjectID(t, store, "tok_other"), "web"); ok {
-		t.Error("a box belongs to one user; another account must not see it")
+	if _, ok := fresh.BoxByProject(mustProjectID(t, store, "tok_other"), "web"); ok {
+		t.Error("a box belongs to one user; another project must not see it")
 	}
-	if _, ok := fresh.BoxByOwner(mustProjectID(t, store, "tok_other"), "mine"); !ok {
+	if _, ok := fresh.BoxByProject(mustProjectID(t, store, "tok_other"), "mine"); !ok {
 		t.Error("the owner should see its own box")
 	}
 }
@@ -238,7 +238,7 @@ func TestListBoxes_只列自己的(t *testing.T) {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
-	other := secondAdmin(t, store, "tok_other")
+	other := secondSystem(t, store, "tok_other")
 	if _, err := other.CreateFleet(context.Background(), "theirs", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}

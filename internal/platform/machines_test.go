@@ -104,17 +104,23 @@ func TestBoxMoves_旧机器回来时被告知放手(t *testing.T) {
 	if moved.Node == placed.Node {
 		t.Fatal("the box did not move to the machine that is there")
 	}
-	if moved.Release == "" {
-		t.Fatal("the machine that carried the box was not told to let it go")
-	}
 
-	// The machine comes back: it is told to let the box go.
+	// The machine comes back and says it still runs the box. The box
+	// is not its own any more, so it is told to stop it.
 	back := connectRaw(t, ts, statePath, "tok_abc", "team", "web-01", true)
 	defer back.conn.Close()
 
+	running, err := node.Encode(node.Message{Type: node.TypeRunning, Boxes: []string{box.ID}})
+	if err != nil {
+		t.Fatalf("encode the running frame: %v", err)
+	}
+	if err := back.conn.WriteMessage(websocket.TextMessage, running); err != nil {
+		t.Fatalf("report the running boxes: %v", err)
+	}
+
 	msg := back.next(t)
-	if msg.Type != node.TypeRelease {
-		t.Fatalf("the machine was told %q, want a release", msg.Type)
+	if msg.Type != node.TypeSleep {
+		t.Fatalf("the machine was told %q, want a sleep", msg.Type)
 	}
 	if msg.BoxID != box.ID {
 		t.Errorf("the machine was told to let %q go, want the box %s", msg.BoxID, box.ID)

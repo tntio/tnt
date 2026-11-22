@@ -155,7 +155,7 @@ func TestRevokeCertificates_别人的证书不受影响(t *testing.T) {
 		t.Error("the account's own certificate is still valid")
 	}
 	if _, revoked := srv.store.CertificateStatus(theirs.Serial); revoked {
-		t.Error("revoking one account revoked another account's certificate")
+		t.Error("revoking one account revoked another project's certificate")
 	}
 }
 

@@ -31,7 +31,7 @@
   场景: 普通用户的沙箱列表里没有机群也没有机器
     假如 我有一个 project
     并且 我创建了机群 team
-    并且 管理员把 project other 加进机群 team
+    并且 平台把 project other 加进机群 team
     并且 另一个 project 创建了沙箱 theirs
     当 我用另一个 project 执行 "tnt box list"
     那么 退出码应该是 0

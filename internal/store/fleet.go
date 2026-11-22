@@ -13,13 +13,13 @@ import (
 // Fleet is a group of sandboxes.
 //
 // The fleet is the unit of access: who may create boxes in it. It has no
-// owner — fleets are the platform's administrative layer, and every
-// administrator manages them — so access is decided by two things only:
-// the fleet's **public** flag, and its **members**.
+// owner — fleets are the platform's layer, and the system project manages
+// them — so access is decided by two things only: the fleet's **public**
+// flag, and its **members**.
 //
-// A member is an account id. Members are added and removed by an
-// administrator, either through the API or through `tnt fleet join` for
-// the administrator's own account.
+// A member is a project id. Members are added and removed by the system
+// project, either through the API or through `tnt fleet join` for its own
+// project.
 type Fleet struct {
 	// ID is the fleet's identifier.
 	ID string
@@ -27,13 +27,11 @@ type Fleet struct {
 	Name string
 	// Public opens the fleet to everybody.
 	Public bool
-	// Members are the ids of the accounts that may use the fleet.
+	// Members are the ids of the projects that may use the fleet.
 	Members []string
-	// Seq is the creation sequence: the newest fleet has the highest
-	// number. The platform puts a box into the newest fleet an account
-	// may use, so "newest" has to be a fact, not a guess from the clock.
-	Seq int
-	// CreatedAt is when the fleet was created.
+	// CreatedAt is when the fleet was created. The platform puts a box
+	// into the newest non-public fleet the project may use, so this is
+	// what "newest" means.
 	CreatedAt string
 
 	// IdleMinutes is how long a box of this fleet may sit with nobody
@@ -143,7 +141,7 @@ const defaultOversubscriptionRatio = 1.0
 
 // fleetRatio is how full a machine of the fleet may get.
 //
-// A ratio that is not a number — zero, or something an administrator
+// A ratio that is not a number — zero, or something an operator
 // typed wrongly — is no oversubscription: the platform does not guess.
 func fleetRatio(fleet Fleet) float64 {
 	if fleet.OversubscriptionRatio <= 0 {
@@ -152,20 +150,19 @@ func fleetRatio(fleet Fleet) float64 {
 	return fleet.OversubscriptionRatio
 }
 
-// requireAdmin refuses the operation when the account is not an
-// administrator.
+// requireSystem refuses the operation when the project is not the
+// platform's own.
 //
-// The fleets are the platform's administrative layer, so they are for
-// administrators only. Everybody else gets **usage rights** — the right to
-// create and delete boxes in a fleet — and an administrator hands those
-// out by putting the account on the fleet's member list, or by making the
-// fleet public.
+// The fleets are the platform's layer, so they are for tnt itself only.
+// Everybody else gets **usage rights** — the right to create and delete
+// boxes in a fleet — and the system project hands those out by putting the
+// project on the fleet's member list, or by making the fleet public.
 //
 // The caller must hold the lock.
-func (s *Store) requireAdmin(project Project) error {
-	if !project.Admin {
-		return api.NewFault(403, api.CodeAdminRequired,
-			"this command is for administrators only")
+func (s *Store) requireSystem(project Project) error {
+	if !project.System {
+		return api.NewFault(403, api.CodeSystemRequired,
+			"this command is for the system project only")
 	}
 	return nil
 }
@@ -180,7 +177,7 @@ func (b *Backend) CreateFleet(ctx context.Context, name string, settings api.Fle
 	if err != nil {
 		return nil, err
 	}
-	if err := b.store.requireAdmin(caller); err != nil {
+	if err := b.store.requireSystem(caller); err != nil {
 		return nil, err
 	}
 
@@ -195,15 +192,6 @@ func (b *Backend) CreateFleet(ctx context.Context, name string, settings api.Fle
 	id, err := randomID("flt_", 6)
 	if err != nil {
 		return nil, err
-	}
-
-	// The creation sequence is what "newest" means when a box is created
-	// without choosing a fleet.
-	seq := 0
-	for _, existing := range b.store.data.Fleets {
-		if existing.Seq > seq {
-			seq = existing.Seq
-		}
 	}
 
 	if settings.IdleMinutes < 0 {
@@ -228,12 +216,11 @@ func (b *Backend) CreateFleet(ctx context.Context, name string, settings api.Fle
 		Name:                  name,
 		Public:                false,
 		Members:               []string{},
-		Seq:                   seq + 1,
 		IdleMinutes:           settings.IdleMinutes,
 		CPUs:                  settings.CPUs,
 		MemoryMiB:             settings.MemoryMiB,
 		OversubscriptionRatio: settings.OversubscriptionRatio,
-		CreatedAt:             time.Now().UTC().Format(time.RFC3339),
+		CreatedAt:             orderedStamp(time.Now()),
 	}
 	b.store.data.Fleets = append(b.store.data.Fleets, fleet)
 
@@ -249,7 +236,7 @@ func (b *Backend) CreateFleet(ctx context.Context, name string, settings api.Fle
 // A fleet is visible when the account owns it, joined it, may use it
 // because it is public, or is on its allow list.
 //
-// Listing is an administrative act: the accounts that only have usage
+// Listing is an operational act: the accounts that only have usage
 // rights see their fleets through the boxes they own, not through the
 // fleet list.
 func (b *Backend) ListFleets(ctx context.Context) ([]api.Fleet, error) {
@@ -261,7 +248,7 @@ func (b *Backend) ListFleets(ctx context.Context) ([]api.Fleet, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := b.store.requireAdmin(caller); err != nil {
+	if err := b.store.requireSystem(caller); err != nil {
 		return nil, err
 	}
 
@@ -295,7 +282,7 @@ func (b *Backend) DeleteFleet(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := b.store.requireAdmin(caller); err != nil {
+	if err := b.store.requireSystem(caller); err != nil {
 		return err
 	}
 
@@ -336,13 +323,13 @@ func (b *Backend) DeleteFleet(ctx context.Context, name string) error {
 
 // AddMember puts an account on the fleet's member list.
 //
-// Membership is how a fleet is handed to an ordinary account: a member may
+// Membership is how a fleet is handed to an ordinary project: a member may
 // create and delete boxes in it, and the platform may place its boxes
-// there. Adding an account that is already a member changes nothing.
+// there. Adding a project that is already a member changes nothing.
 //
-// An empty account means the caller — that is the self-service half of
-// `tnt fleet join`. Everybody else is named by id: an id is the account's
-// identity, and a login name is not unique.
+// An empty id means the caller — that is the self-service half of
+// `tnt fleet join`. Everybody else is named by id: an id is the project's
+// identity, and a name is not unique.
 func (b *Backend) AddMember(ctx context.Context, fleetName, account string) (*api.Fleet, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
@@ -352,7 +339,7 @@ func (b *Backend) AddMember(ctx context.Context, fleetName, account string) (*ap
 	if err != nil {
 		return nil, err
 	}
-	if err := b.store.requireAdmin(caller); err != nil {
+	if err := b.store.requireSystem(caller); err != nil {
 		return nil, err
 	}
 
@@ -393,7 +380,7 @@ func (b *Backend) RemoveMember(ctx context.Context, fleetName, account string) e
 	if err != nil {
 		return err
 	}
-	if err := b.store.requireAdmin(caller); err != nil {
+	if err := b.store.requireSystem(caller); err != nil {
 		return err
 	}
 
@@ -429,10 +416,10 @@ func (b *Backend) RemoveMember(ctx context.Context, fleetName, account string) e
 	return api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
 }
 
-// ListMembers returns the accounts on the fleet's member list.
+// ListMembers returns the projects on the fleet's member list.
 //
-// The list is by account id; the login is resolved for display, and left
-// empty for an id that no longer names an account (an operator can take a
+// The list is by project id; the name is resolved for display, and left
+// empty for an id that no longer names a project (an operator can take a
 // project off the list in the database).
 func (b *Backend) ListMembers(ctx context.Context, fleetName string) ([]api.Member, error) {
 	b.store.mu.Lock()
@@ -443,7 +430,7 @@ func (b *Backend) ListMembers(ctx context.Context, fleetName string) ([]api.Memb
 	if err != nil {
 		return nil, err
 	}
-	if err := b.store.requireAdmin(caller); err != nil {
+	if err := b.store.requireSystem(caller); err != nil {
 		return nil, err
 	}
 
@@ -482,7 +469,7 @@ func (b *Backend) SetFleetPublic(ctx context.Context, fleetName string, public b
 	if err != nil {
 		return nil, err
 	}
-	if err := b.store.requireAdmin(caller); err != nil {
+	if err := b.store.requireSystem(caller); err != nil {
 		return nil, err
 	}
 
@@ -515,7 +502,7 @@ func (b *Backend) GetFleet(ctx context.Context, fleetName string) (*api.Fleet, e
 	if err != nil {
 		return nil, err
 	}
-	if err := b.store.requireAdmin(caller); err != nil {
+	if err := b.store.requireSystem(caller); err != nil {
 		return nil, err
 	}
 
@@ -586,7 +573,7 @@ func (s *Store) RegisterNodeFor(projectID, fleetName, host string, cpus, memoryM
 //
 // The caller holds the lock.
 func (s *Store) registerNodeLocked(project Project, fleetName, host string, cpus, memoryMiB int, sharedFS bool) (Node, error) {
-	if err := s.requireAdmin(project); err != nil {
+	if err := s.requireSystem(project); err != nil {
 		return Node{}, err
 	}
 
@@ -788,7 +775,6 @@ func (s *Store) ReclaimBox(boxID, message string) error {
 	}
 	box.State = api.BoxStateSuspend
 	box.Node = ""
-	box.Release = ""
 	if message == "" {
 		message = "the machine does not have the box any more"
 	}
@@ -822,7 +808,6 @@ func (s *Store) ReclaimNodeBoxes(nodeID string) ([]Box, error) {
 		}
 		box.State = api.BoxStateSuspend
 		box.Node = ""
-		box.Release = ""
 		addEvent(box, api.BoxStateSuspend,
 			"the machine is gone — the box fell asleep")
 		taken = append(taken, *box)
@@ -854,7 +839,7 @@ func (b *Backend) RemoveNode(ctx context.Context, fleetName, nodeID string) erro
 	if err != nil {
 		return err
 	}
-	if err := b.store.requireAdmin(caller); err != nil {
+	if err := b.store.requireSystem(caller); err != nil {
 		return err
 	}
 
@@ -892,7 +877,7 @@ func (b *Backend) ListNodes(ctx context.Context, fleetName string) ([]api.Node, 
 	if err != nil {
 		return nil, err
 	}
-	if err := b.store.requireAdmin(caller); err != nil {
+	if err := b.store.requireSystem(caller); err != nil {
 		return nil, err
 	}
 
@@ -919,30 +904,29 @@ func (b *Backend) ListNodes(ctx context.Context, fleetName string) ([]api.Node, 
 // pickFleet decides which fleet a new box goes into.
 //
 // The fleet is **not** the client's to choose: the platform decides, and
-// the client never sends one. What the platform picks is the **newest**
-// fleet the account may use — the one that was set up most recently, which
-// is the one an administrator had in mind when the account was given
-// access.
+// the client never sends one. The order is:
 //
-// The fleets are kept in the order they were created, and Seq says so
-// explicitly — a fleet an administrator added to the file by hand has no
-// Seq, which makes it the oldest, as it should be: the platform did not
-// create it.
+//   - a non-public fleet before a public one;
+//   - among those, the newest created.
+//
+// The choice is made once, before any machine is picked: a fleet without
+// capacity leaves the box waiting instead of falling back to another
+// fleet.
 func (s *Store) pickFleet(project Project) (Fleet, error) {
-	newest := Fleet{}
+	chosen := Fleet{}
 	found := false
 	for _, fleet := range s.data.Fleets {
 		if _, ok := s.fleetAccess(fleet, project); !ok {
 			continue
 		}
-		if !found || fleet.Seq >= newest.Seq {
-			newest = fleet
+		if !found || betterFleet(fleet, chosen) {
+			chosen = fleet
 			found = true
 		}
 	}
 
 	if !found {
-		if project.Admin {
+		if project.System {
 			return Fleet{}, api.NewFault(409, api.CodeNoFleet,
 				"no fleet is available — create one with `tnt fleet create`")
 		}
@@ -950,10 +934,25 @@ func (s *Store) pickFleet(project Project) (Fleet, error) {
 		// it about a concept it is not supposed to know, so the platform
 		// says the only thing that matters to the user: no permission.
 		return Fleet{}, api.NewFault(403, api.CodeNoPermission,
-			"you do not have permission to create boxes — ask an administrator for access")
+			"you do not have permission to create boxes — ask the system project for access")
 	}
 
-	return newest, nil
+	return chosen, nil
+}
+
+// betterFleet says whether a is the fleet to prefer over b.
+//
+// A non-public fleet wins over a public one. Among equals, the newest
+// created wins; when two fleets were created in the same instant, the one
+// later in the list wins — the list is in creation order.
+func betterFleet(a, b Fleet) bool {
+	if a.Public != b.Public {
+		return !a.Public
+	}
+	if a.CreatedAt != b.CreatedAt {
+		return a.CreatedAt > b.CreatedAt
+	}
+	return true
 }
 
 // readyNodes returns the fleet's machines that are connected.
@@ -1146,22 +1145,24 @@ const maxBoxEvents = 10
 // Nobody waits with the platform — the client is told at once, and the
 // box goes on a machine as soon as one has room.
 //
-// The box and the machine are returned: the box because its machine may
-// have changed, the machine because the caller has to talk to it.
-func (s *Store) PlaceBox(boxID string) (Box, Node, error) {
+// The box, its machine and the machine it left are returned: the box
+// because its machine may have changed, the machine because the caller
+// has to talk to it, and the one it left because that machine has to let
+// the box go.
+func (s *Store) PlaceBox(boxID string) (Box, Node, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadLocked()
 
 	idx := s.boxIndex(boxID)
 	if idx < 0 {
-		return Box{}, Node{}, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
+		return Box{}, Node{}, "", api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
 	}
 	box := &s.data.Boxes[idx]
 
 	fleet, ok := s.fleetByID(box.Fleet)
 	if !ok {
-		return Box{}, Node{}, api.NewFault(404, api.CodeFleetNotFound,
+		return Box{}, Node{}, "", api.NewFault(404, api.CodeFleetNotFound,
 			"the fleet of the box %q does not exist", box.Name)
 	}
 
@@ -1169,53 +1170,54 @@ func (s *Store) PlaceBox(boxID string) (Box, Node, error) {
 	// files are on that machine, and a box that comes back somewhere
 	// else comes back without them.
 	if node, ok := s.nodeByID(box.Node); ok && node.State == NodeStateReady {
-		return *box, node, nil
+		return *box, node, "", nil
 	}
 
 	// The machine is one of the fleet's own: a box never crosses a
 	// fleet, and the fleet is what says where a box may run.
-	node, ok := s.placeBoxOn(box, fleet)
+	node, previous, ok := s.placeBoxOn(box, fleet)
 	if !ok {
 		// There is nowhere for the box to go: it waits for a machine
 		// with room, and the caller is told at once.
 		s.waitForCapacity(box)
 		if err := s.save(); err != nil {
-			return Box{}, Node{}, err
+			return Box{}, Node{}, "", err
 		}
-		return *box, Node{}, api.NewFault(409, api.CodeWaitingCapacity,
+		return *box, Node{}, "", api.NewFault(409, api.CodeWaitingCapacity,
 			"the box %q is waiting for a machine with room — every machine of fleet %q is full or gone",
 			box.Name, fleet.Name)
 	}
 
 	if err := s.save(); err != nil {
-		return Box{}, Node{}, err
+		return Box{}, Node{}, "", err
 	}
-	return *box, node, nil
+	return *box, node, previous, nil
 }
 
 // placeBoxOn puts a box on a machine of its fleet.
 //
-// The box is changed in place: the machine it is on, the note that the
-// machine it left still has to let it go, the state and the history.
+// The box is changed in place: the machine it is on, the state and the
+// history. The machine it left is returned — empty when it did not move —
+// so the caller can tell that machine to let the box go.
 //
 // The machine is returned when there was one to put it on.
 //
 // The caller holds the lock.
-func (s *Store) placeBoxOn(box *Box, fleet Fleet) (Node, bool) {
+func (s *Store) placeBoxOn(box *Box, fleet Fleet) (Node, string, bool) {
 	previous := box.Node
 
 	node, ok := s.placeBox(fleet)
 	if !ok {
-		return Node{}, false
+		return Node{}, "", false
 	}
 
 	box.Node = node.ID
-	box.Release = ""
+	left := ""
 	if previous != "" && previous != node.ID {
 		// The machine that carried the box before still has the
 		// box's container. It has to let the box go, or two
 		// machines would write to one box's files.
-		box.Release = previous
+		left = previous
 	}
 	if previous != node.ID {
 		// The box is on a machine now, and the machine it moved to is
@@ -1232,7 +1234,7 @@ func (s *Store) placeBoxOn(box *Box, fleet Fleet) (Node, bool) {
 				fmt.Sprintf("the box moved to the machine %s", node.Host))
 		}
 	}
-	return node, true
+	return node, left, true
 }
 
 // waitForCapacity puts a box in the waiting state.
@@ -1244,7 +1246,6 @@ func (s *Store) placeBoxOn(box *Box, fleet Fleet) (Node, bool) {
 // The caller holds the lock.
 func (s *Store) waitForCapacity(box *Box) {
 	box.Node = ""
-	box.Release = ""
 	if box.State == api.BoxStateWaitingCapacity {
 		return
 	}
@@ -1278,7 +1279,7 @@ func (s *Store) PromoteWaitingBox(boxID string) (Box, Node, bool, error) {
 			"the fleet of the box %q does not exist", box.Name)
 	}
 
-	node, ok := s.placeBoxOn(box, fleet)
+	node, _, ok := s.placeBoxOn(box, fleet)
 	if !ok {
 		return *box, Node{}, false, nil
 	}
@@ -1304,7 +1305,6 @@ func (s *Store) WaitForCapacity(boxID, message string) error {
 	}
 	box := &s.data.Boxes[idx]
 	box.Node = ""
-	box.Release = ""
 	if box.State == api.BoxStateWaitingCapacity {
 		return nil
 	}
@@ -1343,47 +1343,6 @@ func (s *Store) boxIndex(id string) int {
 		}
 	}
 	return -1
-}
-
-// BoxesToRelease returns the boxes a machine still has to let go.
-//
-// A box that moved to another machine of the fleet leaves a container
-// behind: the machine that carried it has to stop it, or two machines
-// would write to one box's files.
-//
-// The answer is kept until the machine has done it: a machine that was
-// not there when the box moved is told when it comes back.
-func (s *Store) BoxesToRelease(nodeID string) []Box {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-
-	boxes := []Box{}
-	for _, box := range s.data.Boxes {
-		if box.Release == nodeID {
-			boxes = append(boxes, box)
-		}
-	}
-	return boxes
-}
-
-// ClearRelease says the machine has let the box go.
-func (s *Store) ClearRelease(boxID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-
-	for i := range s.data.Boxes {
-		if s.data.Boxes[i].ID != boxID {
-			continue
-		}
-		if s.data.Boxes[i].Release == "" {
-			return nil
-		}
-		s.data.Boxes[i].Release = ""
-		return s.save()
-	}
-	return nil
 }
 
 // ReportState records what a machine says about a box.
@@ -1545,8 +1504,18 @@ func (s *Store) BoxEvents(boxID string, limit int) []api.Event {
 // Only the last few are kept: a box that has been up and down a hundred
 // times does not need a hundred lines of history.
 func addEvent(box *Box, kind, message string) {
+	at := time.Now().UTC()
+	// The time is the event's key, so it has to be unique within the
+	// box's history. The clock can be coarse — a machine may report two
+	// things in the same instant — and a later event never happened
+	// before an earlier one.
+	if n := len(box.Events); n > 0 {
+		if last, err := time.Parse(time.RFC3339, box.Events[n-1].At); err == nil && !at.After(last) {
+			at = last.Add(time.Nanosecond)
+		}
+	}
 	box.Events = append(box.Events, api.Event{
-		At:      time.Now().UTC().Format(time.RFC3339),
+		At:      orderedStamp(at),
 		Kind:    kind,
 		Message: message,
 	})
@@ -1568,7 +1537,7 @@ func (s *Store) FleetByID(id string) (Fleet, bool) {
 
 // boxView projects a box for the API.
 //
-// The fleet and the machine are administrative facts: an ordinary account
+// The fleet and the machine are the platform's facts: an ordinary project
 // is told neither.
 func (s *Store) boxView(project Project, box Box) api.Box {
 	view := api.Box{
@@ -1576,7 +1545,7 @@ func (s *Store) boxView(project Project, box Box) api.Box {
 		Name:  box.Name,
 		State: box.State,
 	}
-	if !project.Admin {
+	if !project.System {
 		return view
 	}
 	if fleet, ok := s.fleetByID(box.Fleet); ok {
@@ -1591,11 +1560,11 @@ func (s *Store) boxView(project Project, box Box) api.Box {
 
 // fleetAccess says how the user may use the fleet.
 //
-// Membership and the public flag are the only grants. Every administrator
-// may use every fleet as well — fleets have no owner, and an administrator
-// who could manage a fleet but not put a box in it would be a strange
-// thing — but that is reported last, so a listing still says "member" or
-// "public" when that is the more specific reason.
+// Membership and the public flag are the only grants. The system project
+// may use every fleet as well — fleets have no owner, and a project that
+// could manage a fleet but not put a box in it would be a strange thing —
+// but that is reported last, so a listing still says "member" or "public"
+// when that is the more specific reason.
 func (s *Store) fleetAccess(fleet Fleet, project Project) (string, bool) {
 	if containsID(fleet.Members, project.ID) {
 		return api.AccessMember, true
@@ -1603,8 +1572,8 @@ func (s *Store) fleetAccess(fleet Fleet, project Project) (string, bool) {
 	if fleet.Public {
 		return api.AccessPublic, true
 	}
-	if project.Admin {
-		return api.AccessAdmin, true
+	if project.System {
+		return api.AccessSystem, true
 	}
 	return "", false
 }

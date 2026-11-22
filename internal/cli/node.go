@@ -345,7 +345,7 @@ func nodeFleet(ctx context.Context, client *api.Client, requested string) (*api.
 	}
 
 	// A machine serves a fleet the account is a member of. An
-	// administrator may serve any fleet, but only by naming it: "the
+	// system project may serve any fleet, but only by naming it: "the
 	// fleet I joined" is still what an unnamed fleet means.
 	joined := []api.Fleet{}
 	for _, f := range fleets {

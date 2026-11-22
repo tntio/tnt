@@ -118,7 +118,7 @@ func TestIssueClient_能被CA验证(t *testing.T) {
 		t.Fatalf("Load failed: %v", err)
 	}
 
-	issued, err := authority.IssueClient("u_1234", "joshua", time.Hour)
+	issued, err := authority.IssueClient("u_1234", time.Hour)
 	if err != nil {
 		t.Fatalf("IssueClient failed: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestIssueClient_序号和有效期(t *testing.T) {
 	}
 
 	before := time.Now()
-	issued, err := authority.IssueClient("u_1234", "joshua", ClientLifetime)
+	issued, err := authority.IssueClient("u_1234", ClientLifetime)
 	if err != nil {
 		t.Fatalf("IssueClient failed: %v", err)
 	}

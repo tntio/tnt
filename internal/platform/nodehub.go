@@ -386,26 +386,6 @@ func (h *NodeHub) Release(nodeID, boxID, box string) bool {
 	return true
 }
 
-// releasePending tells a machine about the boxes it still has to let go.
-//
-// A box that moved while the machine was away left its container
-// behind. The machine is told as soon as it is back.
-func (h *NodeHub) releasePending(nc *nodeConn, nodeID string) {
-	for _, box := range h.store.BoxesToRelease(nodeID) {
-		raw, err := node.Encode(node.Message{Type: node.TypeRelease, BoxID: box.ID, Box: box.Name})
-		if err != nil {
-			continue
-		}
-		if err := nc.write(raw); err != nil {
-			return
-		}
-		h.logf("the box %s moved away — the machine is letting it go", box.Name)
-		if err := h.store.ClearRelease(box.ID); err != nil {
-			h.logf("could not record that the machine let the box %s go: %v", box.ID, err)
-		}
-	}
-}
-
 // ServeHTTP serves one machine's control connection.
 //
 // The connection is upgraded to a WebSocket, the machine says hello, and
@@ -420,11 +400,11 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	noteProject(r, project)
 
-	// The fleet is an administrator's business, and a machine belongs to
-	// one — so only an administrator may hold a control connection.
-	if !project.Admin {
-		writeError(r, w, http.StatusForbidden, api.CodeAdminRequired,
-			"the fleet commands are for administrators")
+	// The fleet is the system project's business, and a machine belongs to
+	// one — so only the system project may hold a control connection.
+	if !project.System {
+		writeError(r, w, http.StatusForbidden, api.CodeSystemRequired,
+			"the fleet commands are for the system project")
 		return
 	}
 
@@ -452,7 +432,7 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// The machine is told why: the reason is the only thing the
 		// operator can act on. It is the last frame — there is
 		// nothing to say to a machine the platform does not want.
-		h.logf("refused project=%s fleet=%s host=%s: %v", project.Login, hello.Fleet, hello.Host, err)
+		h.logf("refused project=%s fleet=%s host=%s: %v", project.Name, hello.Fleet, hello.Host, err)
 		reason, merr := node.Encode(node.Message{Type: node.TypeError, Error: err.Error()})
 		if merr != nil {
 			reason = []byte(`{"type":"error","error":"refused"}`)
@@ -491,7 +471,7 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.mu.Unlock()
 
-		h.logf("disconnected project=%s fleet=%s host=%s", project.Login, hello.Fleet, hello.Host)
+		h.logf("disconnected project=%s fleet=%s host=%s", project.Name, hello.Fleet, hello.Host)
 	}()
 
 	// The welcome frame says who the platform thinks this machine is,
@@ -514,12 +494,7 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := nc.write(welcome); err != nil {
 		return
 	}
-	h.logf("connected project=%s fleet=%s host=%s node=%s", project.Login, hello.Fleet, hello.Host, registered.ID)
-
-	// The boxes this machine still has to let go: they moved to
-	// another machine while it was away, and its containers are still
-	// running on their files.
-	h.releasePending(nc, registered.ID)
+	h.logf("connected project=%s fleet=%s host=%s node=%s", project.Name, hello.Fleet, hello.Host, registered.ID)
 
 	h.serve(conn, nc)
 }

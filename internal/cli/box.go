@@ -236,7 +236,7 @@ func boxList(ctx context.Context, g *globals, args []string, env *Env) int {
 	// state are what they copy.
 	//
 	// The FLEET and NODE columns are there when the platform tells us
-	// them, which it only does for an administrator: an ordinary account
+	// them, which it only does for the system project: an ordinary project
 	// does not see the concept at all. The node is the machine the box
 	// runs on.
 	showFleet := false
@@ -340,7 +340,7 @@ func boxDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 //
 // The client does not choose the fleet: the platform puts the box into the
 // newest fleet the account may use, and says nothing about it to an
-// ordinary account. There is no --fleet here for that reason.
+// ordinary project. There is no --fleet here for that reason.
 func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box create: %v\n", err)
@@ -386,8 +386,8 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	if state == "" {
 		state = "unknown"
 	}
-	// The platform tells an administrator which fleet the box went into
-	// and which machine it landed on. An ordinary account is told
+	// The platform tells the system project which fleet the box went into
+	// and which machine it landed on. An ordinary project is told
 	// neither: that layer is not its business.
 	if box.Fleet == "" {
 		fmt.Fprintf(env.Stdout, "Box %s created (id=%s, state=%s)\n", box.Name, box.ID, state)
@@ -400,7 +400,7 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 			box.Name, box.ID, state, box.Fleet, box.NodeHost)
 	}
 	// The box has no machine to run on: it waits for one. The
-	// administrator is the one who can bring one, so the client says so
+	// system project is the one who can bring one, so the client says so
 	// instead of leaving the box to wait in silence.
 	if state == api.BoxStateWaitingCapacity {
 		fmt.Fprintf(env.Stdout,

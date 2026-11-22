@@ -10,8 +10,8 @@
 -- SQLite has no date type of its own.
 --
 -- The connection must enable foreign keys: `PRAGMA foreign_keys = ON`.
--- The server is the only writer, and the schema is the last line of
--- defence for the rules it enforces.
+-- The platform and the gateway open the same file, and the schema is the
+-- last line of defence for the rules they enforce.
 
 CREATE TABLE schema_migrations (
   version    TEXT NOT NULL,
@@ -27,28 +27,32 @@ CREATE TABLE schema_migrations (
 -- derived from that public key, so the same key always names the same
 -- project.
 --
--- The name is what a person calls the project; the login is the OS user
--- name of whoever created it. Neither is identity.
+-- The name is what a person calls the project. It is not identity, and
+-- a project is not a user: there is no login, no OS account and no
+-- password, because the key is the whole credential.
 --
--- Admin marks the projects that may run the platform's administrative
--- commands — the fleet ones.
+-- System marks the platform's own project — tnt itself. It is the one
+-- project that may run the fleet commands; an operator sets the flag in
+-- the database.
 CREATE TABLE projects (
   id         TEXT NOT NULL PRIMARY KEY,
   name       TEXT NOT NULL,
-  login      TEXT NOT NULL DEFAULT '',
   public_key TEXT NOT NULL,
-  admin      INTEGER NOT NULL DEFAULT 0 CHECK (admin IN (0, 1)),
+  system     INTEGER NOT NULL DEFAULT 0 CHECK (system IN (0, 1)),
   created_at TEXT NOT NULL
 );
 
 CREATE INDEX projects_name ON projects (name);
-CREATE INDEX projects_login ON projects (login);
 
 -- A pool of machines.
 --
 -- Nothing is keyed by the name: a person reads it, and the name is how a
--- fleet is addressed by the commands. Seq is the creation order, and it
--- decides which fleet a new box goes into — the newest one.
+-- fleet is addressed by the commands. Created_at is the creation order,
+-- and it decides which fleet a new box goes into: a non-public fleet
+-- first, and the newest of those; only when every fleet the project may
+-- use is public does a public one get the box. The choice is made once —
+-- a fleet without room leaves the box waiting rather than falling back
+-- to another fleet.
 --
 -- The oversubscription ratio is how full a machine of this fleet may get.
 -- Zero means the default — one — and the platform reads it that way.
@@ -56,7 +60,6 @@ CREATE TABLE fleets (
   id                    TEXT NOT NULL PRIMARY KEY,
   name                  TEXT NOT NULL,
   public                INTEGER NOT NULL DEFAULT 0 CHECK (public IN (0, 1)),
-  seq                   INTEGER NOT NULL,
   created_at            TEXT NOT NULL,
   idle_minutes          INTEGER NOT NULL DEFAULT 0 CHECK (idle_minutes >= 0),
   cpus                  INTEGER NOT NULL DEFAULT 0 CHECK (cpus >= 0),
@@ -66,7 +69,7 @@ CREATE TABLE fleets (
 );
 
 CREATE UNIQUE INDEX fleets_name ON fleets (name);
-CREATE UNIQUE INDEX fleets_seq ON fleets (seq);
+CREATE INDEX fleets_created ON fleets (created_at);
 
 -- The projects that may use a fleet.
 --
@@ -104,22 +107,19 @@ CREATE INDEX nodes_fleet ON nodes (fleet_id);
 -- A sandbox.
 --
 -- A box belongs to one project and lives in one fleet; it runs on one
--- machine of that fleet, or on none while it waits for capacity. The
--- release_node is the machine that still has to let the box go after a
--- move: two machines must not write to one box's files.
+-- machine of that fleet, or on none while it waits for capacity.
 CREATE TABLE boxes (
-  id              TEXT NOT NULL PRIMARY KEY,
-  name            TEXT NOT NULL,
-  state           TEXT NOT NULL
+  id         TEXT NOT NULL PRIMARY KEY,
+  name       TEXT NOT NULL,
+  state      TEXT NOT NULL
     CHECK (state IN ('running', 'suspend', 'error', 'waiting_capacity')),
-  owner_id        TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
-  fleet_id        TEXT NOT NULL REFERENCES fleets (id) ON DELETE RESTRICT,
-  node_id         TEXT REFERENCES nodes (id) ON DELETE RESTRICT,
-  release_node_id TEXT REFERENCES nodes (id) ON DELETE RESTRICT,
-  UNIQUE (owner_id, name)
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
+  fleet_id   TEXT NOT NULL REFERENCES fleets (id) ON DELETE RESTRICT,
+  node_id    TEXT REFERENCES nodes (id) ON DELETE RESTRICT,
+  UNIQUE (project_id, name)
 );
 
-CREATE INDEX boxes_owner ON boxes (owner_id);
+CREATE INDEX boxes_project ON boxes (project_id);
 CREATE INDEX boxes_fleet ON boxes (fleet_id);
 CREATE INDEX boxes_node ON boxes (node_id);
 CREATE INDEX boxes_state ON boxes (state);
@@ -127,36 +127,32 @@ CREATE INDEX boxes_state ON boxes (state);
 -- What happened to a box.
 --
 -- The state says where the box is; these say how it got there. The store
--- keeps the last ten per box, and the table holds those: the numbers say
+-- keeps the last ten per box, and the table holds those: created_at says
 -- in which order they happened.
 CREATE TABLE box_events (
-  box_id  TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
-  seq     INTEGER NOT NULL,
-  at      TEXT NOT NULL,
-  kind    TEXT NOT NULL,
-  message TEXT NOT NULL DEFAULT '',
-  PRIMARY KEY (box_id, seq)
+  box_id     TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  message    TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (box_id, created_at)
 );
-
-CREATE INDEX box_events_at ON box_events (box_id, at);
 
 -- A way into a port of a box.
 --
 -- A publish is a name the gateway resolves back to a box and a port. It
--- belongs to the project that asked for it and to the machine carrying
--- the box at the time. The machine is empty when the box was waiting for
--- capacity when the publish was opened.
+-- belongs to the project that asked for it. Which machine carries the
+-- box is the box's own business: the machine is read from boxes.node_id,
+-- so a publish follows the box when it moves.
 CREATE TABLE publishes (
   id         TEXT NOT NULL PRIMARY KEY,
   box_id     TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
   port       INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
-  owner_id   TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
-  node_id    TEXT REFERENCES nodes (id) ON DELETE RESTRICT,
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
   created_at TEXT NOT NULL
 );
 
 CREATE INDEX publishes_box ON publishes (box_id);
-CREATE INDEX publishes_node ON publishes (node_id);
+CREATE INDEX publishes_project ON publishes (project_id);
 
 -- A client certificate the platform signed.
 --
@@ -167,7 +163,6 @@ CREATE INDEX publishes_node ON publishes (node_id);
 CREATE TABLE certificates (
   serial     TEXT NOT NULL PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
-  login      TEXT NOT NULL DEFAULT '',
   issued_at  TEXT NOT NULL,
   expires_at TEXT NOT NULL,
   revoked_at TEXT
@@ -184,7 +179,6 @@ CREATE INDEX certificates_expiry ON certificates (expires_at);
 CREATE TABLE connections (
   id         TEXT NOT NULL PRIMARY KEY,
   box_id     TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
-  box_name   TEXT NOT NULL DEFAULT '',
   publish_id TEXT REFERENCES publishes (id) ON DELETE CASCADE,
   project_id TEXT REFERENCES projects (id) ON DELETE SET NULL,
   client     TEXT NOT NULL DEFAULT '',

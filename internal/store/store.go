@@ -44,26 +44,24 @@ import (
 // the id is derived from it — the same key always names the same project,
 // and nobody may claim an id that belongs to another key.
 //
-// The name is what a person calls the project. The login is the OS user
-// name of whoever created it: a display name, nothing more, and it is not
-// unique.
+// The name is what a person calls the project: a label, nothing more, and
+// it is not unique. A project is not a user — there is no login and no
+// password, because the key is the whole credential.
 //
-// Admin marks the projects that may run the platform's administrative
-// commands — the fleet ones. An administrator is appointed by editing the
-// database, which is what an operator does.
+// System marks the platform's own project — tnt itself. It is the project
+// that may run the fleet commands, and an operator sets it by editing the
+// database.
 type Project struct {
 	// ID is the project's identity, derived from its public key.
 	ID string
 	// Name is what the project is called.
 	Name string
-	// Login is the OS user name of whoever created it.
-	Login string
 	// PublicKey is the project's public key, in base64url. The private
 	// half never comes here.
 	PublicKey string
-	// Admin says whether the project is an administrator. The field is
-	// always written, so an operator can see it and flip it.
-	Admin bool
+	// System says whether the project is tnt's own. The field is always
+	// written, so an operator can see it and flip it.
+	System bool
 	// CreatedAt is when the project was created.
 	CreatedAt string
 }
@@ -78,22 +76,14 @@ type Project struct {
 // all, or when the fleet has no machine to run it on: a box without a
 // machine is not a box.
 type Box struct {
-	ID    string
-	Name  string
-	State string
-	Owner string
+	ID      string
+	Name    string
+	State   string
+	Project string
 	// Fleet is the id of the fleet the box was placed in.
 	Fleet string
 	// Node is the id of the machine the box runs on.
 	Node string
-	// Release is the id of the machine that still has to let the box
-	// go.
-	//
-	// A box that moved to another machine of the fleet leaves a
-	// container behind: the machine that carried it has to stop it,
-	// or two machines would write to one box's files. The id is here
-	// until that machine has done it.
-	Release string
 	// Events are the things that happened to the box, oldest first.
 	//
 	// The state says where the box is; the events say how it got
@@ -104,8 +94,8 @@ type Box struct {
 
 // state is the shape of the data.
 //
-// The fleets and the nodes are the platform's other two collections. An
-// administrator edits them — to open a fleet to everybody, or to put a
+// The fleets and the nodes are the platform's other two collections. The
+// system project edits them — to open a fleet to everybody, or to put a
 // project on its allow list — and the database is where they are: a
 // table, a row, a column an operator can flip.
 type state struct {
@@ -309,7 +299,7 @@ var ErrUnauthorized = errors.New("unknown project")
 //
 // The caller is known: the platform checked the signature before it got
 // here. What is left is to say what that project is called and whether it
-// is an administrator.
+// is the system project.
 func (b *Backend) CurrentProject(ctx context.Context) (*api.Project, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
@@ -322,9 +312,8 @@ func (b *Backend) CurrentProject(ctx context.Context) (*api.Project, error) {
 	return &api.Project{
 		ID:        p.ID,
 		Name:      p.Name,
-		Login:     p.Login,
 		PublicKey: p.PublicKey,
-		Admin:     p.Admin,
+		System:    p.System,
 	}, nil
 }
 
@@ -334,9 +323,9 @@ func (b *Backend) CurrentProject(ctx context.Context) (*api.Project, error) {
 // nothing else, and the id is derived from it — the same key always names
 // the same project.
 //
-// The first project on an empty platform is its administrator: somebody
+// The first project on an empty platform is the system project: somebody
 // has to be able to create the fleets, and an empty platform appoints
-// nobody. After that, administrators are appointed by editing the file.
+// nobody. After that, the flag is set by editing the database.
 func (b *Backend) CreateProject(ctx context.Context, name, publicKey, id string) (*api.Project, error) {
 	p, err := b.store.CreateProject(ctx, name, publicKey, id)
 	if err != nil {
@@ -345,9 +334,8 @@ func (b *Backend) CreateProject(ctx context.Context, name, publicKey, id string)
 	return &api.Project{
 		ID:        p.ID,
 		Name:      p.Name,
-		Login:     p.Login,
 		PublicKey: p.PublicKey,
-		Admin:     p.Admin,
+		System:    p.System,
 	}, nil
 }
 
@@ -410,9 +398,8 @@ func (s *Store) CreateProject(ctx context.Context, name, publicKey, id string) (
 	p := Project{
 		ID:        id,
 		Name:      name,
-		Login:     CurrentUserName(),
 		PublicKey: publicKey,
-		Admin:     len(s.data.Projects) == 0,
+		System:    len(s.data.Projects) == 0,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	s.data.Projects = append(s.data.Projects, p)
@@ -456,16 +443,15 @@ func (b *Backend) RotateProjectKey(ctx context.Context, publicKey string) (*api.
 	return &api.Project{
 		ID:        p.ID,
 		Name:      p.Name,
-		Login:     p.Login,
 		PublicKey: publicKey,
-		Admin:     p.Admin,
+		System:    p.System,
 	}, nil
 }
 
 // DeleteProject removes a project.
 //
 // A project that still holds boxes is not deleted: the boxes would lose
-// their owner, and the machines carrying them would keep running
+// their project, and the machines carrying them would keep running
 // something nobody may reach. Delete the boxes first.
 func (b *Backend) DeleteProject(ctx context.Context) error {
 	b.store.mu.Lock()
@@ -502,7 +488,7 @@ func (b *Backend) DeleteProject(ctx context.Context) error {
 	return b.store.save()
 }
 
-// CreateBox creates a sandbox owned by the current user.
+// CreateBox creates a sandbox owned by the current project.
 //
 // The client says nothing about where the box goes: the platform places
 // it. It picks the fleet — the newest one the account may use — and then
@@ -510,7 +496,7 @@ func (b *Backend) DeleteProject(ctx context.Context) error {
 //
 // Both steps can fail, and both are the platform's business, not the
 // client's: "no fleet at all" and "no machine to run it on" are errors,
-// not defaults. To an ordinary account they are reported as a plain lack
+// not defaults. To an ordinary project they are reported as a plain lack
 // of permission, because the fleet is not its business.
 //
 // A machine that is full is not an error either: the box waits for one
@@ -537,7 +523,7 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 	node, placed := b.store.placeBox(fleet)
 
 	for _, existing := range b.store.data.Boxes {
-		if existing.Owner == owner.ID && existing.Name == name {
+		if existing.Project == owner.ID && existing.Name == name {
 			return nil, api.NewFault(409, api.CodeBoxExists, "box %q already exists", name)
 		}
 	}
@@ -557,7 +543,7 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 	if !placed {
 		state = api.BoxStateWaitingCapacity
 	}
-	box := Box{ID: id, Name: name, State: state, Owner: owner.ID, Fleet: fleet.ID}
+	box := Box{ID: id, Name: name, State: state, Project: owner.ID, Fleet: fleet.ID}
 	if placed {
 		box.Node = node.ID
 	}
@@ -581,7 +567,7 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 // the machine that carried the box has to stop publishing those ports,
 // and the box's container and files go with it.
 //
-// The owner may always delete their own box. Everybody else needs access
+// The project may always delete its own box. Everybody else needs access
 // to the fleet the box lives in — that is the whole point of a fleet: it
 // is a shared place, and the accounts that may use it may clear it out.
 func (b *Backend) DeleteBox(ctx context.Context, name string) (Box, []Publish, error) {
@@ -596,7 +582,7 @@ func (b *Backend) DeleteBox(ctx context.Context, name string) (Box, []Publish, e
 
 	idx := -1
 	for i, box := range b.store.data.Boxes {
-		if box.Owner == owner.ID && box.Name == name {
+		if box.Project == owner.ID && box.Name == name {
 			idx = i
 			break
 		}
@@ -668,7 +654,7 @@ func (b *Backend) ListBoxes(ctx context.Context) ([]api.Box, error) {
 
 	boxes := []api.Box{}
 	for _, box := range b.store.data.Boxes {
-		if box.Owner != owner.ID {
+		if box.Project != owner.ID {
 			continue
 		}
 		boxes = append(boxes, b.store.boxView(owner, box))
@@ -707,10 +693,10 @@ func (s *Store) AllBoxes() []Box {
 }
 
 // countProjectBoxes counts the boxes a project owns.
-func (s *Store) countProjectBoxes(ownerID string) int {
+func (s *Store) countProjectBoxes(projectID string) int {
 	n := 0
 	for _, box := range s.data.Boxes {
-		if box.Owner == ownerID {
+		if box.Project == projectID {
 			n++
 		}
 	}
@@ -767,20 +753,20 @@ func (s *Store) Path() string {
 	return s.path
 }
 
-// BoxByOwner looks a box up by name for an account id.
+// BoxByProject looks a box up by name for a project id.
 //
 // This is the gateway's lookup: the caller's identity comes from its client
-// certificate, which carries the account id and nothing else.
-func (s *Store) BoxByOwner(ownerID, name string) (Box, bool) {
+// certificate, which carries the project id and nothing else.
+func (s *Store) BoxByProject(projectID, name string) (Box, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadLocked()
 
-	if ownerID == "" {
+	if projectID == "" {
 		return Box{}, false
 	}
 	for _, b := range s.data.Boxes {
-		if b.Owner == ownerID && b.Name == name {
+		if b.Project == projectID && b.Name == name {
 			return b, true
 		}
 	}

@@ -59,7 +59,7 @@ not change anything observable from the command line:
 - A box lives in exactly one fleet, and the fleet decides who may use it.
 - A request that is not signed — or whose signature does not match — is
   rejected.
-- The fleet commands are for administrators, and the platform says so.
+- The fleet commands are for the system project, and the platform says so.
 
 A machine with no project gets one the first time it needs one. It is
 called `default`, and it becomes the current one:
@@ -359,11 +359,11 @@ tnt version                        Print the version.
 tnt help                           Print the help.
 ```
 
-The `tnt fleet …` commands are for **administrators** — see
-[Fleets](#fleets). For an ordinary account they are not in the help and not
+The `tnt fleet …` commands are for **the system project** — see
+[Fleets](#fleets). For an ordinary project they are not in the help and not
 in the dispatch: `tnt fleet` answers `unknown command`, like a command this
 build does not have. The platform refuses the underlying requests with
-`admin_required` regardless of who is asking.
+`system_required` regardless of who is asking.
 
 `tnt box list` prints a table, the way kubectl does:
 
@@ -474,7 +474,7 @@ those machines. The platform refuses to create a box when the account may
 use no fleet at all — but a fleet with no machine in it is not a refusal:
 the box waits for one.
 
-The fleet is an **administrator's concept**. An ordinary account never
+The fleet is a **system-project concept**. An ordinary project never
 sees it, never picks it, and is never told which fleet or which machine
 its box landed on; the platform decides both, and the account only learns
 that it may — or may not — create boxes.
@@ -488,7 +488,7 @@ Connected to fleet team as node nod_b2b2cc831d3d (host=web-01)
 
 $ tnt fleet list
 NAME  ID                ACCESS         MEMBERS  NODES  BOXES
-team  flt_25671f528c0a  administrator  0        1      1
+team  flt_25671f528c0a  system        0        1      1
 ```
 
 The shape is the one Loop uses: a managed fleet is a pool of nodes, and
@@ -556,38 +556,30 @@ from the template: they are new boxes with the old names. Put the fleet
 directory on JuiceFS and the files are there for the new machine to pick
 up.
 
-### The fleet commands are for administrators
+### The fleet commands are for the system project
 
-Fleets are the platform's administrative layer — they are pools of
-machines, and they decide who may put work on them — so `tnt fleet …` is
-for **administrators** only. Everybody else gets *usage rights*, which the
-administrator hands out.
+Fleets are the platform's layer — pools of machines that decide who may
+put work on them — so `tnt fleet …` is for **the system project** only:
+the one project that is tnt itself. Everybody else gets *usage rights*,
+which the system project hands out.
 
-An administrator is a project whose record says so:
+A project is a key pair, not a user: there is no login, no password and
+no account. The public key is the whole credential, the id is derived from
+it, and the name is only a label. The `system` column says which project
+is the platform's own:
 
-```json
-{
-  "id": "prj_42N2UBNA52E7W",
-  "name": "ops",
-  "login": "joshua",
-  "public_key": "FaHn7mAXbqdNlg96f9CIwU5cc9b6S4NRRGoq7Avxmlg",
-  "admin": true
-}
+```sql
+UPDATE projects SET system = 1 WHERE name = 'tnt';
 ```
 
-There is no database yet, so the administrator appoints other
-administrators by editing the database — flipping one column. The change
-takes effect at once: the platform re-reads the file before every
-operation.
-
-The **first project on an empty platform is its administrator** — somebody
+The **first project on an empty platform is the system project** — somebody
 has to be able to create the fleets, and an empty database appoints
-nobody. Every project after that is an ordinary one until an administrator
-promotes it.
+nobody. Every project after that is ordinary until an operator sets the
+flag.
 
 Two things follow from the rule:
 
-- **The commands do not exist for an ordinary account.** Not "forbidden",
+- **The commands do not exist for an ordinary project.** Not "forbidden",
   not "hidden in the help" — absent, exactly like a command this build does
   not have:
 
@@ -601,79 +593,76 @@ Two things follow from the rule:
   ```
 
   The exit code is the one every unknown command gets, 2, and the help that
-  follows has no fleet commands in it. The account is never told that fleets
+  follows has no fleet commands in it. The project is never told that fleets
   are a thing it is being kept out of.
 
-- The platform refuses the request anyway, with `admin_required` — the
+- The platform refuses the request anyway, with `system_required` — the
   authority is the server, not the command line. A client that speaks HTTP
   directly gets the refusal the CLI never sends:
 
   ```json
-  {"error": {"code": "admin_required",
-             "message": "this command is for administrators only",
+  {"error": {"code": "system_required",
+             "message": "this command is for the system project only",
              "request_id": "req_…"}}
-  ```
-
-  `tnt project current` says which you are:
-
-  ```
-  $ tnt project current
-  joshua (administrator)
   ```
 
 ### Who may do what
 
 | Right | Who has it |
 |---|---|
-| Put boxes on the fleet's machines | The members, everybody when it is public, and every administrator |
-| Manage the fleet (members, machines, delete) | **Every administrator** — a fleet has no owner |
-| Run `tnt fleet …` at all | **Only** administrators |
-| See which fleet and which machine a box landed on | **Only** administrators |
+| Put boxes on the fleet's machines | The members, everybody when it is public, and the system project |
+| Manage the fleet (members, machines, delete) | **The system project** — a fleet has no owner |
+| Run `tnt fleet …` at all | **Only the system project** |
+| See which fleet and which machine a box landed on | **Only the system project** |
 | Choose the fleet or the machine for a new box | **Nobody** — the platform picks |
 
-A fleet belongs to the platform, not to whoever created it. Any
-administrator may change its member list, take its machines out, or delete
-it — and any administrator may use it.
+A fleet belongs to the platform, not to whoever created it. The system
+project may change its member list, take its machines out, or delete it —
+and it may use every fleet.
 
 ### Two ways into a fleet
 
 ```
-an account   →  it is on the fleet's member list
-everybody    →  the fleet is public
+a project     →  it is on the fleet's member list
+everybody     →  the fleet is public
 ```
 
 `tnt fleet join <name>` is the self-service half of the member list: it
-POSTs to `/fleets/{name}/members` with the caller's own account. With the
+POSTs to `/fleets/{name}/members` with the caller's own project. With the
 id in the body it adds somebody else. The list is a collection — there is
-no `/join` verb — and it is managed by administrators, which is who may
-run the fleet commands at all.
+no `/join` verb — and it is managed by the system project, which is what
+may run the fleet commands at all.
 
 `public` is a property of the fleet itself, not a membership: it is
 changed with `PATCH /fleets/{name}` and the fleet keeps its member list
 either way.
 
-The `ACCESS` column of `tnt fleet list` says why an account may use a
-fleet: `member` (on the list), `public` (everybody), or `administrator`
-(an administrator, for whom every fleet is usable).
+The `ACCESS` column of `tnt fleet list` says why a project may use a
+fleet: `member` (on the list), `public` (everybody), or `system` (the
+platform's own project, for which every fleet is usable).
 
 ### Placing a box: the platform picks the fleet and the machine
 
 **Nobody chooses.** The fleet is not the client's to pick, so `tnt box
-create` has no `--fleet` at all — not for an ordinary account, not for an
-administrator. The platform does both steps:
+create` has no `--fleet` at all — not for an ordinary project, not for the
+system project. The platform does both steps:
 
-1. the **fleet** — the newest one the account may use, which is the one
-   an administrator had in mind when the account was given access;
+1. the **fleet** — a non-public fleet the project may use before any
+   public one, and the newest created of those; when every fleet it may
+   use is public, the newest public one;
 2. the **machine** inside it — a connected node that still has room, and
    the least busy of those.
 
+The fleet is chosen **before** capacity is looked at. If the chosen fleet
+has no room, the box waits there: it does not fall back to another fleet.
+
 | Situation | What happens |
 |---|---|
-| The account may use no fleet | `no_permission` — `you do not have permission to create boxes — ask an administrator for access` |
-| One fleet, or several | The **newest** one |
-| An administrator has no fleet | `no_fleet` — `no fleet is available — create one with tnt fleet create` |
-| The fleet has no machine | The box is created in **`waiting_capacity`**, and the platform puts it on a machine as soon as one comes up |
-| Every machine is full | The box is created in **`waiting_capacity`**, and the platform puts it on a machine as soon as one has room |
+| The project may use no fleet | `no_permission` — `you do not have permission to create boxes — ask the system project for access` |
+| Several fleets | A non-public one first, the newest of those; public only when there is no non-public fleet |
+| The system project has no fleet | `no_fleet` — `no fleet is available — create one with tnt fleet create` |
+| The chosen fleet has no machine | The box is created in **`waiting_capacity`**, and the platform puts it on a machine as soon as one comes up |
+| Every machine of the chosen fleet is full | The box is created in **`waiting_capacity`**, and the platform puts it on a machine as soon as one has room |
 
 **A machine has a line.** A machine is full when the boxes on it ask for
 as much as it has — or as much as the fleet allows, when the fleet is
@@ -702,7 +691,7 @@ $ tnt box create web
 Box web created (id=box_5d1597e67b3b, state=running, fleet=team, node=web-01)
 ```
 
-An administrator sees where the box landed; an ordinary account is told
+The system project sees where the box landed; an ordinary project is told
 neither the fleet nor the machine:
 
 ```
@@ -712,136 +701,130 @@ web   box_5d1597e67b3b  running  team   web-01
 ```
 
 ```
-$ tnt box create web                      # ordinary account
+$ tnt box create web                      # ordinary project
 Box web created (id=box_f2a2e4b464dc, state=running)
 
 $ tnt box list
 NAME  ID                STATE
 web   box_f2a2e4b464dc  running
-
-$ tnt box create web                      # administrator
-Box web created (id=box_5d1597e67b3b, state=running, fleet=two)
-
-$ tnt box list
-NAME  ID                STATE  FLEET
-api   box_1bfcf8fad235  running  one
-web   box_5d1597e67b3b  running  two
 ```
 
-### The administrator edits the state by hand
+### The database, by hand
 
-There is no database yet: the platform's data is one JSON file, and an
-administrator opens it in an editor. The **projects** section decides who
-is an administrator:
+The platform's data is one SQLite file, `~/.config/tnt/state.db`. The
+schema is in `internal/store/migrations/`, one numbered file per change,
+and the platform re-reads the database before every operation: an edit
+takes effect immediately and nothing has to be restarted.
 
-```json
-{
-  "projects": [
-    {
-      "id": "prj_42N2UBNA52E7W",
-      "name": "ops",
-      "login": "joshua",
-      "public_key": "FaHn7mAXbqdNlg96f9CIwU5cc9b6S4NRRGoq7Avxmlg",
-      "admin": true
-    }
-  ]
-}
+**The projects.**
+
+```sql
+CREATE TABLE projects (
+  id         TEXT NOT NULL PRIMARY KEY,
+  name       TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  system     INTEGER NOT NULL DEFAULT 0 CHECK (system IN (0, 1)),
+  created_at TEXT NOT NULL
+);
 ```
 
-- `admin: true` — the project may run the fleet commands.
-- `admin: false` — an ordinary project: it gets usage rights, nothing
-  more.
+- `system: 1` — the platform's own project: it may run the fleet commands.
+- `system: 0` — an ordinary project: it gets usage rights, nothing more.
 
 Only the `id` is identity, and the id is derived from the public key: the
-same key always names the same project. `login` is the OS user name of
-whoever made it, and `name` is what the project is called — both are
-display names, and **neither is unique**. Two projects made by the same
-person share a login; nothing is keyed by either, and nothing should be. A
-box name, on the other hand, is unique per owner: two projects may each
-own a `web`.
+same key always names the same project. `name` is what the project is
+called — a label, and **not unique**. A box name is unique per project:
+two projects may each own a `web`.
 
 **The private key is not here.** It never reaches the platform: only the
-public half is in the file, and only the machine that made the project has
-the other half.
+public half is in the database, and only the machine that made the project
+has the other half.
 
-The **fleets** section decides who may use which fleet. There is no owner:
-a fleet belongs to the platform, and every administrator manages it.
+**The fleets.** A fleet has no owner: it belongs to the platform, and the
+system project manages it.
 
-```json
-{
-  "id": "flt_25671f528c0a",
-  "name": "team",
-  "public": true,
-  "members": ["u_6f54e07c"],
-  "seq": 3,
-  "idle_minutes": 5,
-  "cpus": 2,
-  "memory_mib": 1024
-}
+```sql
+CREATE TABLE fleets (
+  id                    TEXT NOT NULL PRIMARY KEY,
+  name                  TEXT NOT NULL,
+  public                INTEGER NOT NULL DEFAULT 0 CHECK (public IN (0, 1)),
+  created_at            TEXT NOT NULL,
+  idle_minutes          INTEGER NOT NULL DEFAULT 0 CHECK (idle_minutes >= 0),
+  cpus                  INTEGER NOT NULL DEFAULT 0 CHECK (cpus >= 0),
+  memory_mib            INTEGER NOT NULL DEFAULT 0 CHECK (memory_mib >= 0),
+  oversubscription_ratio REAL NOT NULL DEFAULT 1.0
+    CHECK (oversubscription_ratio >= 0)
+);
+
+CREATE TABLE fleet_members (
+  fleet_id   TEXT NOT NULL REFERENCES fleets (id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  PRIMARY KEY (fleet_id, project_id)
+);
 ```
 
-- `public: true` — everybody may use the fleet.
-- `members` — the accounts that may use it. An **account id** goes here:
-  an id is the account's identity, and a login name is not unique.
-- `seq` — the creation order. The platform puts a new box into the newest
-  fleet an account may use, and `seq` is what "newest" means: no guessing
-  from the clock, no ties. A fleet added to the file by hand has no `seq`,
-  which makes it the oldest — the platform did not create it.
+- `public: 1` — everybody may use the fleet.
+- `fleet_members` — the projects that may use it. A project **id** goes
+  here: an id is the project's identity, and a name is not unique.
+- `created_at` — the creation order. A new box goes into a non-public
+  fleet before a public one, and the newest created of those. There is no
+  `seq`: the time is the order.
 - `idle_minutes` — how long a box of the fleet may sit with nobody
-  connected to it before the machine puts it to sleep. Zero, or absent,
-  means the boxes never sleep.
-- `cpus` and `memory_mib` — how much of the machine each box of the
-  fleet gets. Zero, or absent, means the container runtime's own default.
+  connected to it before the machine puts it to sleep. Zero means the
+  boxes never sleep.
+- `cpus` and `memory_mib` — how much of the machine each box of the fleet
+  gets. Zero means the container runtime's own default.
 
-Administrators may use every fleet whether they are on the list or not,
-so the list is about ordinary accounts.
+The system project may use every fleet whether it is on the list or not,
+so the list is about ordinary projects.
 
-The **nodes** section says which machines serve the fleet:
+**The machines.**
 
-```json
-{
-  "id": "nod_b2b2cc831d3d",
-  "fleet": "flt_25671f528c0a",
-  "host": "web-01",
-  "state": "ready",
-  "last_seen": "2026-11-21T09:14:02Z",
-  "cpus": 8,
-  "memory_mib": 16384,
-  "shared_fs": true
-}
+```sql
+CREATE TABLE nodes (
+  id              TEXT NOT NULL PRIMARY KEY,
+  fleet_id        TEXT NOT NULL REFERENCES fleets (id) ON DELETE RESTRICT,
+  host            TEXT NOT NULL,
+  state           TEXT NOT NULL CHECK (state IN ('ready', 'lost')),
+  last_seen       TEXT NOT NULL,
+  disconnected_at TEXT,
+  cpus            INTEGER NOT NULL DEFAULT 0 CHECK (cpus >= 0),
+  memory_mib      INTEGER NOT NULL DEFAULT 0 CHECK (memory_mib >= 0),
+  shared_fs       INTEGER NOT NULL DEFAULT 0 CHECK (shared_fs IN (0, 1)),
+  UNIQUE (fleet_id, host)
+);
 ```
 
 - `state` — `ready` while the machine holds its connection, `lost` once
   that connection is gone. The node itself stays: the next connection is
   the same node again.
-- `cpus` and `memory_mib` — what the machine said it has. Zero, or
-  absent, means the platform measures it as if it were 4 CPUs and 8 GiB.
+- `cpus` and `memory_mib` — what the machine said it has. Zero means the
+  platform measures it as if it were 4 CPUs and 8 GiB.
 - `shared_fs` — the machine's fleet directory is on JuiceFS, where
-  another machine of the fleet sees the same files. A fleet may have
-  more than one machine only when this is true of all of them.
+  another machine of the fleet sees the same files. A fleet may have more
+  than one machine only when this is true of all of them.
 
-The platform re-reads the file before every operation, so an edit takes
-effect immediately — nothing has to be restarted.
+**The boxes, and what happened to them.**
 
-The **boxes** section is where a box's state lives, and the events that
-say how it got there:
+```sql
+CREATE TABLE boxes (
+  id         TEXT NOT NULL PRIMARY KEY,
+  name       TEXT NOT NULL,
+  state      TEXT NOT NULL
+    CHECK (state IN ('running', 'suspend', 'error', 'waiting_capacity')),
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
+  fleet_id   TEXT NOT NULL REFERENCES fleets (id) ON DELETE RESTRICT,
+  node_id    TEXT REFERENCES nodes (id) ON DELETE RESTRICT,
+  UNIQUE (project_id, name)
+);
 
-```json
-{
-  "id": "box_04bf35178985",
-  "name": "web",
-  "state": "error",
-  "owner": "u_6f54e07c",
-  "fleet": "flt_25671f528c0a",
-  "node": "nod_b2b2cc831d3d",
-  "events": [
-    {
-      "at": "2026-11-21T09:14:02Z",
-      "kind": "error",
-      "message": "the box cannot boot: this init gives up"
-    }
-  ]
-}
+CREATE TABLE box_events (
+  box_id     TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  message    TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (box_id, created_at)
+);
 ```
 
 - `state` — `running`, `suspend`, `error` or `waiting_capacity`. The
@@ -849,46 +832,63 @@ say how it got there:
   just made is `running` — it is a machine, and the platform tells a
   machine to boot it — unless the fleet has no room for it, and then it
   waits in `waiting_capacity` until one has.
-- `events` — the last ten things that happened to the box, oldest first.
-  The platform writes one line whenever the state changes, one line when a
-  client asks for the box, and one of its own when a client could not be
-  served at all.
+- `project_id` — the project that owns the box.
+- `node_id` — the machine that carries it, or empty while it waits.
+- `box_events` — the last ten things that happened to the box, oldest
+  first. `created_at` is the key, so one box's events never share a
+  moment. The platform writes one line whenever the state changes, one
+  line when a client asks for the box, and one of its own when a client
+  could not be served at all.
 
-The **connections** section is the other table: the client connections
-that are open right now. They are not events — an event is history, and a
-connection is now.
+**The publishes** are a way into a port of a box:
 
-```json
-{
-  "id": "con_1a2b3c",
-  "box": "box_04bf35178985",
-  "box_name": "web",
-  "publish": "pub-717bd4c357b4",
-  "account": "u_6f54e07c",
-  "client": "127.0.0.1:5555",
-  "since": "2026-11-21T09:14:02Z",
-  "last": "2026-11-21T09:14:32Z",
-  "gateway": "gw_9f8e7d6c"
-}
+```sql
+CREATE TABLE publishes (
+  id         TEXT NOT NULL PRIMARY KEY,
+  box_id     TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
+  port       INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL
+);
+```
+
+A publish does not record a machine: the machine is `boxes.node_id`, so a
+publish follows the box when it moves.
+
+**The connections** are the client connections that are open right now.
+They are not events — an event is history, and a connection is now.
+
+```sql
+CREATE TABLE connections (
+  id         TEXT NOT NULL PRIMARY KEY,
+  box_id     TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
+  publish_id TEXT REFERENCES publishes (id) ON DELETE CASCADE,
+  project_id TEXT REFERENCES projects (id) ON DELETE SET NULL,
+  client     TEXT NOT NULL DEFAULT '',
+  since      TEXT NOT NULL,
+  last_seen  TEXT NOT NULL,
+  gateway    TEXT NOT NULL DEFAULT ''
+);
 ```
 
 The gateway writes them, because it is the one that sees the clients
-arrive and go. `last` is the gateway's heartbeat: a connection whose
+arrive and go. `last_seen` is the gateway's heartbeat: a connection whose
 gateway has gone quiet is a connection nobody is using any more, and the
-platform stops counting it.
+platform stops counting it. The box's name is read from `boxes`: it is not
+copied here, so renaming a box does not leave a stale name behind.
 
 ### Joining
 
-`tnt fleet join <name>` puts **your** account on the fleet's member list:
-`POST /fleets/{name}/members` with an empty account. Any administrator may
+`tnt fleet join <name>` puts **your** project on the fleet's member list:
+`POST /fleets/{name}/members` with an empty project. The system project may
 join any fleet — there is no ownership to get in the way. Joining a fleet
 you already joined succeeds and changes nothing.
 
-To add somebody else, name their account id in the body:
+To add somebody else, name their project id in the body:
 
 ```
-POST /api/v1/fleets/team/members   {"account": "u_6f54e07c"}
-DELETE /api/v1/fleets/team/members/u_6f54e07c
+POST /api/v1/fleets/team/members   {"account": "prj_6f54e07c"}
+DELETE /api/v1/fleets/team/members/prj_6f54e07c
 ```
 
 ### Joining a fleet: the machine as a node
@@ -908,7 +908,7 @@ Run `tnt fleet node` to hold the connection open.
 
 There is no separate join credential. The project is the one this machine
 already speaks for, and the platform holds the machine to the same rules as
-everything else that project does — only an administrator may join a
+everything else that project does — only the system project may join a
 machine to a fleet.
 
 The record lives next to the project config:
@@ -1130,8 +1130,8 @@ is in the box right now:
 
 ```
 $ tnt box connections web
-SINCE                 CLIENT         ACCOUNT
-2026-11-21T20:04:12Z  127.0.0.1:5555  u_6f54e07c
+SINCE                 CLIENT          PROJECT
+2026-11-21T20:04:12Z  127.0.0.1:5555  prj_6f54e07c
 ```
 
 A connection is forgotten when the client goes. A connection whose
@@ -1478,7 +1478,7 @@ from the certificate:
 ```
 2026/11/21 00:07:27 published id=pub-1a2b3c4d5e6f node=nod_b2b2cc831d3d port=80 from=127.0.0.1:51804
 2026/11/21 00:07:28 work 7f3a for pub-1a2b3c4d5e6f from=127.0.0.1:51806
-2026/11/21 00:07:28 tunnel account=u_6f54e07c publish=pub-1a2b3c4d5e6f port=80 from=127.0.0.1:51805
+2026/11/21 00:07:28 tunnel project=prj_6f54e07c publish=pub-1a2b3c4d5e6f port=80 from=127.0.0.1:51805
 ```
 
 ## ⚠️ Provisional: the wire protocols
@@ -1683,7 +1683,7 @@ data is not a pile of JSON any more:
 
 A **fleet** is a pool of machines and its members are the **nodes**; a
 **box** is a workload that runs on one of those nodes, so its record says
-which node it landed on. An administrator edits the database by hand —
+which node it landed on. The operator edits the database by hand —
 `sqlite3 ~/.config/tnt/state.db` — and the change takes effect at once:
 the platform reads the database fresh before every operation.
 
@@ -1800,7 +1800,7 @@ tnt/
 │   ├── cli.feature          Global conventions
 │   ├── api.feature          The platform API contract (fake API + fake gateway)
 │   ├── gateway.feature      The real gateway: the platform's certificate, the tunnel
-│   ├── fleet.feature        Fleets: create / list / join / delete / access (administrators)
+│   ├── fleet.feature        Fleets: create / list / join / delete / access (system project)
 │   ├── server.feature       tnt server — the platform over real HTTP
 │   ├── machines.feature     The pool: machines, placement, leaving
 │   ├── node.feature         Joining a fleet: connect and node

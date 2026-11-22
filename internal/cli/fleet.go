@@ -14,9 +14,9 @@ import (
 // A fleet is a group of sandboxes. It is also the unit of access: the
 // accounts on its member list — and everybody, when it is public — may
 // create and delete boxes in it. A fleet has no owner: it belongs to the
-// platform, and every administrator manages it.
+// platform, and the system project manages it.
 //
-// The whole group belongs to administrators, and Run only gets here for
+// The whole group belongs to the system project, and Run only gets here for
 // one: for anybody else `tnt fleet` is an unknown command.
 func runFleet(ctx context.Context, g *globals, args []string, env *Env) int {
 	if len(args) == 0 {
@@ -162,7 +162,7 @@ func fleetList(ctx context.Context, g *globals, args []string, env *Env) int {
 
 	// NODES is the size of the pool — the machines serving it — and
 	// BOXES is the work running on them. There is no owner column: a
-	// fleet belongs to the platform, and every administrator manages it.
+	// fleet belongs to the platform, and the system project manages it.
 	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "NAME\tID\tACCESS\tMEMBERS\tNODES\tBOXES")
 	for _, f := range fleets {

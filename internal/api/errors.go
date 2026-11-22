@@ -58,8 +58,9 @@ func AsFault(err error) (*Fault, bool) {
 // They are part of the contract: a script branches on them, so they do
 // not change meaning once they are published.
 const (
-	// CodeAdminRequired means the command is for administrators only.
-	CodeAdminRequired = "admin_required"
+	// CodeSystemRequired means the command is for the system project
+	// only.
+	CodeSystemRequired = "system_required"
 	// CodeFleetNotFound means the fleet does not exist.
 	CodeFleetNotFound = "fleet_not_found"
 	// CodeFleetForbidden means the caller may not do that to the fleet.
@@ -108,12 +109,12 @@ const (
 	// box waits for one that has room, and the client is told at once
 	// instead of waiting with the platform.
 	CodeWaitingCapacity = "waiting_capacity"
-	// CodeNoFleet means the caller may use no fleet at all. Only an
-	// administrator ever sees it: an ordinary account is not told that
+	// CodeNoFleet means the caller may use no fleet at all. Only the
+	// system project ever sees it: an ordinary project is not told that
 	// fleets exist.
 	CodeNoFleet = "no_fleet"
 	// CodeNoPermission means the account is not allowed to do that at all.
-	// It is what an ordinary account is told when it has no fleet to use.
+	// It is what an ordinary project is told when it has no fleet to use.
 	CodeNoPermission = "no_permission"
 	// CodeBoxNotFound means the box does not exist.
 	CodeBoxNotFound = "box_not_found"

@@ -168,7 +168,7 @@ func TestPlaceBox_箱子不跨机群(t *testing.T) {
 		t.Fatalf("MarkNodeLost failed: %v", err)
 	}
 
-	placed, node, err := store.PlaceBox(box.ID)
+	placed, node, _, err := store.PlaceBox(box.ID)
 	if err != nil {
 		t.Fatalf("PlaceBox failed: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestPlaceBox_换机器了旧机器要放手(t *testing.T) {
 		t.Fatalf("MarkNodeLost failed: %v", err)
 	}
 
-	placed, node, err := store.PlaceBox(box.ID)
+	_, node, left, err := store.PlaceBox(box.ID)
 	if err != nil {
 		t.Fatalf("PlaceBox failed: %v", err)
 	}
@@ -214,24 +214,11 @@ func TestPlaceBox_换机器了旧机器要放手(t *testing.T) {
 	}
 
 	// The machine that carried it has to let the box go.
-	if placed.Release == "" {
-		t.Fatal("the machine that carried the box was not told to let it go")
+	if left == "" {
+		t.Fatal("the machine that carried the box was not named")
 	}
-	if placed.Release == node.ID {
-		t.Error("the machine that carries the box now was told to let it go")
-	}
-
-	waiting := store.BoxesToRelease(placed.Release)
-	if len(waiting) != 1 || waiting[0].ID != box.ID {
-		t.Errorf("the machine was told about %v, want the box %s", waiting, box.ID)
-	}
-
-	// And the note is gone once the machine has done it.
-	if err := store.ClearRelease(box.ID); err != nil {
-		t.Fatalf("ClearRelease failed: %v", err)
-	}
-	if waiting := store.BoxesToRelease(placed.Release); len(waiting) != 0 {
-		t.Errorf("the machine was still told about %v", waiting)
+	if left == node.ID {
+		t.Error("the machine that carries the box now was named as the one that left")
 	}
 }
 
@@ -250,11 +237,14 @@ func TestPlaceBox_箱子没换机器就不用放手(t *testing.T) {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
-	placed, _, err := store.PlaceBox(box.ID)
+	placed, _, left, err := store.PlaceBox(box.ID)
 	if err != nil {
 		t.Fatalf("PlaceBox failed: %v", err)
 	}
-	if placed.Release != "" {
-		t.Errorf("the box was left to be let go by %q, but it did not move", placed.Release)
+	if left != "" {
+		t.Errorf("the box was said to have left %q, but it did not move", left)
+	}
+	if placed.Node == "" {
+		t.Error("the box is not on a machine")
 	}
 }

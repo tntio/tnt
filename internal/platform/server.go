@@ -310,7 +310,7 @@ func formatErrorCode(code string) string {
 // noteProject records who the request is from.
 func noteProject(r *http.Request, project store.Project) {
 	if rec, ok := r.Context().Value(ctxKeyAccess).(*accessLog); ok {
-		rec.user = project.Login
+		rec.user = project.Name
 	}
 }
 
@@ -483,9 +483,8 @@ func (s *Server) currentProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.Project{
 		ID:        project.ID,
 		Name:      project.Name,
-		Login:     project.Login,
 		PublicKey: project.PublicKey,
-		Admin:     project.Admin,
+		System:    project.System,
 	})
 }
 
@@ -607,12 +606,12 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, id string
 // Signing and recording are one step on purpose: a certificate nobody
 // recorded cannot be revoked, and revocation is the only way back from a
 // certificate that got out.
-func (s *Server) IssueClient(projectID, login string) (*pki.Issued, error) {
+func (s *Server) IssueClient(projectID string) (*pki.Issued, error) {
 	authority, err := s.pki()
 	if err != nil {
 		return nil, err
 	}
-	issued, err := authority.IssueClient(projectID, login, pki.ClientLifetime)
+	issued, err := authority.IssueClient(projectID, pki.ClientLifetime)
 	if err != nil {
 		return nil, err
 	}
@@ -621,7 +620,6 @@ func (s *Server) IssueClient(projectID, login string) (*pki.Issued, error) {
 	if err := s.store.RecordCertificate(store.Certificate{
 		Serial:    issued.Serial,
 		Project:   projectID,
-		Login:     login,
 		IssuedAt:  now.UTC().Format(time.RFC3339),
 		ExpiresAt: issued.ExpiresAt.UTC().Format(time.RFC3339),
 	}); err != nil {
@@ -649,7 +647,7 @@ func (s *Server) issueCertificate(w http.ResponseWriter, r *http.Request, id str
 	}
 	noteProject(r, project)
 
-	issued, err := s.IssueClient(project.ID, project.Login)
+	issued, err := s.IssueClient(project.ID)
 	if err != nil {
 		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
 		return
@@ -717,9 +715,8 @@ func (s *Server) listBoxes(w http.ResponseWriter, r *http.Request) {
 
 // createBox creates a box owned by the project.
 //
-// The body may name a fleet, which only an administrator may do. Without a
-// name the platform picks the newest fleet the caller may use — and an
-// ordinary account is not told that fleets exist at all.
+// The request names the box and nothing else: the platform picks the
+// fleet, and an ordinary project is not told that fleets exist at all.
 func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
@@ -784,7 +781,7 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 	// The state is the machine's to say, and the machine may have
 	// answered already: the box is asked for, and the answer comes
 	// back on the control channel.
-	view, found := s.store.BoxByOwner(project.ID, box.Name)
+	view, found := s.store.BoxByProject(project.ID, box.Name)
 	if found {
 		box.State = view.State
 	}
@@ -818,7 +815,7 @@ func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, name string) 
 	// publishing stop being published first — a name that leads to a box
 	// that is gone leads nowhere.
 	for _, publish := range publishes {
-		s.hub.Unassign(publish.Node, publish.ID)
+		s.hub.Unassign(box.Node, publish.ID)
 	}
 	if box.Node != "" {
 		s.hub.Remove(box.Node, box.ID, box.Name)
@@ -830,7 +827,7 @@ func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, name string) 
 // listBoxEvents answers with what happened to a box.
 //
 // The events are the box's history, newest first: the state says where
-// the box is, the events say how it got there. They are the owner's, so
+// the box is, the events say how it got there. They are the project's, so
 // a box that is not yours is not there.
 func (s *Server) listBoxEvents(w http.ResponseWriter, r *http.Request, name string) {
 	project, ok := s.requireProject(w, r)
@@ -839,7 +836,7 @@ func (s *Server) listBoxEvents(w http.ResponseWriter, r *http.Request, name stri
 	}
 	noteProject(r, project)
 
-	box, found := s.store.BoxByOwner(project.ID, name)
+	box, found := s.store.BoxByProject(project.ID, name)
 	if !found {
 		writeError(r, w, http.StatusNotFound, "box_not_found",
 			fmt.Sprintf("box %q does not exist", name))
@@ -872,7 +869,7 @@ func (s *Server) listBoxConnections(w http.ResponseWriter, r *http.Request, name
 	}
 	noteProject(r, project)
 
-	box, found := s.store.BoxByOwner(project.ID, name)
+	box, found := s.store.BoxByProject(project.ID, name)
 	if !found {
 		writeError(r, w, http.StatusNotFound, "box_not_found",
 			fmt.Sprintf("box %q does not exist", name))
@@ -884,7 +881,7 @@ func (s *Server) listBoxConnections(w http.ResponseWriter, r *http.Request, name
 		connections = append(connections, api.Connection{
 			ID:      c.ID,
 			Box:     c.Box,
-			BoxName: c.BoxName,
+			BoxName: box.Name,
 			Publish: c.Publish,
 			Project: c.Project,
 			Client:  c.Client,
@@ -936,7 +933,7 @@ func (s *Server) listFleets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"fleets": fleets})
 }
 
-// createFleet creates a fleet the project administers.
+// createFleet creates a fleet for the system project.
 func (s *Server) createFleet(w http.ResponseWriter, r *http.Request) {
 	project, ok := s.requireProject(w, r)
 	if !ok {

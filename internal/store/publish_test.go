@@ -47,8 +47,8 @@ func TestCreatePublish_记下箱子和端口(t *testing.T) {
 	if publish.Port != 22 {
 		t.Errorf("Port = %d, want 22", publish.Port)
 	}
-	if publish.Node == "" {
-		t.Error("the publish does not say which machine carries the box")
+	if publish.Project == "" {
+		t.Error("the publish does not say which project it belongs to")
 	}
 
 	// It is recorded, so the gateway can resolve the name back.
@@ -127,12 +127,12 @@ func TestDeletePublish_只有主人能删(t *testing.T) {
 
 	other := backendFor(t, backend.store, "tok_other")
 	if _, err := other.CreatePublish(ctx, "web", 22); err == nil {
-		t.Fatal("another account should not be able to publish my box")
+		t.Fatal("another project should not be able to publish my box")
 	}
 
 	err = other.DeletePublish(ctx, publish.ID)
 	if err == nil {
-		t.Fatal("another account should not be able to close my publish")
+		t.Fatal("another project should not be able to close my publish")
 	}
 	if fault, ok := api.AsFault(err); !ok || fault.Code != api.CodeBoxForbidden {
 		t.Errorf("error = %v, want a %s fault", err, api.CodeBoxForbidden)

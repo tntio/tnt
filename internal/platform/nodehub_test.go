@@ -19,7 +19,7 @@ import (
 	"tnthub.com/tnt/internal/store"
 )
 
-// startHub returns a platform and its state path, with one administrator
+// startHub returns a platform and its state path, with one system project
 // and one fleet.
 func startHub(t *testing.T) (*Server, *httptest.Server, string) {
 	t.Helper()
@@ -132,7 +132,7 @@ func waitNodeState(t *testing.T, statePath, fleet, host, want string) {
 // nodeStateOf reads one machine's state out of the database.
 //
 // The platform owns the database, and a test reads it the way an
-// administrator would.
+// system project would.
 func nodeStateOf(t *testing.T, statePath, fleet, host string) string {
 	t.Helper()
 
@@ -282,7 +282,7 @@ func boxRecordOf(t *testing.T, statePath, boxID string) boxRecord {
 	}
 
 	rows, err := db.Query(
-		`SELECT at, kind, message FROM box_events WHERE box_id = ? ORDER BY seq`, boxID)
+		`SELECT created_at, kind, message FROM box_events WHERE box_id = ? ORDER BY created_at`, boxID)
 	if err != nil {
 		t.Fatalf("read the events: %v", err)
 	}
@@ -304,7 +304,7 @@ func boxRecordOf(t *testing.T, statePath, boxID string) boxRecord {
 func TestNodeHub_普通账号连不上(t *testing.T) {
 	_, ts, statePath := startHub(t)
 
-	// A second account: valid token, not an administrator.
+	// A second account: valid token, not an system project.
 	newTestProject(t, store.NewStore(statePath), "tok_other")
 
 	req, err := http.NewRequest(http.MethodGet, ts.URL+node.ControlPath, nil)

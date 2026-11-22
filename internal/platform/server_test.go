@@ -85,8 +85,7 @@ func newProject(t *testing.T, s *Server) string {
 	if id == "" {
 		t.Fatalf("create project: no id in %v", out)
 	}
-	login, _ := out["login"].(string)
-	saveTestProject(t, s.store.Path(), name, testProject{id: id, login: login, key: key})
+	saveTestProject(t, s.store.Path(), name, testProject{id: id, key: key})
 	return name
 }
 
@@ -141,8 +140,8 @@ func TestCurrentProject(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want 200\nbody: %v", code, out)
 	}
-	if out["login"] == "" {
-		t.Errorf("no login in the response: %v", out)
+	if out["system"] != true {
+		t.Errorf("the first project should be the system project: %v", out)
 	}
 	if out["id"] == "" {
 		t.Errorf("no id in the response: %v", out)
@@ -398,8 +397,8 @@ func Test日志记录每个请求(t *testing.T) {
 	if !strings.Contains(lines[1], " 200 ") {
 		t.Errorf("line = %q, want the status 200", lines[1])
 	}
-	if !strings.Contains(lines[1], "user=joshua") {
-		t.Errorf("line = %q, want the user", lines[1])
+	if !strings.Contains(lines[1], "user="+project) {
+		t.Errorf("line = %q, want the project name %q", lines[1], project)
 	}
 
 	// The failed one: the error code and no user.

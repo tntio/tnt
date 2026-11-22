@@ -172,14 +172,14 @@ func TestSchema_规则由数据库守(t *testing.T) {
 
 	// ...and the database says so as well.
 	if _, err := s.db.Exec(
-		`INSERT INTO fleets (id, name, seq, created_at) VALUES ('flt_x', 'team', 99, '2026-01-01T00:00:00Z')`,
+		`INSERT INTO fleets (id, name, created_at) VALUES ('flt_x', 'team', '2026-01-01T00:00:00Z')`,
 	); err == nil {
 		t.Error("the database let a second fleet of the same name in")
 	}
 
 	// A box's state is one of the four the platform knows.
 	if _, err := s.db.Exec(
-		`INSERT INTO boxes (id, name, state, owner_id, fleet_id)
+		`INSERT INTO boxes (id, name, state, project_id, fleet_id)
 		 SELECT 'box_x', 'x', 'nonsense', id, (SELECT id FROM fleets LIMIT 1) FROM projects LIMIT 1`,
 	); err == nil {
 		t.Error("the database let a box of an unknown state in")
@@ -187,7 +187,7 @@ func TestSchema_规则由数据库守(t *testing.T) {
 
 	// A box belongs to a project that is there.
 	if _, err := s.db.Exec(
-		`INSERT INTO boxes (id, name, state, owner_id, fleet_id)
+		`INSERT INTO boxes (id, name, state, project_id, fleet_id)
 		 VALUES ('box_y', 'y', 'running', 'prj_nope', (SELECT id FROM fleets LIMIT 1))`,
 	); err == nil {
 		t.Error("the database let a box of an unknown project in")

@@ -42,21 +42,21 @@ func addMachine(t *testing.T, b *Backend, fleet string) {
 	}
 }
 
-// secondAdmin returns a backend for a second project, appointed as an
-// administrator.
+// secondSystem returns a backend for a second project, appointed as an
+// system project.
 //
 // Fleets have no owner, so some rules only make sense between two
-// administrators: either may manage any fleet.
-func secondAdmin(t *testing.T, store *Store, name string) *Backend {
+// the system project: either may manage any fleet.
+func secondSystem(t *testing.T, store *Store, name string) *Backend {
 	t.Helper()
 	project := ensureProject(t, store, name)
-	makeAdmin(t, store, project.ID)
+	makeSystem(t, store, project.ID)
 	return NewBackend(store, project.ID)
 }
 
 // secondUser returns a backend for a second, ordinary project.
 //
-// The second project on a platform is not an administrator: the first one
+// The second project on a platform is not an system project: the first one
 // is, because an empty database appoints nobody.
 func secondUser(t *testing.T, store *Store, name string) *Backend {
 	t.Helper()
@@ -67,14 +67,14 @@ func secondUser(t *testing.T, store *Store, name string) *Backend {
 func Test第一个账号是管理员(t *testing.T) {
 	store, b := newFleetBackend(t, "tok_abc")
 
-	// The first account on an empty platform is its administrator:
+	// The first account on an empty platform is its system project:
 	// somebody has to be able to create the fleets.
 	project, err := b.CurrentProject(context.Background())
 	if err != nil {
 		t.Fatalf("CurrentProject failed: %v", err)
 	}
-	if !project.Admin {
-		t.Error("the first project should be an administrator")
+	if !project.System {
+		t.Error("the first project should be an system project")
 	}
 
 	// The second one is not.
@@ -83,8 +83,8 @@ func Test第一个账号是管理员(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CurrentProject failed: %v", err)
 	}
-	if otherProject.Admin {
-		t.Error("the second project should not be an administrator")
+	if otherProject.System {
+		t.Error("the second project should not be an system project")
 	}
 }
 
@@ -92,7 +92,7 @@ func Test机群命令只有管理员能执行(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 
-	// An ordinary account: the second one on the platform.
+	// An ordinary project: the second one on the platform.
 	other := secondUser(t, store, "tok_other")
 
 	checks := []struct {
@@ -127,18 +127,18 @@ func Test机群命令只有管理员能执行(t *testing.T) {
 	for _, check := range checks {
 		err := check.run()
 		if err == nil {
-			t.Errorf("%s should have been refused for an ordinary account", check.name)
+			t.Errorf("%s should have been refused for an ordinary project", check.name)
 			continue
 		}
 		fault, _ := api.AsFault(err)
-		if fault == nil || fault.Code != api.CodeAdminRequired {
-			t.Errorf("%s: error = %v, want an admin_required fault", check.name, err)
+		if fault == nil || fault.Code != api.CodeSystemRequired {
+			t.Errorf("%s: error = %v, want an system_required fault", check.name, err)
 		}
 	}
 
-	// The owner is an administrator, so the same call goes through.
+	// The owner is an system project, so the same call goes through.
 	if _, err := owner.ListFleets(context.Background()); err != nil {
-		t.Errorf("ListFleets failed for the administrator: %v", err)
+		t.Errorf("ListFleets failed for the system project: %v", err)
 	}
 }
 
@@ -149,8 +149,8 @@ func TestCreateFleet(t *testing.T) {
 	if !strings.HasPrefix(fleet.ID, "flt_") {
 		t.Errorf("ID = %q, want it to start with flt_", fleet.ID)
 	}
-	if fleet.Access != api.AccessAdmin {
-		t.Errorf("Access = %q, want %q", fleet.Access, api.AccessAdmin)
+	if fleet.Access != api.AccessSystem {
+		t.Errorf("Access = %q, want %q", fleet.Access, api.AccessSystem)
 	}
 	if fleet.Members != 0 {
 		t.Errorf("Members = %d, want an empty roster", fleet.Members)
@@ -186,8 +186,8 @@ func TestCreateBox_普通用户没有机群时只说没权限(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 
-	// An ordinary account that nobody gave a fleet to. The fleet is an
-	// administrative concept, so it is not mentioned: the account is told
+	// An ordinary project that nobody gave a fleet to. The fleet is an
+	// platform concept, so it is not mentioned: the account is told
 	// the one thing that matters to it — no permission.
 	other := secondUser(t, store, "tok_other")
 
@@ -218,13 +218,14 @@ func TestCreateBox_只有一个机群时直接用它(t *testing.T) {
 	}
 }
 
-func TestCreateBox_多个机群时选最新的(t *testing.T) {
+func TestCreateBox_非public优先(t *testing.T) {
 	store, mine := newFleetBackend(t, "tok_abc")
 	createFleet(t, mine, "mine")
 
 	// Another account's fleet, opened to everybody — and created after
-	// the first one, so it is the newest.
-	other := secondAdmin(t, store, "tok_other")
+	// the first one, so it is the newest. It still loses: a non-public
+	// fleet is the more specific grant.
+	other := secondSystem(t, store, "tok_other")
 	createFleet(t, other, "theirs")
 	addMachine(t, other, "theirs")
 	otherStore := NewStore(store.path)
@@ -241,8 +242,50 @@ func TestCreateBox_多个机群时选最新的(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
-	if box.Fleet != "theirs" {
-		t.Errorf("Fleet = %q, want %q — the newest fleet wins", box.Fleet, "theirs")
+	if box.Fleet != "mine" {
+		t.Errorf("Fleet = %q, want %q — a non-public fleet wins", box.Fleet, "mine")
+	}
+}
+
+func TestCreateBox_只有public时选最新的(t *testing.T) {
+	_, b := newFleetBackend(t, "tok_abc")
+	createFleet(t, b, "one")
+	createFleet(t, b, "two")
+	addMachine(t, b, "one")
+	addMachine(t, b, "two")
+
+	store := NewStore(b.store.path)
+	for i := range store.data.Fleets {
+		store.data.Fleets[i].Public = true
+	}
+	if err := store.save(); err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+
+	box, err := b.CreateBox(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+	if box.Fleet != "two" {
+		t.Errorf("Fleet = %q, want %q — the newest public fleet wins", box.Fleet, "two")
+	}
+}
+
+func TestCreateBox_选中的机群没容量也不换机群(t *testing.T) {
+	_, b := newFleetBackend(t, "tok_abc")
+	createFleet(t, b, "roomy")
+	addMachine(t, b, "roomy")
+	createFleet(t, b, "empty") // newer, and no machine
+
+	box, err := b.CreateBox(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+	if box.Fleet != "empty" {
+		t.Errorf("Fleet = %q, want %q — the fleet is chosen before capacity", box.Fleet, "empty")
+	}
+	if box.State != api.BoxStateWaitingCapacity {
+		t.Errorf("State = %q, want %q", box.State, api.BoxStateWaitingCapacity)
 	}
 }
 
@@ -268,7 +311,7 @@ func TestCreateBox_普通用户看不到机群(t *testing.T) {
 	addMachine(t, owner, "team")
 	other := secondUser(t, store, "tok_other")
 
-	// Give the account usage rights, without making it an administrator.
+	// Give the account usage rights, without making it an system project.
 	ownerStore := NewStore(store.path)
 	userID := mustProjectID(t, ownerStore, "tok_other")
 	for i := range ownerStore.data.Fleets {
@@ -285,7 +328,7 @@ func TestCreateBox_普通用户看不到机群(t *testing.T) {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 	if box.Fleet != "" {
-		t.Errorf("Fleet = %q, want it empty — an ordinary account is not told", box.Fleet)
+		t.Errorf("Fleet = %q, want it empty — an ordinary project is not told", box.Fleet)
 	}
 
 	boxes, err := other.ListBoxes(context.Background())
@@ -303,10 +346,10 @@ func Test白名单里的用户能用机群(t *testing.T) {
 
 	// The account owns no fleet of its own: the only one it may use is
 	// the one the owner opened up.
-	other := secondAdmin(t, store, "tok_other")
+	other := secondSystem(t, store, "tok_other")
 	addMachine(t, owner, "team")
 
-	// The administrator edits the state by hand: the account goes on the
+	// The system project edits the state by hand: the account goes on the
 	// fleet's member list.
 	otherStore := NewStore(store.path)
 	userID := mustProjectID(t, otherStore, "tok_other")
@@ -332,10 +375,10 @@ func TestDeleteFleet_任何管理员都能删(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 
-	other := secondAdmin(t, store, "tok_other")
+	other := secondSystem(t, store, "tok_other")
 	createFleet(t, other, "theirs")
 
-	// Fleets have no owner: the second administrator may delete the
+	// Fleets have no owner: the second system project may delete the
 	// first one's fleet as readily as its own.
 	if err := other.DeleteFleet(context.Background(), "team"); err != nil {
 		t.Fatalf("DeleteFleet failed: %v", err)
@@ -381,10 +424,10 @@ func TestAddMember_任何管理员都能加入(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 
-	other := secondAdmin(t, store, "tok_other")
+	other := secondSystem(t, store, "tok_other")
 	createFleet(t, other, "theirs")
 
-	// Fleets have no owner: the second administrator adds itself to the
+	// Fleets have no owner: the second system project adds itself to the
 	// first one's fleet.
 	fleet, err := other.AddMember(context.Background(), "team", "")
 	if err != nil {
@@ -423,7 +466,7 @@ func Test使用权不等于机群成员(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 
-	other := secondAdmin(t, store, "tok_other")
+	other := secondSystem(t, store, "tok_other")
 	createFleet(t, other, "theirs")
 
 	// The owner opens the fleet to everybody.
@@ -464,7 +507,7 @@ func TestListFleets_管理员能看到所有机群(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "mine")
 
-	other := secondAdmin(t, store, "tok_other")
+	other := secondSystem(t, store, "tok_other")
 	createFleet(t, other, "theirs")
 
 	fleets, err := owner.ListFleets(context.Background())
@@ -486,7 +529,7 @@ func TestDeleteBox_机群里的其他人也能删(t *testing.T) {
 
 	other := secondUser(t, store, "tok_other")
 
-	// An ordinary account that is not on the member list may not touch
+	// An ordinary project that is not on the member list may not touch
 	// the fleet.
 	if _, _, err := other.DeleteBox(context.Background(), "web"); err == nil {
 		t.Fatal("deleting a box in a fleet the account cannot use should have been refused")
@@ -539,9 +582,9 @@ func TestCreateBox_管理员不用入群也能用(t *testing.T) {
 	createFleet(t, b, "team")
 	addMachine(t, b, "team")
 
-	// The second administrator is on no member list, and the fleet is not
-	// public — but fleets are the platform's, and administrators use them.
-	other := secondAdmin(t, store, "tok_other")
+	// The second system project is on no member list, and the fleet is not
+	// public — but fleets are the platform's, and the system project use them.
+	other := secondSystem(t, store, "tok_other")
 	box, err := other.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)

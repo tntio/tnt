@@ -253,15 +253,14 @@ func (a *Authority) Pool() *x509.CertPool {
 //
 // The account id is the common name, because that is what the gateway reads
 // out of the certificate to decide which boxes the caller may reach.
-func (a *Authority) IssueClient(accountID, login string, ttl time.Duration) (*Issued, error) {
+func (a *Authority) IssueClient(accountID string, ttl time.Duration) (*Issued, error) {
 	if accountID == "" {
 		return nil, errors.New("the client certificate needs an account id")
 	}
 	return a.issue(&x509.Certificate{
 		SerialNumber: serial(),
 		Subject: pkix.Name{
-			CommonName:   accountID,
-			Organization: []string{login},
+			CommonName: accountID,
 		},
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},

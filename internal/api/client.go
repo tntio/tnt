@@ -238,13 +238,11 @@ type Project struct {
 	ID string `json:"id"`
 	// Name is what the project is called.
 	Name string `json:"name"`
-	// Login is the OS user name of whoever created it. A display name.
-	Login string `json:"login,omitempty"`
 	// PublicKey is the project's public key, in base64url.
 	PublicKey string `json:"public_key,omitempty"`
-	// Admin reports whether the project may run the administrative
-	// commands — the fleet ones, today.
-	Admin bool `json:"admin"`
+	// System reports whether the project is the platform's own — tnt
+	// itself. It is the project that may run the fleet commands.
+	System bool `json:"system"`
 }
 
 // CurrentProject resolves the project behind the signature.

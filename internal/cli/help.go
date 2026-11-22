@@ -117,15 +117,15 @@ var helpTopics = map[string]helpKind{
 // create.
 //
 // It returns false when the path names something the caller may not see,
-// or does not name anything at all. The fleet group is an administrator's
-// tool, and to an ordinary account it does not exist — not in the help
+// or does not name anything at all. The fleet group is the system project's
+// tool, and to an ordinary project it does not exist — not in the help
 // either.
-func printHelp(w io.Writer, path []string, admin bool) bool {
+func printHelp(w io.Writer, path []string, system bool) bool {
 	if len(path) == 0 {
-		topHelp(w, admin)
+		topHelp(w, system)
 		return true
 	}
-	if path[0] == "fleet" && !admin {
+	if path[0] == "fleet" && !system {
 		return false
 	}
 
@@ -294,9 +294,9 @@ Flags:
 // topHelp is the help for `tnt`, `tnt help` and `tnt --help`.
 //
 // It lists the groups, not their commands: the commands explain themselves
-// when asked. The fleet group is only shown to an administrator: an
-// ordinary account is never shown a command the platform would refuse.
-func topHelp(w io.Writer, admin bool) {
+// when asked. The fleet group is only shown to the system project: an
+// ordinary project is never shown a command the platform would refuse.
+func topHelp(w io.Writer, system bool) {
 	fmt.Fprint(w, `tnt — TNTHub platform CLI
 
 Usage:
@@ -310,7 +310,7 @@ Commands:
   tnt version   Print the version
   tnt help      Print help for a command
 `)
-	if admin {
+	if system {
 		fmt.Fprint(w, `  tnt fleet     Fleets and the machines that serve them
 `)
 	}
@@ -382,7 +382,7 @@ Commands:
   tnt fleet node                   Hold the node connection open
   tnt fleet service <action>       Manage the fleet node service
 
-The fleet commands are administrators' tools.
+The fleet commands are the system project' tools.
 `)
 }
 

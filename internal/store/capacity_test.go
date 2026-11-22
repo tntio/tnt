@@ -154,7 +154,7 @@ func TestPlaceBox_没有房间就等着(t *testing.T) {
 		t.Fatalf("MarkNodeLost failed: %v", err)
 	}
 
-	_, _, err := store.PlaceBox(first.ID)
+	_, _, _, err := store.PlaceBox(first.ID)
 	if err == nil {
 		t.Fatal("the box was placed on a machine that is full")
 	}

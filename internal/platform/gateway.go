@@ -331,12 +331,13 @@ func (g *Gateway) publish(conn net.Conn, br *bufio.Reader, account, id, nodeID s
 		conn.Write([]byte("TNT/2 404 no such publish\n"))
 		return
 	}
-	if publish.Owner != account {
+	if publish.Project != account {
 		g.logf("refused publish id=%s: it is not this account's", id)
 		conn.Write([]byte("TNT/2 403 refused\n"))
 		return
 	}
-	if publish.Node != nodeID {
+	box, ok := g.store.BoxByID(publish.Box)
+	if !ok || box.Node != nodeID {
 		g.logf("refused publish id=%s: this machine does not carry the box", id)
 		conn.Write([]byte("TNT/2 403 refused\n"))
 		return
@@ -416,7 +417,7 @@ func (g *Gateway) tunnel(conn net.Conn, br *bufio.Reader, account, serverName st
 		conn.Write([]byte("TNT/1 404 no such publish\n"))
 		return
 	}
-	if publish.Owner != account {
+	if publish.Project != account {
 		g.logf("refused account=%s publish=%s: it is not this account's", account, name)
 		conn.Write([]byte("TNT/1 404 no such publish\n"))
 		return
@@ -511,10 +512,6 @@ func (g *Gateway) openConnection(publish store.Publish, project, from string) st
 		Client:  from,
 		Gateway: g.id,
 	}
-	if box, ok := g.store.BoxByID(publish.Box); ok {
-		connection.BoxName = box.Name
-	}
-
 	if err := g.store.OpenConnection(connection); err != nil {
 		g.logf("could not record the connection %s: %v", id, err)
 		return ""

@@ -63,7 +63,7 @@ type Box struct {
 	Name  string `json:"name"`
 	State string `json:"state"`
 	// Fleet is the name of the fleet the box was placed in. The platform
-	// tells it to administrators only.
+	// tells it to the system project only.
 	Fleet string `json:"fleet,omitempty"`
 	// Node is the id of the machine the box runs on.
 	Node string `json:"node,omitempty"`
@@ -181,7 +181,7 @@ func (c *Client) CreateBox(ctx context.Context, name string) (*Box, error) {
 
 // DeleteBox deletes a sandbox.
 //
-// The owner may always delete their own box. Everybody else needs access
+// The project may always delete its own box. Everybody else needs access
 // to the fleet the box lives in.
 func (c *Client) DeleteBox(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodDelete, fmt.Sprintf(pathDeleteBox, url.PathEscape(name)), nil, nil)

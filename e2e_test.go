@@ -65,7 +65,7 @@ func Test端到端(t *testing.T) {
 	e.startPlatform()
 	e.t.Logf("平台起来了: API=%s 网关=%s", e.endpoint, e.channel)
 
-	e.login()
+	e.createProject()
 	e.t.Log("project 建好了，id 拿到了")
 	e.createFleet()
 	e.t.Log("机群 team 建好了")
@@ -226,11 +226,11 @@ func (e *e2e) startGateway() {
 	}
 }
 
-// login creates a project and keeps its key.
+// createProject creates a project and keeps its key.
 //
 // The key is made here, on this machine: the platform only ever sees the
 // public half.
-func (e *e2e) login() {
+func (e *e2e) createProject() {
 	e.t.Helper()
 
 	out, errOut, code := e.run("project", "create", "web", "--endpoint", e.endpoint)

@@ -31,7 +31,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -115,7 +114,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if canned == "{}" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
-			fmt.Fprint(w, `{"id":"prj_fake0000000000","name":"fake","login":"tester"}`)
+			fmt.Fprint(w, `{"id":"prj_fake0000000000","name":"fake","system":true}`)
 			return
 		}
 	}
@@ -390,9 +389,9 @@ type stateKey struct{}
 
 // platformDB opens the platform's database.
 //
-// The scenarios are the administrator: they put a machine into a fleet,
-// take one out, open a fleet to everybody and appoint an administrator.
-// The database is where those things live now, and an administrator edits
+// The scenarios are the system project: they put a machine into a fleet,
+// take one out, open a fleet to everybody and appoint an system project.
+// The database is where those things live now, and an system project edits
 // it with SQL — the same way they would with any database.
 //
 // The platform reads the database fresh before every operation, so a
@@ -491,9 +490,9 @@ func projectID(db *sql.DB, name string) (string, error) {
 // A box needs a fleet to live in — the platform refuses to create one
 // without — so a scenario that wants a box needs a fleet first.
 //
-// Creating a fleet is an administrator's job, so the account acting here
+// Creating a fleet is an system project's job, so the account acting here
 // is appointed one: that is the setup a scenario needs, and the
-// scenarios about the administrator's rights say so themselves.
+// scenarios about the system project's rights say so themselves.
 //
 // When the account already has exactly one fleet, that one is used: the
 // scenario may have set it up with a name it cares about, and the box
@@ -509,7 +508,7 @@ func ensureFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fake
 	if acting == "" {
 		acting = currentProjectName(st)
 	}
-	if err := makeAdmin(st, acting); err != nil {
+	if err := makeSystem(st, acting); err != nil {
 		return "", err
 	}
 
@@ -608,7 +607,7 @@ func ensureMachine(st *scenarioState, fleet string) error {
 // addMachine puts a machine with the given host into the fleet.
 //
 // It is the operator's move: a pool with two machines is written into the
-// platform's file, the way an administrator would do it.
+// platform's file, the way an system project would do it.
 func addMachine(st *scenarioState, fleet, host string) error {
 	st.mu.Lock()
 	st.nodeSeq++
@@ -693,12 +692,12 @@ func removeMachine(st *scenarioState, fleet string) error {
 	return nil
 }
 
-// makeAdmin appoints a project as an administrator.
+// makeSystem appoints a project as an system project.
 //
 // This is the operator's move: the platform's data is a plain file, and
-// an administrator is appointed by editing it. The same edit will be a
+// an system project is appointed by editing it. The same edit will be a
 // column in the database it will become.
-func makeAdmin(st *scenarioState, name string) error {
+func makeSystem(st *scenarioState, name string) error {
 	if name == "" {
 		return nil
 	}
@@ -714,9 +713,9 @@ func makeAdmin(st *scenarioState, name string) error {
 	}
 	defer db.Close()
 
-	_, err = db.Exec(`UPDATE projects SET admin = 1 WHERE name = ?`, name)
+	_, err = db.Exec(`UPDATE projects SET system = 1 WHERE name = ?`, name)
 	if err != nil {
-		return fmt.Errorf("appoint the administrator: %v", err)
+		return fmt.Errorf("appoint the system project: %v", err)
 	}
 	return nil
 }
@@ -988,36 +987,6 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 				time.Sleep(20 * time.Millisecond)
 			}
 			return ctx, fmt.Errorf("the error output does not say %q: %q", want, st.errOut())
-		})
-
-		sc.Step(`^输出应该包含当前系统用户$`, func(ctx context.Context) (context.Context, error) {
-			ctx, st := ensureState(ctx, t)
-			want := currentOSUser()
-			if want == "" {
-				return ctx, fmt.Errorf("could not determine the current system user")
-			}
-			if got := st.out(); !strings.Contains(got, want) {
-				return ctx, fmt.Errorf("stdout does not contain %q, got:\n%s", want, got)
-			}
-			return ctx, nil
-		})
-
-		sc.Step(`^用户的邮箱应该以 (.*) 结尾$`, func(ctx context.Context, suffix string) (context.Context, error) {
-			ctx, st := ensureState(ctx, t)
-			email := localUserEmail(t, st)
-			if !strings.HasSuffix(email, suffix) {
-				return ctx, fmt.Errorf("email = %q, want it to end with %q", email, suffix)
-			}
-			return ctx, nil
-		})
-
-		sc.Step(`^用户的邮箱不应该包含 (.*)$`, func(ctx context.Context, unwanted string) (context.Context, error) {
-			ctx, st := ensureState(ctx, t)
-			email := localUserEmail(t, st)
-			if strings.Contains(email, unwanted) {
-				return ctx, fmt.Errorf("email = %q, want it to not contain %q", email, unwanted)
-			}
-			return ctx, nil
 		})
 
 		sc.Step(`^我执行 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
@@ -1293,9 +1262,8 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 		sc.Step(`^两个 project 是两个身份$`, func(ctx context.Context) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 
-			// A key is a project. Two keys are two projects, even when
-			// the same person made both: the login is a display name,
-			// and only the id is identity.
+			// A key is a project. Two keys are two projects: the id
+			// is the identity, and a name is only a label.
 			db := store.NewStore(st.statePath)
 			first, err := db.EnsureProject(mainProject)
 			if err != nil {
@@ -1308,10 +1276,6 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 			if first.ID == second.ID {
 				return ctx, fmt.Errorf("two keys share the project %q", first.ID)
-			}
-			if first.Login != second.Login {
-				return ctx, fmt.Errorf("the two projects should share a display name: %q vs %q",
-					first.Login, second.Login)
 			}
 			return ctx, nil
 		})
@@ -1502,13 +1466,13 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 		sc.Step(`^另一个 project 创建了机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			// Creating a fleet is an administrator's act, so the second
+			// Creating a fleet is an system project's act, so the second
 			// project is appointed one: the scenario is about which fleet
 			// is chosen, not about who may create one.
 			if err := ensureLocalProject(ctx, st, t, otherProject, gw, gwTLS); err != nil {
 				return ctx, err
 			}
-			if err := makeAdmin(st, otherProject); err != nil {
+			if err := makeSystem(st, otherProject); err != nil {
 				return ctx, err
 			}
 			os.Setenv("TNT_PROJECT", otherProject)
@@ -1538,9 +1502,9 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
-		sc.Step(`^管理员把机群 (.*) 设置成公开$`, func(ctx context.Context, name string) (context.Context, error) {
+		sc.Step(`^平台把机群 (.*) 设置成公开$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			// This is the administrator's move: the platform's data is a
+			// This is the system project's move: the platform's data is a
 			// database, and a person with access to it edits it by hand.
 			db, err := platformDB(st.statePath)
 			if err != nil {
@@ -1554,21 +1518,21 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
-		sc.Step(`^管理员把 project (.*) 设置成管理员$`, func(ctx context.Context, name string) (context.Context, error) {
+		sc.Step(`^平台把 project (.*) 标记成系统 project$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			// The administrator is appointed by editing the database —
+			// The system project is appointed by editing the database —
 			// the same move an operator makes in the database it will
 			// become.
 			if err := ensureLocalProject(ctx, st, t, name, gw, gwTLS); err != nil {
 				return ctx, err
 			}
-			if err := makeAdmin(st, name); err != nil {
+			if err := makeSystem(st, name); err != nil {
 				return ctx, err
 			}
 			return ctx, nil
 		})
 
-		sc.Step(`^管理员把 project (.*) 加进机群 (.*)$`, func(ctx context.Context, project, name string) (context.Context, error) {
+		sc.Step(`^平台把 project (.*) 加进机群 (.*)$`, func(ctx context.Context, project, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			// The project has to exist before it can be put on a list.
 			if err := ensureLocalProject(ctx, st, t, project, gw, gwTLS); err != nil {
@@ -1577,7 +1541,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 			// The member list holds project ids, and the name is how a
 			// scenario names a project. Members are managed by an
-			// administrator, which is the move being made here.
+			// system project, which is the move being made here.
 			db, err := platformDB(st.statePath)
 			if err != nil {
 				return ctx, err
@@ -2090,7 +2054,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 // nodeState returns the state of the node serving the named fleet.
 //
-// It reads the database the way an administrator would: the platform
+// It reads the database the way an system project would: the platform
 // owns it, and the node's state is in there.
 func nodeState(st *scenarioState, fleet string) string {
 	db, err := platformDB(st.statePath)
@@ -2113,7 +2077,7 @@ func nodeState(st *scenarioState, fleet string) string {
 
 // boxState returns the state of the named box.
 //
-// It reads the database the way an administrator would: the platform
+// It reads the database the way an system project would: the platform
 // owns it, and the box's state is in there.
 func boxState(st *scenarioState, name string) string {
 	db, err := platformDB(st.statePath)
@@ -2281,39 +2245,6 @@ func boxesPerMachine(st *scenarioState) ([]int, error) {
 	}
 	sort.Ints(out)
 	return out, nil
-}
-
-// currentOSUser returns the name of the account running the test — the
-// same thing the whoami command prints.
-func currentOSUser() string {
-	u, err := user.Current()
-	if err != nil {
-		return ""
-	}
-	return u.Username
-}
-
-// localUserEmail reads the email of the local user out of the database.
-func localUserEmail(t *testing.T, st *scenarioState) string {
-	t.Helper()
-
-	raw, err := os.ReadFile(st.statePath)
-	if err != nil {
-		return ""
-	}
-
-	var state struct {
-		Projects []struct {
-			Login string `json:"login"`
-		} `json:"projects"`
-	}
-	if err := json.Unmarshal(raw, &state); err != nil {
-		return ""
-	}
-	if len(state.Projects) == 0 {
-		return ""
-	}
-	return state.Projects[0].Login
 }
 
 // unescapeNewlines turns the literal "\n" in a feature file into a real

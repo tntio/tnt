@@ -88,7 +88,6 @@ func TestBoxKeeper_有人连着的箱子不睡(t *testing.T) {
 	if err := store.NewStore(statePath).OpenConnection(store.Connection{
 		ID:      "con_1",
 		Box:     box,
-		BoxName: "web",
 		Gateway: "gw_test",
 	}); err != nil {
 		t.Fatalf("OpenConnection failed: %v", err)

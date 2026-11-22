@@ -114,7 +114,7 @@
     并且 我有另一个 project
     并且 我创建了机群 team
     并且 我给机群 team 加一台机器
-    并且 管理员把 project other 加进机群 team
+    并且 平台把 project other 加进机群 team
     当 我执行 "tnt box create web --project other"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
@@ -131,7 +131,7 @@
     并且 我有另一个 project
     并且 我创建了机群 team
     并且 我给机群 team 加一台机器
-    并且 管理员把 project other 加进机群 team
+    并且 平台把 project other 加进机群 team
     当 我执行 "tnt box create web --project other"
     并且 环境变量 TNT_PROJECT 是 other
     当 我执行 "tnt box list"

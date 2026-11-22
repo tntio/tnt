@@ -19,7 +19,6 @@ func TestOpenConnection_客户端来了就记下(t *testing.T) {
 	if err := db.OpenConnection(Connection{
 		ID:      "con_1",
 		Box:     fixture.Box,
-		BoxName: "web",
 		Publish: fixture.Publish,
 		Project: fixture.Project,
 		Client:  "127.0.0.1:5555",
@@ -33,7 +32,7 @@ func TestOpenConnection_客户端来了就记下(t *testing.T) {
 		t.Fatalf("the table has %d connections, want 1: %+v", len(connections), connections)
 	}
 	c := connections[0]
-	if c.Box != fixture.Box || c.BoxName != "web" || c.Client != "127.0.0.1:5555" {
+	if c.Box != fixture.Box || c.Client != "127.0.0.1:5555" {
 		t.Errorf("the connection is %+v, want the one that was opened", c)
 	}
 	if c.Since == "" || c.Last == "" {

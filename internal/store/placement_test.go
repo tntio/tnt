@@ -116,7 +116,7 @@ func TestPlaceBox_机器没了就换个机器(t *testing.T) {
 	}
 
 	// The box is put on a machine that is there.
-	placed, node, err := store.PlaceBox(box.ID)
+	placed, node, _, err := store.PlaceBox(box.ID)
 	if err != nil {
 		t.Fatalf("PlaceBox failed: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestPlaceBox_箱子换机器不会睡着(t *testing.T) {
 		t.Fatalf("MarkNodeLost failed: %v", err)
 	}
 
-	if _, _, err := store.PlaceBox(box.ID); err != nil {
+	if _, _, _, err := store.PlaceBox(box.ID); err != nil {
 		t.Fatalf("PlaceBox failed: %v", err)
 	}
 
@@ -203,7 +203,7 @@ func TestPlaceBox_机器还在就不动(t *testing.T) {
 	before := store.data.Boxes[0].Node
 	store.mu.Unlock()
 
-	_, node, err := store.PlaceBox(box.ID)
+	_, node, _, err := store.PlaceBox(box.ID)
 	if err != nil {
 		t.Fatalf("PlaceBox failed: %v", err)
 	}

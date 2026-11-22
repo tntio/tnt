@@ -13,7 +13,7 @@ package store
 // writer takes the write lock for the length of its transaction, and
 // everybody else waits for it.
 //
-// What the database gives that the JSON file did not:
+// What the database gives that a flat file did not:
 //
 //   - The schema says what the data is. The tables carry the rules the
 //     code relies on: a fleet's name is unique, a box's name is unique
@@ -266,7 +266,7 @@ func loadState(db *sql.DB) (state, error) {
 // loadProjects reads the projects.
 func loadProjects(db *sql.DB, into *state) error {
 	rows, err := db.Query(
-		`SELECT id, name, login, public_key, admin, created_at FROM projects ORDER BY id`)
+		`SELECT id, name, public_key, system, created_at FROM projects ORDER BY id`)
 	if err != nil {
 		return fmt.Errorf("read the projects: %w", err)
 	}
@@ -274,11 +274,11 @@ func loadProjects(db *sql.DB, into *state) error {
 
 	for rows.Next() {
 		var p Project
-		var admin int
-		if err := rows.Scan(&p.ID, &p.Name, &p.Login, &p.PublicKey, &admin, &p.CreatedAt); err != nil {
+		var system int
+		if err := rows.Scan(&p.ID, &p.Name, &p.PublicKey, &system, &p.CreatedAt); err != nil {
 			return fmt.Errorf("read the projects: %w", err)
 		}
-		p.Admin = admin != 0
+		p.System = system != 0
 		into.Projects = append(into.Projects, p)
 	}
 	return rows.Err()
@@ -291,9 +291,9 @@ func loadProjects(db *sql.DB, into *state) error {
 // column.
 func loadFleets(db *sql.DB, into *state) error {
 	rows, err := db.Query(
-		`SELECT id, name, public, seq, created_at, idle_minutes, cpus, memory_mib,
+		`SELECT id, name, public, created_at, idle_minutes, cpus, memory_mib,
 		        oversubscription_ratio
-		 FROM fleets ORDER BY seq`)
+		 FROM fleets ORDER BY created_at, rowid`)
 	if err != nil {
 		return fmt.Errorf("read the fleets: %w", err)
 	}
@@ -303,7 +303,7 @@ func loadFleets(db *sql.DB, into *state) error {
 	for rows.Next() {
 		var f Fleet
 		var public int
-		if err := rows.Scan(&f.ID, &f.Name, &public, &f.Seq, &f.CreatedAt,
+		if err := rows.Scan(&f.ID, &f.Name, &public, &f.CreatedAt,
 			&f.IdleMinutes, &f.CPUs, &f.MemoryMiB, &f.OversubscriptionRatio); err != nil {
 			return fmt.Errorf("read the fleets: %w", err)
 		}
@@ -366,7 +366,7 @@ func loadNodes(db *sql.DB, into *state) error {
 // loadBoxes reads the sandboxes and what happened to them.
 func loadBoxes(db *sql.DB, into *state) error {
 	rows, err := db.Query(
-		`SELECT id, name, state, owner_id, fleet_id, node_id, release_node_id
+		`SELECT id, name, state, project_id, fleet_id, node_id
 		 FROM boxes ORDER BY id`)
 	if err != nil {
 		return fmt.Errorf("read the sandboxes: %w", err)
@@ -376,13 +376,12 @@ func loadBoxes(db *sql.DB, into *state) error {
 	index := map[string]int{}
 	for rows.Next() {
 		var b Box
-		var node, release sql.NullString
-		if err := rows.Scan(&b.ID, &b.Name, &b.State, &b.Owner, &b.Fleet,
-			&node, &release); err != nil {
+		var node sql.NullString
+		if err := rows.Scan(&b.ID, &b.Name, &b.State, &b.Project, &b.Fleet,
+			&node); err != nil {
 			return fmt.Errorf("read the sandboxes: %w", err)
 		}
 		b.Node = node.String
-		b.Release = release.String
 		b.Events = []api.Event{}
 		index[b.ID] = len(into.Boxes)
 		into.Boxes = append(into.Boxes, b)
@@ -392,7 +391,7 @@ func loadBoxes(db *sql.DB, into *state) error {
 	}
 
 	events, err := db.Query(
-		`SELECT box_id, at, kind, message FROM box_events ORDER BY box_id, seq`)
+		`SELECT box_id, created_at, kind, message FROM box_events ORDER BY box_id, created_at`)
 	if err != nil {
 		return fmt.Errorf("read the events: %w", err)
 	}
@@ -416,7 +415,7 @@ func loadBoxes(db *sql.DB, into *state) error {
 // loadPublishes reads the ways into the boxes.
 func loadPublishes(db *sql.DB, into *state) error {
 	rows, err := db.Query(
-		`SELECT id, box_id, port, owner_id, node_id, created_at
+		`SELECT id, box_id, port, project_id, created_at
 		 FROM publishes ORDER BY id`)
 	if err != nil {
 		return fmt.Errorf("read the publishes: %w", err)
@@ -425,11 +424,9 @@ func loadPublishes(db *sql.DB, into *state) error {
 
 	for rows.Next() {
 		var p Publish
-		var node sql.NullString
-		if err := rows.Scan(&p.ID, &p.Box, &p.Port, &p.Owner, &node, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.Box, &p.Port, &p.Project, &p.CreatedAt); err != nil {
 			return fmt.Errorf("read the publishes: %w", err)
 		}
-		p.Node = node.String
 		into.Publishes = append(into.Publishes, p)
 	}
 	return rows.Err()
@@ -438,7 +435,7 @@ func loadPublishes(db *sql.DB, into *state) error {
 // loadCertificates reads the client certificates.
 func loadCertificates(db *sql.DB, into *state) error {
 	rows, err := db.Query(
-		`SELECT serial, project_id, login, issued_at, expires_at, revoked_at
+		`SELECT serial, project_id, issued_at, expires_at, revoked_at
 		 FROM certificates ORDER BY serial`)
 	if err != nil {
 		return fmt.Errorf("read the certificates: %w", err)
@@ -448,7 +445,7 @@ func loadCertificates(db *sql.DB, into *state) error {
 	for rows.Next() {
 		var c Certificate
 		var revoked sql.NullString
-		if err := rows.Scan(&c.Serial, &c.Project, &c.Login, &c.IssuedAt,
+		if err := rows.Scan(&c.Serial, &c.Project, &c.IssuedAt,
 			&c.ExpiresAt, &revoked); err != nil {
 			return fmt.Errorf("read the certificates: %w", err)
 		}
@@ -461,7 +458,7 @@ func loadCertificates(db *sql.DB, into *state) error {
 // loadConnections reads the open connections.
 func loadConnections(db *sql.DB, into *state) error {
 	rows, err := db.Query(
-		`SELECT id, box_id, box_name, publish_id, project_id, client,
+		`SELECT id, box_id, publish_id, project_id, client,
 		        since, last_seen, gateway
 		 FROM connections ORDER BY id`)
 	if err != nil {
@@ -472,7 +469,7 @@ func loadConnections(db *sql.DB, into *state) error {
 	for rows.Next() {
 		var c Connection
 		var publish, project sql.NullString
-		if err := rows.Scan(&c.ID, &c.Box, &c.BoxName, &publish, &project,
+		if err := rows.Scan(&c.ID, &c.Box, &publish, &project,
 			&c.Client, &c.Since, &c.Last, &c.Gateway); err != nil {
 			return fmt.Errorf("read the connections: %w", err)
 		}
@@ -590,9 +587,9 @@ func writePlatform(tx *sql.Tx, base, data state) error {
 			continue
 		}
 		if _, err := tx.Exec(
-			`UPDATE projects SET name = ?, login = ?, public_key = ?, admin = ?, created_at = ?
+			`UPDATE projects SET name = ?, public_key = ?, system = ?, created_at = ?
 			 WHERE id = ?`,
-			p.Name, p.Login, p.PublicKey, boolInt(p.Admin), p.CreatedAt, p.ID,
+			p.Name, p.PublicKey, boolInt(p.System), p.CreatedAt, p.ID,
 		); err != nil {
 			return fmt.Errorf("update the project %s: %w", p.ID, err)
 		}
@@ -603,10 +600,10 @@ func writePlatform(tx *sql.Tx, base, data state) error {
 			continue
 		}
 		if _, err := tx.Exec(
-			`UPDATE fleets SET name = ?, public = ?, seq = ?, created_at = ?,
+			`UPDATE fleets SET name = ?, public = ?, created_at = ?,
 			        idle_minutes = ?, cpus = ?, memory_mib = ?, oversubscription_ratio = ?
 			 WHERE id = ?`,
-			f.Name, boolInt(f.Public), f.Seq, f.CreatedAt, f.IdleMinutes,
+			f.Name, boolInt(f.Public), f.CreatedAt, f.IdleMinutes,
 			f.CPUs, f.MemoryMiB, f.OversubscriptionRatio, f.ID,
 		); err != nil {
 			return fmt.Errorf("update the fleet %s: %w", f.ID, err)
@@ -633,11 +630,10 @@ func writePlatform(tx *sql.Tx, base, data state) error {
 			continue
 		}
 		if _, err := tx.Exec(
-			`UPDATE boxes SET name = ?, state = ?, owner_id = ?, fleet_id = ?,
-			        node_id = ?, release_node_id = ?
+			`UPDATE boxes SET name = ?, state = ?, project_id = ?, fleet_id = ?,
+			        node_id = ?
 			 WHERE id = ?`,
-			b.Name, b.State, b.Owner, b.Fleet, nullString(b.Node),
-			nullString(b.Release), b.ID,
+			b.Name, b.State, b.Project, b.Fleet, nullString(b.Node), b.ID,
 		); err != nil {
 			return fmt.Errorf("update the sandbox %s: %w", b.ID, err)
 		}
@@ -648,9 +644,9 @@ func writePlatform(tx *sql.Tx, base, data state) error {
 			continue
 		}
 		if _, err := tx.Exec(
-			`UPDATE publishes SET box_id = ?, port = ?, owner_id = ?, node_id = ?, created_at = ?
+			`UPDATE publishes SET box_id = ?, port = ?, project_id = ?, created_at = ?
 			 WHERE id = ?`,
-			p.Box, p.Port, p.Owner, nullString(p.Node), p.CreatedAt, p.ID,
+			p.Box, p.Port, p.Project, p.CreatedAt, p.ID,
 		); err != nil {
 			return fmt.Errorf("update the publish %s: %w", p.ID, err)
 		}
@@ -661,10 +657,10 @@ func writePlatform(tx *sql.Tx, base, data state) error {
 			continue
 		}
 		if _, err := tx.Exec(
-			`UPDATE certificates SET project_id = ?, login = ?, issued_at = ?,
+			`UPDATE certificates SET project_id = ?, issued_at = ?,
 			        expires_at = ?, revoked_at = ?
 			 WHERE serial = ?`,
-			c.Project, c.Login, c.IssuedAt, c.ExpiresAt, nullString(c.RevokedAt), c.Serial,
+			c.Project, c.IssuedAt, c.ExpiresAt, nullString(c.RevokedAt), c.Serial,
 		); err != nil {
 			return fmt.Errorf("update the certificate %s: %w", c.Serial, err)
 		}
@@ -725,10 +721,10 @@ func writeConnections(tx *sql.Tx, base, data state) error {
 			continue
 		}
 		if _, err := tx.Exec(
-			`UPDATE connections SET box_id = ?, box_name = ?, publish_id = ?,
+			`UPDATE connections SET box_id = ?, publish_id = ?,
 			        project_id = ?, client = ?, since = ?, last_seen = ?, gateway = ?
 			 WHERE id = ?`,
-			c.Box, c.BoxName, nullString(c.Publish), nullString(c.Project),
+			c.Box, nullString(c.Publish), nullString(c.Project),
 			c.Client, c.Since, c.Last, c.Gateway, c.ID,
 		); err != nil {
 			return fmt.Errorf("update the connection %s: %w", c.ID, err)
@@ -774,17 +770,17 @@ func writeMembers(tx *sql.Tx, old, fleet Fleet) error {
 // writeEvents writes what happened to a sandbox.
 //
 // The events are the history of a sandbox: the state says where it is,
-// and these say how it got there. They are numbered, and a sandbox keeps
-// the last few — the list is written as a whole, because the numbers
-// would move if the old ones were dropped.
+// and these say how it got there. Created_at is the key, and a sandbox
+// keeps the last few — the list is written as a whole, because the old
+// ones are dropped.
 func writeEvents(tx *sql.Tx, box Box) error {
 	if _, err := tx.Exec(`DELETE FROM box_events WHERE box_id = ?`, box.ID); err != nil {
 		return fmt.Errorf("clear the events of the sandbox %s: %w", box.ID, err)
 	}
-	for i, e := range box.Events {
+	for _, e := range box.Events {
 		if _, err := tx.Exec(
-			`INSERT INTO box_events (box_id, seq, at, kind, message) VALUES (?, ?, ?, ?, ?)`,
-			box.ID, i, e.At, e.Kind, e.Message,
+			`INSERT INTO box_events (box_id, created_at, kind, message) VALUES (?, ?, ?, ?)`,
+			box.ID, e.At, e.Kind, e.Message,
 		); err != nil {
 			return fmt.Errorf("write an event of the sandbox %s: %w", box.ID, err)
 		}
@@ -795,9 +791,9 @@ func writeEvents(tx *sql.Tx, box Box) error {
 // insertProject writes a new project.
 func insertProject(tx *sql.Tx, p Project) error {
 	_, err := tx.Exec(
-		`INSERT INTO projects (id, name, login, public_key, admin, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		p.ID, p.Name, p.Login, p.PublicKey, boolInt(p.Admin), p.CreatedAt,
+		`INSERT INTO projects (id, name, public_key, system, created_at)
+		 VALUES (?, ?, ?, ?, ?)`,
+		p.ID, p.Name, p.PublicKey, boolInt(p.System), p.CreatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("write the project %s: %w", p.ID, err)
@@ -808,10 +804,10 @@ func insertProject(tx *sql.Tx, p Project) error {
 // insertFleet writes a new fleet.
 func insertFleet(tx *sql.Tx, f Fleet) error {
 	_, err := tx.Exec(
-		`INSERT INTO fleets (id, name, public, seq, created_at, idle_minutes,
+		`INSERT INTO fleets (id, name, public, created_at, idle_minutes,
 		                    cpus, memory_mib, oversubscription_ratio)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		f.ID, f.Name, boolInt(f.Public), f.Seq, f.CreatedAt, f.IdleMinutes,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		f.ID, f.Name, boolInt(f.Public), f.CreatedAt, f.IdleMinutes,
 		f.CPUs, f.MemoryMiB, f.OversubscriptionRatio,
 	)
 	if err != nil {
@@ -838,9 +834,9 @@ func insertNode(tx *sql.Tx, n Node) error {
 // insertBox writes a new sandbox.
 func insertBox(tx *sql.Tx, b Box) error {
 	_, err := tx.Exec(
-		`INSERT INTO boxes (id, name, state, owner_id, fleet_id, node_id, release_node_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		b.ID, b.Name, b.State, b.Owner, b.Fleet, nullString(b.Node), nullString(b.Release),
+		`INSERT INTO boxes (id, name, state, project_id, fleet_id, node_id)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		b.ID, b.Name, b.State, b.Project, b.Fleet, nullString(b.Node),
 	)
 	if err != nil {
 		return fmt.Errorf("write the sandbox %s: %w", b.ID, err)
@@ -851,9 +847,9 @@ func insertBox(tx *sql.Tx, b Box) error {
 // insertPublish writes a new publish.
 func insertPublish(tx *sql.Tx, p Publish) error {
 	_, err := tx.Exec(
-		`INSERT INTO publishes (id, box_id, port, owner_id, node_id, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		p.ID, p.Box, p.Port, p.Owner, nullString(p.Node), p.CreatedAt,
+		`INSERT INTO publishes (id, box_id, port, project_id, created_at)
+		 VALUES (?, ?, ?, ?, ?)`,
+		p.ID, p.Box, p.Port, p.Project, p.CreatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("write the publish %s: %w", p.ID, err)
@@ -864,9 +860,9 @@ func insertPublish(tx *sql.Tx, p Publish) error {
 // insertCertificate writes a new certificate.
 func insertCertificate(tx *sql.Tx, c Certificate) error {
 	_, err := tx.Exec(
-		`INSERT INTO certificates (serial, project_id, login, issued_at, expires_at, revoked_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		c.Serial, c.Project, c.Login, c.IssuedAt, c.ExpiresAt, nullString(c.RevokedAt),
+		`INSERT INTO certificates (serial, project_id, issued_at, expires_at, revoked_at)
+		 VALUES (?, ?, ?, ?, ?)`,
+		c.Serial, c.Project, c.IssuedAt, c.ExpiresAt, nullString(c.RevokedAt),
 	)
 	if err != nil {
 		return fmt.Errorf("write the certificate %s: %w", c.Serial, err)
@@ -877,10 +873,10 @@ func insertCertificate(tx *sql.Tx, c Certificate) error {
 // insertConnection writes a new connection.
 func insertConnection(tx *sql.Tx, c Connection) error {
 	_, err := tx.Exec(
-		`INSERT INTO connections (id, box_id, box_name, publish_id, project_id,
+		`INSERT INTO connections (id, box_id, publish_id, project_id,
 		                          client, since, last_seen, gateway)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Box, c.BoxName, nullString(c.Publish), nullString(c.Project),
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Box, nullString(c.Publish), nullString(c.Project),
 		c.Client, c.Since, c.Last, c.Gateway,
 	)
 	if err != nil {
@@ -1023,8 +1019,8 @@ func contains(list []string, value string) bool {
 
 // sameProject says whether two project rows say the same thing.
 func sameProject(a, b Project) bool {
-	return a.Name == b.Name && a.Login == b.Login && a.PublicKey == b.PublicKey &&
-		a.Admin == b.Admin && a.CreatedAt == b.CreatedAt
+	return a.Name == b.Name && a.PublicKey == b.PublicKey &&
+		a.System == b.System && a.CreatedAt == b.CreatedAt
 }
 
 // sameFleet says whether two fleet rows say the same thing.
@@ -1032,7 +1028,7 @@ func sameProject(a, b Project) bool {
 // The members are not part of it: they are rows of their own, and they
 // are written on their own.
 func sameFleet(a, b Fleet) bool {
-	return a.Name == b.Name && a.Public == b.Public && a.Seq == b.Seq &&
+	return a.Name == b.Name && a.Public == b.Public &&
 		a.CreatedAt == b.CreatedAt && a.IdleMinutes == b.IdleMinutes &&
 		a.CPUs == b.CPUs && a.MemoryMiB == b.MemoryMiB &&
 		a.OversubscriptionRatio == b.OversubscriptionRatio
@@ -1050,25 +1046,25 @@ func sameNode(a, b Node) bool {
 // The events are not part of it: they are rows of their own, and they
 // are written on their own.
 func sameBox(a, b Box) bool {
-	return a.Name == b.Name && a.State == b.State && a.Owner == b.Owner &&
-		a.Fleet == b.Fleet && a.Node == b.Node && a.Release == b.Release
+	return a.Name == b.Name && a.State == b.State && a.Project == b.Project &&
+		a.Fleet == b.Fleet && a.Node == b.Node
 }
 
 // samePublish says whether two publish rows say the same thing.
 func samePublish(a, b Publish) bool {
-	return a.Box == b.Box && a.Port == b.Port && a.Owner == b.Owner &&
-		a.Node == b.Node && a.CreatedAt == b.CreatedAt
+	return a.Box == b.Box && a.Port == b.Port && a.Project == b.Project &&
+		a.CreatedAt == b.CreatedAt
 }
 
 // sameCertificate says whether two certificate rows say the same thing.
 func sameCertificate(a, b Certificate) bool {
-	return a.Project == b.Project && a.Login == b.Login && a.IssuedAt == b.IssuedAt &&
+	return a.Project == b.Project && a.IssuedAt == b.IssuedAt &&
 		a.ExpiresAt == b.ExpiresAt && a.RevokedAt == b.RevokedAt
 }
 
 // sameConnection says whether two connection rows say the same thing.
 func sameConnection(a, b Connection) bool {
-	return a.Box == b.Box && a.BoxName == b.BoxName && a.Publish == b.Publish &&
+	return a.Box == b.Box && a.Publish == b.Publish &&
 		a.Project == b.Project && a.Client == b.Client && a.Since == b.Since &&
 		a.Last == b.Last && a.Gateway == b.Gateway
 }

@@ -4,7 +4,7 @@
   我要在机群里建沙箱
   以便沙箱有个明确的归属
 
-  场景: 管理员没有机群时建不了沙箱
+  场景: 系统 project 没有机群时建不了沙箱
     假如 我有一个 project
     当 我执行 "tnt box create web"
     那么 退出码应该是 1
@@ -41,17 +41,17 @@
     那么 退出码应该是 0
     并且 输出应该包含 fleet=team
 
-  场景: 有多个机群时选最新的
+  场景: 非 public 的机群优先于 public 的机群
     假如 我有一个 project
     并且 我创建了机群 mine
     并且 另一个 project 创建了机群 theirs
-    并且 管理员把机群 theirs 设置成公开
+    并且 平台把机群 theirs 设置成公开
     并且 我给机群 theirs 加一台机器
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
-    并且 输出应该包含 fleet=theirs
+    并且 输出应该包含 fleet=mine
 
-  场景: 自己有多个机群时也选最新的
+  场景: 多个非 public 的机群选最新创建的
     假如 我有一个 project
     并且 我创建了机群 one
     并且 我创建了机群 two
@@ -59,10 +59,30 @@
     那么 退出码应该是 0
     并且 输出应该包含 fleet=two
 
+  场景: 只有 public 的机群时选最新创建的
+    假如 我有一个 project
+    并且 我创建了机群 one
+    并且 我创建了机群 two
+    并且 平台把机群 one 设置成公开
+    并且 平台把机群 two 设置成公开
+    当 我执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 输出应该包含 fleet=two
+
+  场景: 选中的机群没有容量也不换别的机群
+    假如 我有一个 project
+    并且 我创建了机群 team
+    并且 我创建了空机群 empty
+    当 我执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 输出应该包含 fleet=empty
+    并且 输出应该包含 waiting_capacity
+    并且 输出不应该包含 fleet=team
+
   场景: 普通用户不选机群，平台替他选
     假如 我有一个 project
     并且 我创建了机群 team
-    并且 管理员把 project other 加进机群 team
+    并且 平台把 project other 加进机群 team
     当 我用另一个 project 执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
@@ -71,7 +91,7 @@
   场景: 不同 project 可以有同名沙箱
     假如 我有一个 project
     并且 我创建了机群 team
-    并且 管理员把 project other 加进机群 team
+    并且 平台把 project other 加进机群 team
     并且 我已经创建了沙箱 web
     当 我用另一个 project 执行 "tnt box create web"
     那么 退出码应该是 0
@@ -89,7 +109,7 @@
   场景: 普通用户的沙箱列表里没有机群
     假如 我有一个 project
     并且 我创建了机群 team
-    并且 管理员把 project other 加进机群 team
+    并且 平台把 project other 加进机群 team
     并且 另一个 project 创建了沙箱 theirs
     当 我用另一个 project 执行 "tnt box list"
     那么 退出码应该是 0

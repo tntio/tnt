@@ -28,10 +28,8 @@ type Publish struct {
 	Box string
 	// Port is the port inside the box.
 	Port int
-	// Owner is the account that asked for the publish.
-	Owner string
-	// Node is the id of the machine carrying the box.
-	Node string
+	// Project is the project that asked for the publish.
+	Project string
 	// CreatedAt is when the publish was created.
 	CreatedAt string
 }
@@ -63,7 +61,7 @@ func (b *Backend) CreatePublish(ctx context.Context, boxName string, port int) (
 	var box Box
 	found := false
 	for _, b := range b.store.data.Boxes {
-		if b.Owner == owner.ID && b.Name == name {
+		if b.Project == owner.ID && b.Name == name {
 			box = b
 			found = true
 			break
@@ -82,8 +80,7 @@ func (b *Backend) CreatePublish(ctx context.Context, boxName string, port int) (
 		ID:        id,
 		Box:       box.ID,
 		Port:      port,
-		Owner:     owner.ID,
-		Node:      box.Node,
+		Project:   owner.ID,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	b.store.data.Publishes = append(b.store.data.Publishes, publish)
@@ -111,7 +108,7 @@ func (b *Backend) DeletePublish(ctx context.Context, id string) error {
 		if publish.ID != id {
 			continue
 		}
-		if publish.Owner != owner.ID {
+		if publish.Project != owner.ID {
 			return api.NewFault(403, api.CodeBoxForbidden, "the publish %q is not yours", id)
 		}
 		b.store.data.Publishes = append(b.store.data.Publishes[:i], b.store.data.Publishes[i+1:]...)
@@ -137,7 +134,7 @@ func (b *Backend) ListPublishes(ctx context.Context, boxName string) ([]api.Publ
 	var box Box
 	found := false
 	for _, candidate := range b.store.data.Boxes {
-		if candidate.Owner == owner.ID && candidate.Name == boxName {
+		if candidate.Project == owner.ID && candidate.Name == boxName {
 			box = candidate
 			found = true
 			break
@@ -149,7 +146,7 @@ func (b *Backend) ListPublishes(ctx context.Context, boxName string) ([]api.Publ
 
 	publishes := []api.Publish{}
 	for _, publish := range b.store.data.Publishes {
-		if publish.Box != box.ID || publish.Owner != owner.ID {
+		if publish.Box != box.ID || publish.Project != owner.ID {
 			continue
 		}
 		publishes = append(publishes, api.Publish{
@@ -185,14 +182,14 @@ func (s *Store) FindPublish(id string) (Publish, bool) {
 	return Publish{}, false
 }
 
-// PublishByOwner returns a publish if the account owns it.
-func (s *Store) PublishByOwner(ownerID, id string) (Publish, bool) {
+// PublishByProject returns a publish if the project owns it.
+func (s *Store) PublishByProject(projectID, id string) (Publish, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadLocked()
 
 	for _, publish := range s.data.Publishes {
-		if publish.ID == id && publish.Owner == ownerID {
+		if publish.ID == id && publish.Project == projectID {
 			return publish, true
 		}
 	}
