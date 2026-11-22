@@ -11,7 +11,6 @@ import (
 	"errors"
 	"math/big"
 	"net"
-	"strings"
 	"testing"
 	"time"
 )
@@ -178,21 +177,5 @@ func TestPublishIDFromSNI(t *testing.T) {
 
 	if _, err := PublishIDFromSNI("pub-1a2b3c.example.com"); err == nil {
 		t.Error("a non-tnthub server name should be rejected")
-	}
-}
-
-func TestValidateBoxName(t *testing.T) {
-	valid := []string{"web", "my-box", "box1", "a"}
-	for _, n := range valid {
-		if err := ValidateBoxName(n); err != nil {
-			t.Errorf("ValidateBoxName(%q) = %v, want nil", n, err)
-		}
-	}
-
-	invalid := []string{"", "Web", "my_box", "-box", "box-", "box.name", "box name", strings.Repeat("a", 64)}
-	for _, n := range invalid {
-		if err := ValidateBoxName(n); err == nil {
-			t.Errorf("ValidateBoxName(%q) should have failed", n)
-		}
 	}
 }

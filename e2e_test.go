@@ -15,7 +15,6 @@ package main_test
 //	tnt box create web      建沙箱（平台自己挑机群、挑机器）
 //	tnt box list            列沙箱
 //	tnt box port-forward    端口转发穿过网关
-//	tnt box ssh-proxy       ssh 代理穿过网关
 //	tnt box delete web      删沙箱
 //	tnt fleet disconnect    机器离开机群
 //
@@ -83,8 +82,6 @@ func Test端到端(t *testing.T) {
 	e.t.Log("端口转发穿过真网关，字节回来了")
 	e.boxEvents()
 	e.t.Log("沙箱的事件说它起来了")
-	e.sshProxy()
-	e.t.Log("ssh 代理穿过真网关，字节回来了")
 	e.deleteBox()
 	e.t.Log("沙箱删掉了")
 	e.disconnect()
@@ -491,28 +488,6 @@ func (e *e2e) boxEvents() {
 	}
 }
 
-// sshProxy proxies SSH into the box, through the real gateway.
-//
-// The box is simulated: port 22 echoes whatever comes in, which is enough
-// to prove the bytes travel both ways.
-func (e *e2e) sshProxy() {
-	e.t.Helper()
-
-	cmd := exec.Command(e.bin, "box", "ssh-proxy", e.boxID(e.t, "web"))
-	cmd.Env = e.env()
-	cmd.Stdin = strings.NewReader("hello from the e2e test\n")
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		e.t.Fatalf("ssh 代理失败: %v\n%s\n%s", err, stdout.String(), stderr.String())
-	}
-	if !strings.Contains(stdout.String(), "hello from the e2e test") {
-		e.t.Errorf("字节没有穿过隧道:\n%s", stdout.String())
-	}
-}
-
 // deleteBox deletes the sandbox.
 func (e *e2e) deleteBox() {
 	e.t.Helper()
@@ -579,7 +554,7 @@ func (e *e2e) checkLogs() {
 
 	// And the node itself says it connected and published.
 	node := e.nodeLog.String()
-	for _, want := range []string{"connected fleet=", "published web:22", "published web:80"} {
+	for _, want := range []string{"connected fleet=", "published web:80"} {
 		if !strings.Contains(node, want) {
 			e.t.Errorf("节点的日志里没有 %q:\n%s", want, node)
 		}

@@ -78,7 +78,6 @@ var helpTopics = map[string]helpKind{
 	"box events":       helpOfLeaf,
 	"box connections":  helpOfLeaf,
 	"box port-forward": helpOfLeaf,
-	"box ssh-proxy":    helpOfLeaf,
 
 	"fleet create":          helpOfLeaf,
 	"fleet list":            helpOfLeaf,
@@ -190,6 +189,9 @@ their owner.`)
 	case "box create":
 		writeHelp(w, "tnt box create", "Create a sandbox.", `  tnt box create <box-name>
 
+The name is a label: it does not have to be unique, and it does not have to
+be a domain name. The id is what tells two boxes apart.
+
 The platform picks the fleet and the machine: the newest fleet the account
 may use, and the least loaded machine in it that still has room. A new box
 is running; when every machine is full it waits in the waiting_capacity
@@ -231,15 +233,6 @@ The last ten events are shown: created, running, suspend, error and moved.`)
   tnt box port-forward mybox 8080:80   # local 8080 -> remote 80
   tnt box port-forward mybox :80       # local port picked automatically
   tnt box port-forward mybox 9000      # local 9000 -> remote 9000`)
-	case "box ssh-proxy":
-		writeHelp(w, "tnt box ssh-proxy", "Proxy SSH into a box, for an sshd ProxyCommand.", `  tnt box ssh-proxy <box> [port]
-
-Put it in ~/.ssh/config:
-
-  Host mybox
-    ProxyCommand tnt box ssh-proxy %h %p
-
-Nothing but tunnel bytes reaches stdout: ssh reads that stream.`)
 	case "fleet":
 		fleetHelp(w)
 	case "fleet create":
@@ -378,7 +371,6 @@ Commands:
   tnt box events <box>                   Show what happened to a sandbox
   tnt box connections <box>              Show who is connected right now
   tnt box port-forward <box> [L:]R       Forward a local port to a port in the box
-  tnt box ssh-proxy <box> [port]         Proxy SSH into the box (for sshd)
 
 The platform picks the fleet and the machine: a box does not name either.
 

@@ -384,7 +384,12 @@ paths:
               properties:
                 name:
                   type: string
-                  description: The sandbox's name.
+                  description: |
+                    The label the project gives the sandbox.
+
+                    It is not unique, and it is not a domain name: two
+                    sandboxes of the same project may carry the same name,
+                    and the id is what tells them apart.
                   example: web
             example:
               name: web

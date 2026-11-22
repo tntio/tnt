@@ -71,21 +71,24 @@
   场景: 网关收到正确的 SNI
     假如 我有一个 project
     并且 平台 API 由假服务应答
-    当 我执行 "tnt box ssh-proxy mybox"
-    那么 退出码应该是 0
-    并且 网关收到的 SNI 应该是 pub-test.tnthub.app
+    当 我启动 "tnt box port-forward mybox 18093:80"
+    并且 我连接到 127.0.0.1:18093 并发送 "GET / HTTP/1.0\n\n"
+    那么 网关收到的 SNI 应该是 pub-test.tnthub.app
+    当 我停止它
 
   场景: 网关收到正确的请求帧
     假如 我有一个 project
     并且 平台 API 由假服务应答
-    当 我执行 "tnt box ssh-proxy mybox 2222"
-    那么 退出码应该是 0
-    并且 网关收到的请求应该包含 port=2222
+    当 我启动 "tnt box port-forward mybox 18094:2222"
+    并且 我连接到 127.0.0.1:18094 并发送 "GET / HTTP/1.0\n\n"
+    那么 网关收到的请求应该包含 port=2222
     并且 网关收到的请求不应该包含 project 的私钥
+    当 我停止它
 
   场景: 网关靠客户端证书认人
     假如 我有一个 project
     并且 平台 API 由假服务应答
-    当 我执行 "tnt box ssh-proxy mybox"
-    那么 退出码应该是 0
-    并且 网关收到的客户端证书应该是 prj_test
+    当 我启动 "tnt box port-forward mybox 18095:80"
+    并且 我连接到 127.0.0.1:18095 并发送 "GET / HTTP/1.0\n\n"
+    那么 网关收到的客户端证书应该是 prj_test
+    当 我停止它

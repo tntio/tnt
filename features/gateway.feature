@@ -16,25 +16,6 @@
     并且 输出应该包含 tnt gateway listening on
     当 我停止网关
 
-  场景: 用真网关把字节传过去
-    假如 我有一个 project
-    并且 我创建了机群 pool
-    并且 我把机器接入机群 pool
-    并且 我启动真网关
-    并且 网关已经报出自己的地址
-    并且 我启动 "tnt fleet node --sandbox stub"
-    并且 节点已经连上平台
-    当 我清空输出
-    并且 我执行 "tnt box create mybox"
-    那么 退出码应该是 0
-    当 我清空输出
-    并且 我的标准输入是 "hello"
-    并且 我执行 "tnt box ssh-proxy mybox"
-    那么 退出码应该是 0
-    并且 输出应该包含 hello
-    当 我停止它
-    当 我停止网关
-
   场景: 端口转发穿过真网关
     假如 我有一个 project
     并且 我创建了机群 pool

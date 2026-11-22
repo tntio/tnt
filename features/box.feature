@@ -6,7 +6,7 @@
 
   场景: 创建沙箱
     假如 我有一个 project
-    并且 我创建了机群 pool
+    并且 我有权限使用机群 pool
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
@@ -141,7 +141,7 @@
     假如 我有一个 project
     当 我执行 "tnt box events"
     那么 退出码应该是 2
-    并且 错误输出应该包含 expected exactly one box
+    并且 错误输出应该包含 expected exactly one box name
 
   场景: 沙箱列表不接受参数
     假如 我有一个 project
@@ -154,23 +154,18 @@
     那么 退出码应该是 0
     并且 本地保存的 project id 应该以 prj_ 开头
 
-  场景: 沙箱名字必须是合法的域名标签
+  场景: 沙箱名字不必是域名标签
     假如 我有一个 project
+    并且 我有权限使用机群 pool
     当 我执行 "tnt box create My_Box"
-    那么 退出码应该是 2
-    并且 错误输出应该包含 lowercase letters
+    那么 退出码应该是 0
+    并且 输出应该包含 Box My_Box created
 
   场景: 沙箱名字不能为空
     假如 我有一个 project
     当 我执行 "tnt box create"
     那么 退出码应该是 2
-    并且 错误输出应该包含 expected exactly one box
-
-  场景: box 命令不再认 --token
-    假如 我有一个 project
-    当 我执行 "tnt box create web --token tok_abc"
-    那么 退出码应该是 2
-    并且 错误输出应该包含 unknown flag
+    并且 错误输出应该包含 expected exactly one box name
 
   场景: 端口转发用 LOCAL:REMOTE 语法
     假如 平台 API 由假服务应答
@@ -211,36 +206,6 @@
       """
       {"error":{"code":"box_not_found","message":"box \"ghost\" does not exist"}}
       """
-    当 我执行 "tnt box port-forward ghost 18081:80"
+    当 我执行 "tnt box port-forward ghost 18082:80"
     那么 退出码应该是 1
     并且 错误输出应该包含 box_not_found
-
-  场景: ssh 代理把字节原样传过去
-    假如 平台 API 由假服务应答
-    并且 我有一个 project
-    并且 我的标准输入是 "hello"
-    当 我执行 "tnt box ssh-proxy mybox"
-    那么 退出码应该是 0
-    并且 输出应该包含 hello
-
-  场景: ssh 代理到不存在的沙箱会失败
-    假如 平台 API 由假服务应答
-    并且 我有一个 project
-    并且 平台 API 返回 404 和:
-      """
-      {"error":{"code":"box_not_found","message":"box \"ghost\" does not exist"}}
-      """
-    当 我执行 "tnt box ssh-proxy ghost"
-    那么 退出码应该是 1
-    并且 错误输出应该包含 box_not_found
-
-  场景: 别人的沙箱连不进去
-    假如 平台 API 由假服务应答
-    并且 我有一个 project
-    并且 平台 API 返回 403 和:
-      """
-      {"error":{"code":"box_forbidden","message":"that box is not yours"}}
-      """
-    当 我用另一个 project 执行 "tnt box ssh-proxy mybox"
-    那么 退出码应该是 1
-    并且 错误输出应该包含 box_forbidden

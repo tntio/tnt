@@ -338,7 +338,6 @@ tnt box stop <box>                 Put a sandbox to sleep by hand.
 tnt box events <box>               Show what happened to a sandbox, newest first.
 tnt box connections <box>         Show who is connected to a sandbox right now.
 tnt box port-forward <box> [L:]R   Forward a local port to a port inside the box.
-tnt box ssh-proxy <box> [port]     Proxy SSH into the box (for an sshd ProxyCommand).
 tnt fleet create <name>            Create a fleet. --idle-minutes <n> says
                                     how long its boxes may sit idle;
                                     --cpus and --memory-mib say how big
@@ -486,23 +485,6 @@ port ended up on:
 $ tnt box port-forward mybox 8080:80
 Forwarding from 127.0.0.1:8080 -> mybox:80
 ```
-
-`ssh-proxy` does the same, and it is what an sshd `ProxyCommand` wants:
-
-```
-Host mybox
-  ProxyCommand tnt box ssh-proxy %h %p
-```
-
-`ssh-proxy` is meant to go into `~/.ssh/config`:
-
-```
-Host mybox
-  ProxyCommand tnt box ssh-proxy %h %p
-```
-
-Nothing but tunnel bytes may reach stdout in that mode — ssh reads the
-stream and expects the SSH protocol. Every diagnostic goes to stderr.
 
 ## Fleets
 
@@ -1444,8 +1426,8 @@ them:
 The way in is a **publish**: one client's way into one port of one box.
 The client asks the platform for it, and the platform answers with a name.
 
-**First, the name.** `tnt box port-forward` and `tnt box ssh-proxy` ask
-the platform before they do anything else:
+**First, the name.** `tnt box port-forward` asks the platform before it
+does anything else:
 
 ```
 POST /api/v1/boxes/web/publishes       Authorization: Tnt-Sig-V1 Credential=<project id>, …
@@ -1887,7 +1869,7 @@ tnt/
 │   └── openapi.yaml         The platform API, written down (OpenAPI 3.0)
 ├── features/
 │   ├── project.feature      Projects: create / list / use / rotate / forget
-│   ├── box.feature          box create / list / port-forward / ssh-proxy
+│   ├── box.feature          box create / list / port-forward
 │   ├── boxfleet.feature     box and the fleet it lives in
 │   ├── cli.feature          Global conventions
 │   ├── api.feature          The platform API contract (fake API + fake gateway)

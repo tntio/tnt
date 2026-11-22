@@ -591,7 +591,90 @@ func ensureFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fake
 	if err := ensureMachine(st, name); err != nil {
 		return "", err
 	}
+
+	// The account may put its own boxes on the machines of the fleet: it
+	// is on the member list.
+	if err := addMember(st, acting, name); err != nil {
+		return "", err
+	}
 	return name, nil
+}
+
+// ensureNamedFleet makes a fleet with that name, with a machine in it.
+//
+// It is the same thing ensureFleet does, but with the name the scenario
+// cares about: a scenario that talks about a fleet by name wants that
+// name to be the fleet's.
+func ensureNamedFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fakeGateway, gwTLS *tls.Config, name string) error {
+	// Creating a fleet is the system project's act, so the account
+	// acting here is appointed one.
+	if err := makeSystem(st, currentProjectName(st)); err != nil {
+		return err
+	}
+
+	// Does the fleet exist already?
+	runCLI(ctx, st, "tnt fleet list --json", apiURL, gw, gwTLS)
+	st.mu.Lock()
+	raw := st.stdout.String()
+	st.stdout.Reset()
+	st.stderr.Reset()
+	st.mu.Unlock()
+
+	var fleets []api.Fleet
+	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &fleets); err == nil {
+		for _, f := range fleets {
+			if f.Name == name {
+				return ensureMachine(st, name)
+			}
+		}
+	}
+
+	st.mu.Lock()
+	st.discard = true
+	st.mu.Unlock()
+	runCLI(ctx, st, "tnt fleet create "+name, apiURL, gw, gwTLS)
+	st.mu.Lock()
+	st.discard = false
+	st.mu.Unlock()
+
+	return ensureMachine(st, name)
+}
+
+// addMember puts a project on a fleet's member list.
+//
+// Membership is the right to place one's own boxes on the machines of a
+// fleet. It is what the member list is for, and it is the only thing that
+// grants it: creating the fleet does not.
+func addMember(st *scenarioState, project, fleet string) error {
+	db, err := platformDB(st.statePath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	id, err := projectID(db, project)
+	if err != nil {
+		return err
+	}
+	if id == "" {
+		return fmt.Errorf("the database has no project named %q", project)
+	}
+
+	fleetID, err := fleetID(db, fleet)
+	if err != nil {
+		return err
+	}
+	if fleetID == "" {
+		return fmt.Errorf("the database has no fleet named %q", fleet)
+	}
+
+	if _, err := db.Exec(
+		`INSERT OR IGNORE INTO fleet_members (fleet_id, project_id) VALUES (?, ?)`,
+		fleetID, id,
+	); err != nil {
+		return fmt.Errorf("put the project on the member list: %v", err)
+	}
+	return nil
 }
 
 // ensureMachine puts a machine into the fleet.
@@ -1583,6 +1666,22 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
+		sc.Step(`^我有权限使用机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			// The right to put boxes on a fleet's machines is a
+			// membership. Creating the fleet is not what grants it —
+			// the project is put on the member list, and that is what
+			// lets it place a box there.
+			if err := ensureNamedFleet(ctx, st, apiURL, gw, gwTLS, name); err != nil {
+				return ctx, err
+			}
+			if err := addMember(st, currentProjectName(st), name); err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
 		sc.Step(`^另一个 project 创建了机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			// Creating a fleet is an system project's act, so the second
@@ -1661,31 +1760,8 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			// The member list holds project ids, and the name is how a
 			// scenario names a project. Members are managed by an
 			// system project, which is the move being made here.
-			db, err := platformDB(st.statePath)
-			if err != nil {
+			if err := addMember(st, project, name); err != nil {
 				return ctx, err
-			}
-			defer db.Close()
-
-			id, err := projectID(db, project)
-			if err != nil {
-				return ctx, err
-			}
-			if id == "" {
-				return ctx, fmt.Errorf("the database has no project named %q", project)
-			}
-			fleet, err := fleetID(db, name)
-			if err != nil {
-				return ctx, err
-			}
-			if fleet == "" {
-				return ctx, fmt.Errorf("the database has no fleet named %q", name)
-			}
-			if _, err := db.Exec(
-				`INSERT OR IGNORE INTO fleet_members (fleet_id, project_id) VALUES (?, ?)`,
-				fleet, id,
-			); err != nil {
-				return ctx, fmt.Errorf("put the project on the member list: %v", err)
 			}
 			return ctx, nil
 		})

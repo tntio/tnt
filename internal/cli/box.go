@@ -23,7 +23,7 @@ const eventCount = 10
 // runBox dispatches the box subcommands.
 func runBox(ctx context.Context, g *globals, args []string, env *Env) int {
 	if len(args) == 0 {
-		fmt.Fprintln(env.Stderr, "tnt box: expected a subcommand (create, list, delete, start, stop, port-forward, ssh-proxy, events)")
+		fmt.Fprintln(env.Stderr, "tnt box: expected a subcommand (create, list, delete, start, stop, port-forward, events, connections)")
 		return ExitUsage
 	}
 
@@ -48,8 +48,6 @@ func runBox(ctx context.Context, g *globals, args []string, env *Env) int {
 		return boxStop(ctx, g, rest, env)
 	case "port-forward":
 		return boxPortForward(ctx, g, rest, env)
-	case "ssh-proxy":
-		return boxSSHProxy(ctx, g, rest, env)
 	case "events", "history":
 		return boxEvents(ctx, g, rest, env)
 	case "connections":
@@ -78,7 +76,7 @@ func boxEvents(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 	if len(args) != 1 {
-		fmt.Fprintln(env.Stderr, "tnt box events: expected exactly one box")
+		fmt.Fprintln(env.Stderr, "tnt box events: expected exactly one box name")
 		return ExitUsage
 	}
 
@@ -145,7 +143,7 @@ func boxConnections(ctx context.Context, g *globals, args []string, env *Env) in
 		return ExitUsage
 	}
 	if len(args) != 1 {
-		fmt.Fprintln(env.Stderr, "tnt box connections: expected exactly one box")
+		fmt.Fprintln(env.Stderr, "tnt box connections: expected exactly one box name")
 		return ExitUsage
 	}
 
@@ -295,8 +293,9 @@ func boxList(ctx context.Context, g *globals, args []string, env *Env) int {
 
 // boxDelete deletes a sandbox.
 //
-// The owner may always delete their own box. Everybody else needs access
-// to the fleet the box lives in — that is what a fleet is for.
+// Only the project that owns the box may delete it: a project is the unit
+// of isolation, and a box that sits on the machines of a fleet somebody
+// else may use is still that project's box.
 func boxDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box delete: %v\n", err)
@@ -311,7 +310,7 @@ func boxDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 	if len(args) != 1 {
-		fmt.Fprintln(env.Stderr, "tnt box delete: expected exactly one box")
+		fmt.Fprintln(env.Stderr, "tnt box delete: expected exactly one box name")
 		return ExitUsage
 	}
 
@@ -360,7 +359,7 @@ func boxStart(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 	if len(args) != 1 {
-		fmt.Fprintln(env.Stderr, "tnt box start: expected exactly one box")
+		fmt.Fprintln(env.Stderr, "tnt box start: expected exactly one box name")
 		return ExitUsage
 	}
 
@@ -417,7 +416,7 @@ func boxStop(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 	if len(args) != 1 {
-		fmt.Fprintln(env.Stderr, "tnt box stop: expected exactly one box")
+		fmt.Fprintln(env.Stderr, "tnt box stop: expected exactly one box name")
 		return ExitUsage
 	}
 
@@ -489,10 +488,6 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 
 	name := args[0]
-	if err := gateway.ValidateBoxName(name); err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box create: %v\n", err)
-		return ExitUsage
-	}
 
 	conn, err := g.connect(ctx, env)
 	if err != nil {
@@ -645,102 +640,6 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 	}
 
 	wg.Wait()
-	return ExitOK
-}
-
-// boxSSHProxy proxies an SSH connection into the box.
-//
-// It is meant to be used as an sshd ProxyCommand:
-//
-//	Host mybox
-//	  ProxyCommand tnt box ssh-proxy %h %p
-//
-// Nothing but tunnel bytes may reach stdout — ssh reads the stream and
-// expects the SSH protocol, so every diagnostic goes to stderr.
-func boxSSHProxy(ctx context.Context, g *globals, args []string, env *Env) int {
-	if err := rejectUnknown(g.unknown); err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
-		return ExitUsage
-	}
-	if err := rejectFleetSettings(g); err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
-		return ExitUsage
-	}
-	if err := rejectFleetFlag(g); err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
-		return ExitUsage
-	}
-	if len(args) < 1 || len(args) > 2 {
-		fmt.Fprintln(env.Stderr, "tnt box ssh-proxy: usage: tnt box ssh-proxy <box> [port]")
-		return ExitUsage
-	}
-
-	remotePort := 22
-	if len(args) == 2 {
-		n, err := strconv.Atoi(args[1])
-		if err != nil || n <= 0 || n > 65535 {
-			fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: invalid port %q\n", args[1])
-			return ExitUsage
-		}
-		remotePort = n
-	}
-
-	// The tunnel rides on a certificate the platform issues for this
-	// project — the private key never reaches the gateway.
-	platformConn, err := g.connect(ctx, env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
-		return ExitError
-	}
-	defer platformConn.close()
-
-	box, err := resolveBox(ctx, platformConn.client, args[0])
-	if err != nil {
-		reportAPIError(env, "tnt box ssh-proxy", err)
-		return ExitError
-	}
-
-	// The client asks the platform for a way in: the platform tells the
-	// machine carrying the box to publish that port, and answers with
-	// the name to use.
-	publish, err := platformConn.client.CreatePublish(ctx, box.ID, remotePort)
-	if err != nil {
-		reportAPIError(env, "tnt box ssh-proxy", err)
-		return ExitError
-	}
-	defer platformConn.client.DeletePublish(ctx, box.ID, publish.ID)
-
-	dialer, cleanup, err := g.openTunnel(ctx, env, platformConn, g.gatewayAddress(publish.Gateway))
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
-		return ExitError
-	}
-	defer cleanup()
-
-	conn, br, err := dialGateway(ctx, dialer, publish.ID, remotePort)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
-		return ExitError
-	}
-	defer conn.Close()
-
-	// stdin -> tunnel, tunnel -> stdout.
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		io.Copy(conn, env.Stdin)
-		// Half-close so the remote side sees EOF.
-		if c, ok := conn.(interface{ CloseWrite() error }); ok {
-			c.CloseWrite()
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		io.Copy(env.Stdout, br)
-	}()
-	wg.Wait()
-
 	return ExitOK
 }
 

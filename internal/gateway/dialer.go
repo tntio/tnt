@@ -49,22 +49,13 @@ func ValidatePublishID(id string) error {
 	return ValidateName("publish", id)
 }
 
-// ValidateBoxName checks that a box name can be used in a server name.
-//
-// The name goes straight into SNI, so it has to be a plain DNS label —
-// lowercase letters, digits and hyphens. Anything else is rejected rather
-// than silently mangled, because a mangled name would route to the wrong
-// box (or to no box at all).
-//
-// A box name ends up in a host name and in a file path, so the rules are
-// the strict ones: lowercase letters, digits and hyphens.
-func ValidateBoxName(name string) error {
-	return ValidateName("box", name)
-}
-
 // ValidateName checks that a name is a valid DNS label.
 //
-// Boxes and fleets are both named by a label, so they share the rules.
+// Fleets and publishes are named by a label, so they share the rules. A
+// box is not: its name is a label a project gives it, and it goes into no
+// server name — the way into a box is a publish, and that carries the
+// name.
+//
 // The kind is only there so the message names the thing that is wrong.
 func ValidateName(kind, name string) error {
 	if name == "" {
