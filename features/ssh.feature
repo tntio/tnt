@@ -68,3 +68,77 @@
     那么 退出码应该是 0
     并且 输出应该包含 ProxyCommand
     并且 输出应该包含 box ssh --stdio
+
+  场景: 端口转发进箱子里
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 我把机器接入机群 pool
+    并且 我启动真网关
+    并且 网关已经报出自己的地址
+    并且 我启动 "tnt fleet node --sandbox stub"
+    并且 节点已经连上平台
+    当 我清空输出
+    并且 我执行 "tnt box create mybox"
+    那么 退出码应该是 0
+    当 我启动 "tnt box ssh mybox --forward 18096:80"
+    并且 我连接到 127.0.0.1:18096 并发送 "GET / HTTP/1.0\n\n"
+    那么 我应该收到包含 TNT local box
+    当 我停止它
+
+  场景: 命令以箱子里那个用户跑
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 我把机器接入机群 pool
+    并且 我启动真网关
+    并且 网关已经报出自己的地址
+    并且 我启动 "tnt fleet node --sandbox stub"
+    并且 节点已经连上平台
+    当 我清空输出
+    并且 我执行 "tnt box create mybox"
+    那么 退出码应该是 0
+    当 我执行 "tnt box ssh mybox --user alice -- id"
+    那么 退出码应该是 0
+    并且 输出应该包含 as alice
+
+  场景: sftp 走的是箱子里的 sftp 服务
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 我把机器接入机群 pool
+    并且 我启动真网关
+    并且 网关已经报出自己的地址
+    并且 我启动 "tnt fleet node --sandbox stub"
+    并且 节点已经连上平台
+    当 我清空输出
+    并且 我执行 "tnt box create mybox"
+    那么 退出码应该是 0
+    当 我执行 "tnt box ssh mybox --sftp"
+    那么 退出码应该是 0
+    并且 输出应该包含 sftp-server
+
+  场景: agent 转发把客户端的 agent 送进箱子
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 我把机器接入机群 pool
+    并且 我启动真网关
+    并且 网关已经报出自己的地址
+    并且 我启动 "tnt fleet node --sandbox stub"
+    并且 节点已经连上平台
+    并且 我的 ssh agent 准备好了
+    当 我清空输出
+    并且 我执行 "tnt box create mybox"
+    那么 退出码应该是 0
+    当 我执行 "tnt box ssh mybox --agent -- id"
+    那么 退出码应该是 0
+    并且 输出应该包含 SSH_AUTH_SOCK
+
+  场景: --stdio 的时候别的标志没有意义
+    假如 我有一个 project
+    当 我执行 "tnt box ssh mybox --stdio --forward 18098:80"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 means nothing with --stdio
+
+  场景: sftp 和命令不能一起来
+    假如 我有一个 project
+    当 我执行 "tnt box ssh mybox --sftp -- ls"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 either the sftp subsystem or a command

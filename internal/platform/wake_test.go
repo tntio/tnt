@@ -3,7 +3,9 @@ package platform
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -292,4 +294,19 @@ func (s *recordingSandbox) SetLimits(cpus, memoryMiB int) {
 // anything in one.
 func (s *recordingSandbox) Exec(context.Context, string, sandbox.ExecSpec, io.Reader, io.Writer, io.Writer) (int, error) {
 	return 0, nil
+}
+
+// Program says where a program is in the box.
+//
+// This stand-in has no programs, and the tests that use it do not run
+// any.
+func (s *recordingSandbox) Program(context.Context, string, string) (string, error) {
+	return "", sandbox.ErrNoProgram
+}
+
+// AgentSocket makes a socket the box can reach.
+//
+// This stand-in has no box to put a socket in.
+func (s *recordingSandbox) AgentSocket(context.Context, string) (net.Listener, string, error) {
+	return nil, "", fmt.Errorf("the stand-in has no socket to give")
 }

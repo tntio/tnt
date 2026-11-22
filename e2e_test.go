@@ -352,6 +352,16 @@ func (e *e2e) ssh() {
 	if !strings.Contains(out, "echo hello") {
 		e.t.Fatalf("ssh 没有把命令跑起来:\n%s", out)
 	}
+
+	// The name on the login says which user the session runs as — the
+	// box's own user, looked up in the box.
+	out, errOut, code = e.run("box", "ssh", "web", "--user", "alice", "--", "id")
+	if code != 0 {
+		e.t.Fatalf("ssh 以 alice 的身份失败 (exit=%d)\n%s\n%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "as alice") {
+		e.t.Fatalf("ssh 没有以 alice 的身份跑:\n%s", out)
+	}
 }
 
 // checkLocalData looks at the local data the platform and the gateway

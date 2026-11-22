@@ -38,7 +38,12 @@ func (m *Manager) Exec(ctx context.Context, name string, spec ExecSpec, stdin io
 		return 0, err
 	}
 
-	shell := m.shell()
+	spec = m.prepare(ctx, b, spec)
+
+	shell := spec.Shell
+	if shell == "" {
+		shell = m.shell()
+	}
 	argv := execArgv(b.name, shell, spec)
 
 	run := m.execRunner
@@ -70,6 +75,48 @@ func (m *Manager) Exec(ctx context.Context, name string, spec ExecSpec, stdin io
 		return code, nil
 	}
 	return 0, fmt.Errorf("run the command in the box %q: %w", name, err)
+}
+
+// prepare settles the details of a command before it is run: who it
+// runs as, and what it knows about the world.
+//
+// A user given as a name is looked up in the box's own /etc/passwd, and
+// the box's own shell and home come with it. A user given as a number
+// is taken as it is: the runtime wants numbers, and whoever asked for
+// one knew what they were doing.
+func (m *Manager) prepare(ctx context.Context, b *box, spec ExecSpec) ExecSpec {
+	if spec.User != "" && !isNumericUser(spec.User) {
+		user, err := m.userLocked(ctx, b, spec.User)
+		switch {
+		case err == nil:
+			spec.User = user.UID + ":" + user.GID
+			if spec.Shell == "" && user.Shell != "" {
+				spec.Shell = user.Shell
+			}
+			if spec.Workdir == "" && user.Home != "" {
+				spec.Workdir = user.Home
+			}
+		case errors.Is(err, ErrNoUser):
+			// The box has no such user. The command runs as the
+			// runtime's own choice, which is root — and the machine
+			// says so rather than running it as somebody else.
+			m.logf("the box has no user %q: the command runs as the runtime's own choice", spec.User)
+			spec.User = ""
+		default:
+			// The box could not be asked. That is not the same as the
+			// user not being there, and it is not hidden.
+			m.logf("could not look the user %q up in the box: %v", spec.User, err)
+			spec.User = ""
+		}
+	}
+
+	if spec.AgentSocket != "" {
+		// The command is told where the agent is: the path is the one
+		// inside the box, because that is where the command is.
+		spec.Env = append(spec.Env, "SSH_AUTH_SOCK="+spec.AgentSocket)
+	}
+
+	return spec
 }
 
 // runCommand runs the podman CLI.

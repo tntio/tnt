@@ -31,8 +31,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 )
 
@@ -98,7 +100,32 @@ type Sandbox interface {
 	// command inside the box's container, so the box needs no sshd of
 	// its own.
 	Exec(ctx context.Context, box string, spec ExecSpec, stdin io.Reader, stdout, stderr io.Writer) (int, error)
+
+	// Program returns the path of a program inside a box.
+	//
+	// It is the box's own program and not the machine's: the box is a
+	// machine of its own, and what it has installed is its own
+	// business.
+	//
+	// ErrNoProgram says the box has no such program.
+	Program(ctx context.Context, box string, name string) (string, error)
+
+	// AgentSocket makes a socket the box can reach, and returns the
+	// listener and the path the socket has inside the box.
+	//
+	// The socket is on the machine's own filesystem, in the box's own
+	// directory, so the box sees it too: a process inside the box that
+	// talks to the path is talking to the machine. The path it is given
+	// is the one *inside* the box — the machine's path is not of use to
+	// anything that runs in the box.
+	AgentSocket(ctx context.Context, box string) (net.Listener, string, error)
 }
+
+// ErrNoProgram says the box has no program by that name.
+//
+// A box is a machine of its own: it has what its rootfs has, and a
+// program that was not installed is not there to be run.
+var ErrNoProgram = errors.New("the box has no such program")
 
 // ExecSpec says what to run inside a box.
 type ExecSpec struct {
@@ -118,7 +145,16 @@ type ExecSpec struct {
 	Workdir string
 	// User is who the command runs as. Empty means the runtime's own
 	// choice.
+	//
+	// It is a name or a number: a name is looked up in the box's own
+	// /etc/passwd, and a number is taken as it is.
 	User string
+	// Shell is the shell the command runs in. Empty means the
+	// sandbox's own default.
+	Shell string
+	// AgentSocket is the path, inside the box, of the socket that
+	// leads to the client's ssh agent. Empty means there is no agent.
+	AgentSocket string
 }
 
 // initBinary is the container's PID 1: the rootfs's own init.

@@ -896,6 +896,9 @@ type scenarioState struct {
 	// told to it, because it is what the machines publish to and what
 	// the clients are told to dial.
 	srv *platform.Server
+	// agentSocket is the ssh agent the scenario made, if it asked for
+	// one. It is closed when the scenario is over.
+	agentSocket net.Listener
 	// stopGateway stops the real gateway. It is separate from stop,
 	// because a scenario may have both a gateway and a command running.
 	stopGateway func()
@@ -1454,6 +1457,49 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 		sc.Step(`^环境变量 TNT_PROJECT 是\s*(.*)$`, func(ctx context.Context, name string) (context.Context, error) {
 			os.Setenv("TNT_PROJECT", name)
+			return ctx, nil
+		})
+
+		sc.Step(`^我的 ssh agent 准备好了$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			dir, err := os.MkdirTemp("", "tnt-agent-")
+			if err != nil {
+				return ctx, fmt.Errorf("make the agent's directory: %v", err)
+			}
+			path := filepath.Join(dir, "agent.sock")
+			ln, err := net.Listen("unix", path)
+			if err != nil {
+				return ctx, fmt.Errorf("make the agent's socket: %v", err)
+			}
+
+			// The agent is a stand-in: it takes the connections and
+			// says nothing. What the scenario checks is that the box
+			// was given a way to reach it.
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					conn.Close()
+				}
+			}()
+
+			st.mu.Lock()
+			st.agentSocket = ln
+			st.mu.Unlock()
+
+			os.Setenv("SSH_AUTH_SOCK", path)
+
+			// The agent is the scenario's own: it goes away with the
+			// scenario, and so does the variable that points at it.
+			go func() {
+				<-ctx.Done()
+				ln.Close()
+				os.Unsetenv("SSH_AUTH_SOCK")
+			}()
+
 			return ctx, nil
 		})
 

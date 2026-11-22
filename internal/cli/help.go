@@ -249,6 +249,15 @@ Examples:
 
 The exit code is the command's own.
 
+Flags:
+  --stdio               the bytes are piped straight through
+  --print-config        print the ssh configuration that puts the ordinary
+                        ssh into a box
+  --forward [LOCAL:]PORT   forward a local port to a port inside the box
+  --agent               let the client's ssh agent into the box
+  --user NAME           the user the session runs as inside the box
+  --sftp                the session is the sftp subsystem
+
 With --stdio the bytes go straight through, so the ordinary ssh can be
 used. Put this in ~/.ssh/config:
 

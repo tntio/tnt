@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -135,21 +137,65 @@ func (s *Stub) SetLimits(int, int) {}
 // have run and comes back with the status the command asked for. A
 // stand-in that could only ever answer "fine" could not tell whether a
 // client carries a status back the way it should.
-func (s *Stub) Exec(_ context.Context, name string, spec ExecSpec, _ io.Reader, stdout, _ io.Writer) (int, error) {
+func (s *Stub) Exec(ctx context.Context, name string, spec ExecSpec, _ io.Reader, stdout, _ io.Writer) (int, error) {
 	s.mu.Lock()
 	s.running[name] = true
 	s.mu.Unlock()
 
 	command := strings.TrimSpace(spec.Command)
 	if command == "" {
-		command = "the login shell"
+		// A shell waits for the person at the keyboard, and so does
+		// the stand-in: a session that ended the moment it began
+		// would be nothing like a session.
+		fmt.Fprintf(stdout, "TNT local box %q (simulated) ran: the login shell\n", name)
+		<-ctx.Done()
+		return 0, nil
 	}
-	fmt.Fprintf(stdout, "TNT local box %q (simulated) ran: %s\n", name, command)
+
+	fmt.Fprintf(stdout, "TNT local box %q (simulated) ran: %s", name, command)
+	if spec.User != "" {
+		fmt.Fprintf(stdout, " (as %s)", spec.User)
+	}
+	fmt.Fprintln(stdout)
+
+	if spec.AgentSocket != "" {
+		fmt.Fprintf(stdout, "TNT local box %q (simulated) has SSH_AUTH_SOCK=%s\n",
+			name, spec.AgentSocket)
+	}
 
 	if code, ok := exitStatus(command); ok {
 		return code, nil
 	}
 	return 0, nil
+}
+
+// Program says where a program is in the stand-in's box.
+//
+// The stand-in has the one program a box is asked for most often, and
+// nothing else: it is a stand-in, not a distribution.
+func (s *Stub) Program(_ context.Context, _ string, name string) (string, error) {
+	if name == "sftp-server" {
+		return "/usr/lib/ssh/sftp-server", nil
+	}
+	return "", fmt.Errorf("%w: %q", ErrNoProgram, name)
+}
+
+// AgentSocket makes a socket the stand-in's box can reach.
+//
+// The socket is in a directory of its own, and the path it is given is
+// the one inside the box: the stand-in's box has no filesystem to put
+// anything in.
+func (s *Stub) AgentSocket(_ context.Context, _ string) (net.Listener, string, error) {
+	dir, err := os.MkdirTemp("", "tnt-agent-")
+	if err != nil {
+		return nil, "", fmt.Errorf("make the agent's directory: %w", err)
+	}
+
+	ln, err := net.Listen("unix", filepath.Join(dir, "agent.sock"))
+	if err != nil {
+		return nil, "", fmt.Errorf("make the agent's socket: %w", err)
+	}
+	return ln, AgentPath, nil
 }
 
 // Close closes the listeners the stand-in holds.

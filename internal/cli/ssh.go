@@ -8,11 +8,13 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/user"
 	"strings"
 	"sync"
 	"time"
 
 	gossh "golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/term"
 
 	"tnthub.com/tnt/internal/gateway"
@@ -91,6 +93,24 @@ func boxSSH(ctx context.Context, g *globals, args []string, env *Env) int {
 	// separator, so that its flags are the command's and not tnt's.
 	command := strings.Join(g.trailing, " ")
 
+	// The system's own ssh does the talking under --stdio: it asks for
+	// the agent, it forwards the ports, it names the user and it asks
+	// for the subsystem. tnt's own flags would have nothing to say,
+	// and saying nothing quietly would hide a wrong command line.
+	if g.stdio {
+		if flag := stdioFlag(g); flag != "" {
+			fmt.Fprintf(env.Stderr,
+				"tnt box ssh: %s means nothing with --stdio — the system's own ssh does that\n",
+				flag)
+			return ExitUsage
+		}
+	}
+
+	if g.sftp && command != "" {
+		fmt.Fprintln(env.Stderr, "tnt box ssh: a session is either the sftp subsystem or a command, not both")
+		return ExitUsage
+	}
+
 	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box ssh: %v\n", err)
@@ -135,7 +155,49 @@ func boxSSH(ctx context.Context, g *globals, args []string, env *Env) int {
 	if g.stdio {
 		return sshPipe(ctx, tunnel, br, env)
 	}
-	return sshClient(ctx, tunnel, br, command, env)
+
+	opts := sshOptions{
+		command: command,
+		login:   g.user,
+		forward: g.forward,
+		agent:   g.agent,
+		sftp:    g.sftp,
+	}
+	return sshClient(ctx, tunnel, br, opts, env)
+}
+
+// stdioFlag says which flag was given to a `--stdio` session, where it
+// means nothing.
+func stdioFlag(g *globals) string {
+	for _, f := range []struct {
+		given bool
+		name  string
+	}{
+		{g.forwardSet, "--forward"},
+		{g.agentSet, "--agent"},
+		{g.userSet, "--user"},
+		{g.sftpSet, "--sftp"},
+	} {
+		if f.given {
+			return f.name
+		}
+	}
+	return ""
+}
+
+// sshOptions are the things the client was asked for.
+type sshOptions struct {
+	// command is what to run in the box. Empty means a shell.
+	command string
+	// login is the name the session runs as inside the box. Empty
+	// means the name of the person at the keyboard.
+	login string
+	// forward is the local port that is forwarded into the box.
+	forward string
+	// agent says the client's ssh agent goes into the box.
+	agent bool
+	// sftp says the session is the sftp subsystem.
+	sftp bool
 }
 
 // sshPipe hands the tunnel's bytes to the standard input and back.
@@ -181,9 +243,9 @@ func sshPipe(ctx context.Context, tunnel net.Conn, br *bufio.Reader, env *Env) i
 // The session is the client's own: the handshake goes to the machine's
 // SSH endpoint through the tunnel, and what the session runs is run in
 // the box.
-func sshClient(ctx context.Context, tunnel net.Conn, br *bufio.Reader, command string, env *Env) int {
+func sshClient(ctx context.Context, tunnel net.Conn, br *bufio.Reader, opts sshOptions, env *Env) int {
 	config := &gossh.ClientConfig{
-		User: "tnt",
+		User: loginName(opts.login),
 		// The host key is the machine's, and it is not checked: the
 		// tunnel is already the proof of who the client is, and the key
 		// says nothing about the box.
@@ -209,6 +271,33 @@ func sshClient(ctx context.Context, tunnel net.Conn, br *bufio.Reader, command s
 		client.Close()
 	}()
 
+	// The client's ssh agent goes into the box when it is asked for.
+	// The agent is the client's own: the client serves it, and the
+	// machine only carries the bytes.
+	if opts.agent {
+		if err := forwardAgent(client); err != nil {
+			fmt.Fprintf(env.Stderr, "tnt box ssh: %v\n", err)
+			return ExitError
+		}
+	}
+
+	// A forwarded port is a local listener whose connections travel
+	// into the box.
+	if opts.forward != "" {
+		listener, err := forwardPorts(client, opts.forward)
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "tnt box ssh: %v\n", err)
+			return ExitError
+		}
+		defer listener.Close()
+	}
+
+	// The sftp subsystem is a session of its own: the SFTP protocol
+	// goes over it, and the client's own streams carry it.
+	if opts.sftp {
+		return sshSftp(ctx, client, opts, env)
+	}
+
 	session, err := client.NewSession()
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box ssh: the session failed: %v\n", err)
@@ -220,10 +309,19 @@ func sshClient(ctx context.Context, tunnel net.Conn, br *bufio.Reader, command s
 	session.Stdout = env.Stdout
 	session.Stderr = env.Stderr
 
+	// The agent is asked for on the session, before the session starts:
+	// the box has to know about it before the command begins.
+	if opts.agent {
+		if err := agent.RequestAgentForwarding(session); err != nil {
+			fmt.Fprintf(env.Stderr, "tnt box ssh: the box refused the ssh agent: %v\n", err)
+			return ExitError
+		}
+	}
+
 	// A command is run without a terminal: its output is what it says,
 	// not what a terminal would make of it. A session with no command
 	// is a person at a keyboard, and a person gets a terminal.
-	if command == "" {
+	if opts.command == "" {
 		name, rows, cols, ok := localTerminal(env.Stdin)
 		if ok {
 			modes := gossh.TerminalModes{gossh.ECHO: 1, gossh.TTY_OP_ISPEED: 14400}
@@ -234,7 +332,7 @@ func sshClient(ctx context.Context, tunnel net.Conn, br *bufio.Reader, command s
 		}
 		err = session.Shell()
 	} else {
-		err = session.Start(command)
+		err = session.Start(opts.command)
 	}
 
 	// One wait, and one only: the session's own status is what the
@@ -258,6 +356,172 @@ func sshClient(ctx context.Context, tunnel net.Conn, br *bufio.Reader, command s
 	}
 	fmt.Fprintf(env.Stderr, "tnt box ssh: %v\n", waitErr)
 	return ExitError
+}
+
+// loginName is the name the session runs as inside the box.
+//
+// It is the name of the person at the keyboard, unless another one was
+// asked for. The name says which *user* the session runs as — never
+// which box: the box is the tunnel's.
+func loginName(wanted string) string {
+	wanted = strings.TrimSpace(wanted)
+	if wanted != "" {
+		return wanted
+	}
+
+	if current, err := user.Current(); err == nil && current.Username != "" {
+		return current.Username
+	}
+	return "tnt"
+}
+
+// forwardAgent lets the client's ssh agent into the box.
+//
+// The client serves its own agent: the box gets a socket, and every
+// connection to it comes back to the client, which answers from the
+// agent it has.
+func forwardAgent(client *gossh.Client) error {
+	socket := strings.TrimSpace(os.Getenv("SSH_AUTH_SOCK"))
+	if socket == "" {
+		return fmt.Errorf("there is no ssh agent to forward — SSH_AUTH_SOCK is not set")
+	}
+
+	if err := agent.ForwardToRemote(client, socket); err != nil {
+		return fmt.Errorf("the ssh agent could not be reached: %w", err)
+	}
+	return nil
+}
+
+// subsystemRequest asks for a subsystem.
+//
+// It is the shape the SSH protocol gives the request. The library's own
+// session cannot ask for one — it insists on the session being started
+// first, and a subsystem *is* the session — so the request is asked for
+// here.
+type subsystemRequest struct {
+	Subsystem string
+}
+
+// sshSftp opens the sftp subsystem and carries the protocol.
+//
+// The files are the box's own: the sftp server runs inside the box, so
+// it sees the box's filesystem and the box's permissions.
+func sshSftp(ctx context.Context, client *gossh.Client, opts sshOptions, env *Env) int {
+	ch, reqs, err := client.OpenChannel("session", nil)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box ssh: the session failed: %v\n", err)
+		return ExitError
+	}
+	defer ch.Close()
+	go gossh.DiscardRequests(reqs)
+
+	// The agent is asked for before the subsystem starts, so that the
+	// box knows about it before the transfer begins.
+	if opts.agent {
+		ok, err := ch.SendRequest("auth-agent-req@openssh.com", true, nil)
+		if err != nil || !ok {
+			fmt.Fprintln(env.Stderr, "tnt box ssh: the box refused the ssh agent")
+			return ExitError
+		}
+	}
+
+	ok, err := ch.SendRequest("subsystem", true, gossh.Marshal(subsystemRequest{Subsystem: "sftp"}))
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box ssh: the sftp subsystem failed: %v\n", err)
+		return ExitError
+	}
+	if !ok {
+		fmt.Fprintln(env.Stderr, "tnt box ssh: the box refused the sftp subsystem")
+		return ExitError
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(ch, env.Stdin)
+		_ = ch.CloseWrite()
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(env.Stdout, ch)
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(env.Stderr, ch.Stderr())
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	return ExitOK
+}
+
+// forwardPorts opens a local port and sends what comes to it into the
+// box.
+//
+// The port is a port of the box: the machine dials the box's own
+// address, the same way it does for a published port.
+func forwardPorts(client *gossh.Client, spec string) (net.Listener, error) {
+	parsed, err := ParsePortSpec(spec)
+	if err != nil {
+		return nil, err
+	}
+
+	listener, err := net.Listen("tcp", parsed.Address())
+	if err != nil {
+		return nil, fmt.Errorf("the local port could not be opened: %w", err)
+	}
+
+	go func() {
+		for {
+			local, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer local.Close()
+
+				remote, err := client.Dial("tcp",
+					fmt.Sprintf("127.0.0.1:%d", parsed.RemotePort))
+				if err != nil {
+					return
+				}
+				defer remote.Close()
+
+				relayBytes(local, remote)
+			}()
+		}
+	}()
+
+	return listener, nil
+}
+
+// relayBytes carries bytes in both directions until either side is done.
+func relayBytes(a io.ReadWriteCloser, b io.ReadWriteCloser) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(a, b)
+		_ = a.Close()
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(b, a)
+		_ = b.Close()
+	}()
+
+	wg.Wait()
 }
 
 // bufferedConn reads through the reader the handshake left behind.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -65,6 +66,20 @@ func (s *countingSandbox) SetLimits(int, int) {}
 func (s *countingSandbox) Exec(_ context.Context, box string, spec sandbox.ExecSpec, _ io.Reader, stdout, _ io.Writer) (int, error) {
 	fmt.Fprintf(stdout, "ran %s in %s\n", spec.Command, box)
 	return 0, nil
+}
+
+// Program says where a program is in the box.
+//
+// The stand-in has no programs: the tests that use it do not run any.
+func (s *countingSandbox) Program(context.Context, string, string) (string, error) {
+	return "", sandbox.ErrNoProgram
+}
+
+// AgentSocket makes a socket the box can reach.
+//
+// The stand-in has no box to put a socket in.
+func (s *countingSandbox) AgentSocket(context.Context, string) (net.Listener, string, error) {
+	return nil, "", fmt.Errorf("the stand-in has no socket to give")
 }
 
 // Running says what the machine has running: the boxes it started and
@@ -173,6 +188,16 @@ func (brokenSandbox) SetLimits(int, int) {}
 // Exec fails: the box does not come up, so there is nothing to run in.
 func (brokenSandbox) Exec(context.Context, string, sandbox.ExecSpec, io.Reader, io.Writer, io.Writer) (int, error) {
 	return 0, fmt.Errorf("the box cannot boot: this init gives up")
+}
+
+// Program fails: the box does not come up, so it has nothing.
+func (brokenSandbox) Program(context.Context, string, string) (string, error) {
+	return "", fmt.Errorf("the box cannot boot: this init gives up")
+}
+
+// AgentSocket fails: the box does not come up, so it has nothing.
+func (brokenSandbox) AgentSocket(context.Context, string) (net.Listener, string, error) {
+	return nil, "", fmt.Errorf("the box cannot boot: this init gives up")
 }
 
 // Running says what the machine has running: nothing, because the box

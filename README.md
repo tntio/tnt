@@ -341,7 +341,9 @@ tnt box events <box>               Show what happened to a sandbox, newest first
 tnt box connections <box>         Show who is connected to a sandbox right now.
 tnt box port-forward <box> [L:]R   Forward a local port to a port inside the box.
 tnt box ssh <box> [--stdio] [-- c] Run a command in a box, over SSH. The box
-                                    needs no sshd of its own.
+                                    needs no sshd of its own. --forward,
+                                    --agent, --user and --sftp are there
+                                    too.
 tnt fleet create <name>            Create a fleet. --idle-minutes <n> says
                                     how long its boxes may sit idle;
                                     --cpus and --memory-mib say how big
@@ -1599,6 +1601,58 @@ $ tnt box ssh --print-config          # the ssh configuration to use
 The exit code is the command's own, so a script that runs something in a box
 can see how it ended.
 
+### The session runs as the box's own user
+
+The name on the SSH login says which **user** the session runs as — never
+which box. The box is the tunnel's, and the tunnel is what the platform
+checked; the user is looked up in the box's own `/etc/passwd`, and the
+session gets that user's numbers, that user's shell and that user's home.
+
+```
+$ tnt box ssh web --user alice -- id -un
+alice
+```
+
+Without `--user` the name of the person at the keyboard is used. A box that
+has no such user runs the session as its own default, which is `root` — the
+machine says so in its log rather than running it as somebody else.
+
+**A forwarded port goes into the box.** `--forward` opens a local port and
+sends what comes to it into the box:
+
+```
+$ tnt box ssh web --forward 8080:80
+$ curl http://127.0.0.1:8080/
+```
+
+The port is a port *of the box*: the machine dials the box's own address for
+it, the same way it does for a published port. A service that listens only on
+`127.0.0.1` inside the box is therefore not reachable this way — the same
+limit `tnt box port-forward` has.
+
+**The client's ssh agent can go in.** With `--agent` the box is given a
+socket that leads to the client's own agent:
+
+```
+$ tnt box ssh web --agent
+$ git push          # inside the box, and the agent signs it
+```
+
+The agent is the client's: the client serves it and the machine only carries
+the bytes — the key never reaches the machine or the box.
+
+**sftp is the box's own.** The `sftp` subsystem runs the box's own
+`sftp-server`, inside the box, so the files are the box's files and the
+permissions are the box's permissions. The box needs no `sshd` for it:
+`sftp-server` is a program that is run per session, not a daemon that waits.
+
+```
+$ sftp -o ProxyCommand="tnt box ssh --stdio %h" web.tnthub
+```
+
+The rootfs has to have `sftp-server` in it; a box that has not is told so
+rather than served an empty directory.
+
 **The way in is a publish, like any other.** It is a publish of kind
 `shell` rather than `port`: the session runs in the box, and there is no
 port of it to name.
@@ -1658,6 +1712,13 @@ sends ends the session — it cannot be handed to the process inside the box,
 so the machine says so in its log rather than pretending it was delivered.
 The `Ctrl-C` of a terminal is not a signal request, though: it is a byte, and
 the terminal inside the box does with it what a terminal does.
+
+**The agent's socket has a limit.** A unix socket's path is a fixed-size
+field, and the machine's own path to it is longer than the path inside the
+box. A box whose directory is so long that the machine's path does not fit
+gets a shorter one (`/a.sock` instead of `/run/tnt/agent.sock`); a box whose
+directory is longer still gets no agent, and the session says so in the
+machine's log.
 
 ## ⚠️ Provisional: the wire protocols
 
@@ -1791,6 +1852,10 @@ Flags of one command (`tnt box ssh` only):
 |---|---|
 | `--stdio` | The bytes are piped straight through: the system's own `ssh` does the talking |
 | `--print-config` | Print the ssh configuration that puts the ordinary `ssh` into a box |
+| `--forward [LOCAL:]PORT` | Forward a local port to a port inside the box |
+| `--agent` | Let the client's own ssh agent into the box |
+| `--user <name>` | The user the session runs as inside the box |
+| `--sftp` | The session is the sftp subsystem |
 
 There is no `--local` / `--remote` switch any more: the client always talks
 to a server, and the flags say *which* one. Without them it starts the

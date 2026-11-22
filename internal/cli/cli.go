@@ -168,6 +168,19 @@ type globals struct {
 	// printConfig says the ssh configuration is wanted, not a session.
 	printConfig bool
 
+	// forward says which local port is forwarded into the box.
+	forward    string
+	forwardSet bool
+	// agent says the client's ssh agent is forwarded into the box.
+	agent    bool
+	agentSet bool
+	// user is the name the session runs as inside the box.
+	user    string
+	userSet bool
+	// sftp says the session is the sftp subsystem.
+	sftp    bool
+	sftpSet bool
+
 	rest    []string
 	unknown []string
 	// trailing is what came after the separator.
@@ -282,6 +295,26 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 			g.stdioSet = true
 		case "--print-config":
 			g.printConfig = true
+		case "--forward":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			g.forward = v
+			g.forwardSet = true
+		case "--agent":
+			g.agent = true
+			g.agentSet = true
+		case "--user":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			g.user = v
+			g.userSet = true
+		case "--sftp":
+			g.sftp = true
+			g.sftpSet = true
 		case "--sandbox":
 			v, err := needValue()
 			if err != nil {
@@ -437,12 +470,8 @@ func Run(ctx context.Context, args []string, env *Env) int {
 
 	// The flags that belong to one command are refused everywhere else.
 	// Silently ignoring them would hide a wrong command line.
-	if g.stdioSet && !(group == "box" && len(rest) > 0 && rest[0] == "ssh") {
-		fmt.Fprintln(env.Stderr, "tnt: --stdio belongs to `tnt box ssh`")
-		return ExitUsage
-	}
-	if g.printConfig && !(group == "box" && len(rest) > 0 && rest[0] == "ssh") {
-		fmt.Fprintln(env.Stderr, "tnt: --print-config belongs to `tnt box ssh`")
+	if foreign := foreignFlag(g, group, rest); foreign != "" {
+		fmt.Fprintf(env.Stderr, "tnt: %s belongs to `tnt box ssh`\n", foreign)
 		return ExitUsage
 	}
 
@@ -493,6 +522,34 @@ func unknownCommand(group string, system bool, env *Env) int {
 	fmt.Fprintf(env.Stderr, "tnt: unknown command %q\n", group)
 	topHelp(env.Stderr, system)
 	return ExitUsage
+}
+
+// foreignFlag says which flag was given to a command it does not
+// belong to.
+//
+// The flags of `tnt box ssh` mean nothing anywhere else, and ignoring
+// them would hide a wrong command line.
+func foreignFlag(g *globals, group string, rest []string) string {
+	if group == "box" && len(rest) > 0 && rest[0] == "ssh" {
+		return ""
+	}
+
+	for _, f := range []struct {
+		given bool
+		name  string
+	}{
+		{g.stdioSet, "--stdio"},
+		{g.printConfig, "--print-config"},
+		{g.forwardSet, "--forward"},
+		{g.agentSet, "--agent"},
+		{g.userSet, "--user"},
+		{g.sftpSet, "--sftp"},
+	} {
+		if f.given {
+			return f.name
+		}
+	}
+	return ""
 }
 
 // rejectUnknown reports the first unrecognised flag.

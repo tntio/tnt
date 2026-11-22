@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -187,10 +189,25 @@ type recordingSandbox struct {
 	box  string
 	cmd  string
 	code int
+	// address is where the box's own ports are. It is what the machine
+	// dials for a forwarded port.
+	address string
+	// port is the port the machine last looked for.
+	port int
+	// agent is the path, inside the box, of the client's ssh agent.
+	agent string
 }
 
-func (s *recordingSandbox) Ensure(context.Context, string, int) (string, error) {
-	return "127.0.0.1:1", nil
+func (s *recordingSandbox) Ensure(_ context.Context, _ string, port int) (string, error) {
+	s.mu.Lock()
+	s.port = port
+	address := s.address
+	s.mu.Unlock()
+
+	if address == "" {
+		return "127.0.0.1:1", nil
+	}
+	return address, nil
 }
 
 func (s *recordingSandbox) Start(context.Context, string) error { return nil }
@@ -205,16 +222,54 @@ func (s *recordingSandbox) SetLimits(int, int) {}
 
 func (s *recordingSandbox) Running(context.Context) ([]string, error) { return nil, nil }
 
+// Program says where a program is in the box.
+//
+// The stand-in has the one program a box is asked for most often.
+func (s *recordingSandbox) Program(_ context.Context, _ string, name string) (string, error) {
+	if name == "sftp-server" {
+		return "/usr/lib/ssh/sftp-server", nil
+	}
+	return "", fmt.Errorf("%w: %q", sandbox.ErrNoProgram, name)
+}
+
+// AgentSocket makes a socket the box can reach.
+func (s *recordingSandbox) AgentSocket(_ context.Context, _ string) (net.Listener, string, error) {
+	dir, err := os.MkdirTemp("", "tnt-agent-")
+	if err != nil {
+		return nil, "", err
+	}
+	ln, err := net.Listen("unix", filepath.Join(dir, "agent.sock"))
+	if err != nil {
+		return nil, "", err
+	}
+	return ln, "/run/tnt/agent.sock", nil
+}
+
 // Exec remembers the box and the command, and says what it ran.
 func (s *recordingSandbox) Exec(_ context.Context, box string, spec sandbox.ExecSpec, _ io.Reader, stdout, _ io.Writer) (int, error) {
 	s.mu.Lock()
 	s.box = box
 	s.cmd = spec.Command
+	s.agent = spec.AgentSocket
 	code := s.code
 	s.mu.Unlock()
 
 	fmt.Fprintf(stdout, "ran %s\n", spec.Command)
 	return code, nil
+}
+
+// runPort is the port the machine last looked for in the box.
+func (s *recordingSandbox) runPort() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.port
+}
+
+// runAgent is the path, inside the box, of the client's ssh agent.
+func (s *recordingSandbox) runAgent() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.agent
 }
 
 // runBox is the box the last command ran in.

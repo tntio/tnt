@@ -30,6 +30,12 @@ import (
 	"tnthub.com/tnt/internal/sandbox"
 )
 
+// dialTimeout is how long the machine waits for the box to answer.
+//
+// The box is on the machine's own network, one hop away: it either
+// answers at once or it is not there.
+const dialTimeout = 10 * time.Second
+
 // handOverTimeout is how long a connection waits to be picked up.
 //
 // The endpoint is not busy: it takes a connection as it comes. The
@@ -138,6 +144,18 @@ func (s *Server) Serve(ctx context.Context) error {
 		// A terminal is always given: the client asked for one, and
 		// the box is a machine — it can have one.
 		PtyCallback: func(ssh.Context, ssh.Pty) bool { return true },
+		ChannelHandlers: map[string]ssh.ChannelHandler{
+			// The session channel is the usual one. The other is a
+			// forwarded port: the client wants to reach a port of
+			// the box.
+			"session":      ssh.DefaultSessionHandler,
+			"direct-tcpip": s.forward,
+		},
+		SubsystemHandlers: map[string]ssh.SubsystemHandler{
+			// sftp is a program, not a daemon: it runs inside the
+			// box, so the files are the box's own.
+			"sftp": s.sftp,
+		},
 	}
 	if s.HostKey != nil {
 		srv.AddHostKey(s.HostKey)
@@ -184,6 +202,10 @@ func (s *Server) session(sess ssh.Session) {
 	spec := sandbox.ExecSpec{
 		Command: sess.RawCommand(),
 		Env:     sess.Environ(),
+		// The name on the login says which *user* the session runs as.
+		// It never says which box: the box is the tunnel's, and the
+		// tunnel is what the platform checked.
+		User: sess.User(),
 	}
 	if pty, windows, ok := sess.Pty(); ok {
 		spec.TTY = true
@@ -203,6 +225,12 @@ func (s *Server) session(sess ssh.Session) {
 
 	ctx, cancel := context.WithCancel(sess.Context())
 	defer cancel()
+
+	// The client's ssh agent, if it asked for one: the box gets a
+	// socket, and every connection to it goes back to the client.
+	if ssh.AgentRequested(sess) {
+		s.forwardAgent(ctx, sess, box, &spec)
+	}
 
 	// A signal from the client ends the session. It cannot be handed
 	// to the process inside the box — the runtime's exec has no way of
@@ -246,6 +274,140 @@ func (s *Server) session(sess ssh.Session) {
 func (s *Server) drainWindows(windows <-chan ssh.Window) {
 	for range windows {
 	}
+}
+
+// forward opens a channel into a port of the box.
+//
+// The target is a port *inside the box*: the box's own address, and
+// not the machine's. The client asked for a port from where it sits,
+// and inside the box that is what it means.
+//
+// The port has to be one the box is serving: the machine dials the
+// box's own address, the same way it does for a published port.
+func (s *Server) forward(srv *ssh.Server, conn *gossh.ServerConn, newChan gossh.NewChannel, ctx ssh.Context) {
+	var data struct {
+		DestAddr   string
+		DestPort   uint32
+		OriginAddr string
+		OriginPort uint32
+	}
+	if err := gossh.Unmarshal(newChan.ExtraData(), &data); err != nil {
+		newChan.Reject(gossh.ConnectionFailed, "the forwarding request cannot be read")
+		return
+	}
+
+	box, _ := ctx.Value(boxKey{}).(string)
+	if box == "" {
+		newChan.Reject(gossh.ConnectionFailed, "the connection carries no box")
+		return
+	}
+
+	port := int(data.DestPort)
+	if port < 1 || port > 65535 {
+		newChan.Reject(gossh.ConnectionFailed, "that is not a port")
+		return
+	}
+
+	address, err := s.Sandbox.Ensure(ctx, box, port)
+	if err != nil {
+		newChan.Reject(gossh.ConnectionFailed, err.Error())
+		return
+	}
+
+	local, err := net.DialTimeout("tcp", address, dialTimeout)
+	if err != nil {
+		newChan.Reject(gossh.ConnectionFailed, err.Error())
+		return
+	}
+
+	ch, reqs, err := newChan.Accept()
+	if err != nil {
+		local.Close()
+		return
+	}
+	go gossh.DiscardRequests(reqs)
+
+	relay(ch, local)
+}
+
+// sftp serves the sftp subsystem.
+//
+// The files are the box's own: the sftp server runs *inside* the box,
+// so it sees the box's filesystem, the box's users and the box's
+// permissions. The box needs no sshd for this — sftp-server is a
+// program that is run per session, not a daemon that waits.
+func (s *Server) sftp(sess ssh.Session) {
+	box, _ := sess.Context().Value(boxKey{}).(string)
+	if box == "" {
+		s.logf("a connection arrived without a box")
+		_ = sess.Exit(1)
+		return
+	}
+
+	program, err := s.Sandbox.Program(sess.Context(), box, "sftp-server")
+	if err != nil {
+		s.logf("the box %s has no sftp server: %v", box, err)
+		_ = sess.Exit(1)
+		return
+	}
+
+	spec := sandbox.ExecSpec{
+		// The shell runs the program and gives way to it: the sftp
+		// server owns the session's streams from then on.
+		Command: "exec " + program,
+		User:    sess.User(),
+	}
+
+	ctx, cancel := context.WithCancel(sess.Context())
+	defer cancel()
+
+	code, err := s.Sandbox.Exec(ctx, box, spec, sess, sess, sess.Stderr())
+	if err != nil {
+		s.logf("could not run the sftp server in the box %s: %v", box, err)
+		_ = sess.Exit(255)
+		return
+	}
+	_ = sess.Exit(code)
+}
+
+// forwardAgent gives the box a way to the client's ssh agent.
+//
+// The socket is in the box, so a process inside the box reaches it at
+// the path it is told. Every connection to that socket becomes a
+// channel back to the client, which serves it from the client's own
+// agent.
+//
+// The agent is the client's own: the client asks for it and the client
+// serves it. The machine carries the bytes and nothing else — it never
+// sees a key.
+func (s *Server) forwardAgent(ctx context.Context, sess ssh.Session, box string, spec *sandbox.ExecSpec) {
+	listener, path, err := s.Sandbox.AgentSocket(ctx, box)
+	if err != nil {
+		s.logf("could not make the agent's socket in the box %s: %v", box, err)
+		return
+	}
+
+	spec.AgentSocket = path
+	go ssh.ForwardAgentConnections(listener, sess)
+}
+
+// relay carries bytes in both directions until either side is done.
+func relay(ch gossh.Channel, conn net.Conn) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(ch, conn)
+		_ = ch.CloseWrite()
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(conn, ch)
+		_ = conn.Close()
+	}()
+
+	wg.Wait()
 }
 
 // logf writes one log line, if logging is on.
