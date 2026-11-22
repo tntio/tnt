@@ -32,7 +32,7 @@ func TestListBoxEvents_由新到旧(t *testing.T) {
 		t.Fatalf("ReportState failed: %v", err)
 	}
 
-	code, out = do(t, s, http.MethodGet, "/api/v1/boxes/web/events", token, "")
+	code, out = do(t, s, http.MethodGet, "/api/v1/boxes/"+box+"/events", token, "")
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want 200\nbody: %v", code, out)
 	}
@@ -61,14 +61,15 @@ func TestListBoxEvents_别人的箱子看不到(t *testing.T) {
 	token := newProject(t, s)
 	newFleet(t, s, token, "team")
 
-	code, _ := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create box: status = %d, want 201", code)
 	}
+	box, _ := out["id"].(string)
 
 	// Another account asks about it.
 	other := newProject(t, s)
-	code, _ = do(t, s, http.MethodGet, "/api/v1/boxes/web/events", other, "")
+	code, _ = do(t, s, http.MethodGet, "/api/v1/boxes/"+box+"/events", other, "")
 	if code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", code)
 	}
@@ -91,7 +92,7 @@ func TestListBoxEvents_要几个是几个(t *testing.T) {
 		t.Fatalf("ReportState failed: %v", err)
 	}
 
-	code, out = do(t, s, http.MethodGet, "/api/v1/boxes/web/events?limit=1", token, "")
+	code, out = do(t, s, http.MethodGet, "/api/v1/boxes/"+box+"/events?limit=1", token, "")
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want 200\nbody: %v", code, out)
 	}
@@ -111,12 +112,13 @@ func TestListBoxEvents_不给看的东西不瞎猜(t *testing.T) {
 	token := newProject(t, s)
 	newFleet(t, s, token, "team")
 
-	code, _ := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create box: status = %d, want 201", code)
 	}
+	box, _ := out["id"].(string)
 
-	code, _ = do(t, s, http.MethodGet, "/api/v1/boxes/web/events?limit=lots", token, "")
+	code, _ = do(t, s, http.MethodGet, "/api/v1/boxes/"+box+"/events?limit=lots", token, "")
 	if code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", code)
 	}

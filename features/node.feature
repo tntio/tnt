@@ -28,7 +28,7 @@
     假如 我有一个 project
     当 我执行 "tnt fleet connect --fleet ghost"
     那么 退出码应该是 1
-    并且 错误输出应该包含 does not exist
+    并且 错误输出应该包含 no fleet matches
 
   场景: 机器说得出箱子放在哪
     假如 我有一个 project

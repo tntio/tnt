@@ -18,12 +18,12 @@ func TestRegisterNode_机群只能有一台机器(t *testing.T) {
 	createFleet(t, backend, "team")
 
 	// The first machine keeps its boxes on its own disk.
-	if _, err := backend.RegisterNode(context.Background(), "team", "web-01", false); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 
 	// A second machine with its own disk cannot join.
-	_, err := backend.RegisterNode(context.Background(), "team", "web-02", false)
+	_, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-02", false)
 	if err == nil {
 		t.Fatal("the second machine was let in, but its boxes live on its own disk")
 	}
@@ -33,7 +33,7 @@ func TestRegisterNode_机群只能有一台机器(t *testing.T) {
 	}
 
 	// The fleet still has one machine.
-	nodes, err := backend.ListNodes(context.Background(), "team")
+	nodes, err := backend.ListNodes(context.Background(), fleetIDOf(t, backend, "team"))
 	if err != nil {
 		t.Fatalf("ListNodes failed: %v", err)
 	}
@@ -50,14 +50,14 @@ func TestRegisterNode_共享目录的机器可以入伙(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
 	createFleet(t, backend, "team")
 
-	if _, err := backend.RegisterNode(context.Background(), "team", "web-01", true); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
-	if _, err := backend.RegisterNode(context.Background(), "team", "web-02", true); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-02", true); err != nil {
 		t.Fatalf("the second machine was refused: %v", err)
 	}
 
-	nodes, err := backend.ListNodes(context.Background(), "team")
+	nodes, err := backend.ListNodes(context.Background(), fleetIDOf(t, backend, "team"))
 	if err != nil {
 		t.Fatalf("ListNodes failed: %v", err)
 	}
@@ -76,13 +76,13 @@ func TestRegisterNode_一台不共享就不许第二台(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
 	createFleet(t, backend, "team")
 
-	if _, err := backend.RegisterNode(context.Background(), "team", "web-01", false); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 
 	// The second machine is on JuiceFS, but the first one is not: the
 	// fleet still may not have two machines.
-	_, err := backend.RegisterNode(context.Background(), "team", "web-02", true)
+	_, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-02", true)
 	if err == nil {
 		t.Fatal("the second machine was let in, but the first one keeps its boxes on its own disk")
 	}
@@ -102,11 +102,11 @@ func TestRegisterNode_同一台机器回来不算第二台(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
 	createFleet(t, backend, "team")
 
-	first, err := backend.RegisterNode(context.Background(), "team", "web-01", false)
+	first, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", false)
 	if err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
-	again, err := backend.RegisterNode(context.Background(), "team", "web-01", false)
+	again, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", false)
 	if err != nil {
 		t.Fatalf("the machine could not come back: %v", err)
 	}
@@ -124,12 +124,12 @@ func TestRegisterNode_机群之间互不相干(t *testing.T) {
 	createFleet(t, backend, "team")
 	createFleet(t, backend, "other")
 
-	if _, err := backend.RegisterNode(context.Background(), "team", "web-01", false); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 	// A machine of another fleet may have its own disk: the boxes of
 	// this fleet never go there.
-	if _, err := backend.RegisterNode(context.Background(), "other", "other-01", false); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "other"), "other-01", false); err != nil {
 		t.Fatalf("the machine of the other fleet was refused: %v", err)
 	}
 }
@@ -148,13 +148,13 @@ func TestPlaceBox_箱子不跨机群(t *testing.T) {
 
 	// Two machines of the fleet that holds the box, and one of the
 	// other fleet.
-	if _, err := backend.RegisterNode(context.Background(), "team", "web-01", true); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
-	if _, err := backend.RegisterNode(context.Background(), "team", "web-02", true); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-02", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
-	if _, err := backend.RegisterNode(context.Background(), "other", "other-01", true); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "other"), "other-01", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 
@@ -189,10 +189,10 @@ func TestPlaceBox_换机器了旧机器要放手(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	createFleet(t, backend, "team")
 
-	if _, err := backend.RegisterNode(context.Background(), "team", "web-01", true); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
-	if _, err := backend.RegisterNode(context.Background(), "team", "web-02", true); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-02", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 	box, err := backend.CreateBox(context.Background(), "web")
@@ -229,7 +229,7 @@ func TestPlaceBox_箱子没换机器就不用放手(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	createFleet(t, backend, "team")
 
-	if _, err := backend.RegisterNode(context.Background(), "team", "web-01", true); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 	box, err := backend.CreateBox(context.Background(), "web")

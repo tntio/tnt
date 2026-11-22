@@ -337,6 +337,22 @@ paths:
       operationId: listBoxes
       tags: [boxes]
       summary: The sandboxes the account owns
+      description: |
+        The account's own sandboxes.
+
+        The **scope** says how much of it the caller gets: `owned` (the
+        default) is the sandboxes it owns, and `usable` is the sandboxes it
+        may act on — its own, and the ones in the fleets it may use. The
+        second is the list a client resolves a name against.
+      parameters:
+        - name: scope
+          in: query
+          required: false
+          description: How much of the list the caller gets.
+          schema:
+            type: string
+            enum: [owned, usable]
+            default: owned
       responses:
         "200":
           description: The sandboxes.
@@ -405,13 +421,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
-  /boxes/{name}:
+  /boxes/{id}:
     delete:
       operationId: deleteBox
       tags: [boxes]
       summary: Delete a sandbox
       parameters:
-        - $ref: "#/components/parameters/BoxName"
+        - $ref: "#/components/parameters/BoxID"
       responses:
         "200":
           description: The sandbox is gone.
@@ -428,6 +444,73 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /boxes/{id}/start:
+    post:
+      operationId: startBox
+      tags: [boxes]
+      summary: Start a sandbox by hand
+      description: |
+        A sandbox wakes up when somebody connects to it, and it falls asleep
+        when nobody has been in it for a while. This starts it now.
+
+        The platform puts the sandbox on a machine — the fleet it belongs to,
+        and the least loaded machine in it with room — and tells that machine
+        to boot it. The machine says what happened when it is done, and the
+        sandbox's history says it too.
+
+        A sandbox that is already up stays up: there is nothing to start.
+
+        When no machine has room the sandbox waits, in the
+        `waiting_capacity` state, and the platform puts it on a machine as
+        soon as one has room.
+      parameters:
+        - $ref: "#/components/parameters/BoxID"
+      responses:
+        "200":
+          description: The sandbox, and where it was put.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Box"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: |
+            No machine has room for the sandbox (`waiting_capacity`). It
+            waits, and the platform puts it on a machine as soon as one has
+            room.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /boxes/{id}/stop:
+    post:
+      operationId: stopBox
+      tags: [boxes]
+      summary: Put a sandbox to sleep by hand
+      description: |
+        The container stops and the files are kept: the sandbox is asleep,
+        not gone, and the next start brings it back.
+
+        A sandbox that is already asleep stays asleep: there is nothing to
+        stop.
+      parameters:
+        - $ref: "#/components/parameters/BoxID"
+      responses:
+        "200":
+          description: The sandbox, and its state now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Box"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -516,7 +599,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
-  /fleets/{name}:
+  /fleets/{id}:
     get:
       operationId: getFleet
       tags: [fleets]
@@ -524,7 +607,7 @@ paths:
       description: |
         Administrators only.
       parameters:
-        - $ref: "#/components/parameters/FleetName"
+        - $ref: "#/components/parameters/FleetID"
       responses:
         "200":
           description: The fleet.
@@ -548,12 +631,12 @@ paths:
 
         Public is a property of the fleet, not a membership. It is a PATCH
         on the fleet itself — there is no `join` verb, and no
-        `/fleets/{name}/join` path. The fleet keeps its member list either
+        `/fleets/{id}/join` path. The fleet keeps its member list either
         way.
 
         Administrators only.
       parameters:
-        - $ref: "#/components/parameters/FleetName"
+        - $ref: "#/components/parameters/FleetID"
       requestBody:
         required: true
         content:
@@ -596,7 +679,7 @@ paths:
 
         Administrators only.
       parameters:
-        - $ref: "#/components/parameters/FleetName"
+        - $ref: "#/components/parameters/FleetID"
       responses:
         "200":
           description: The fleet is gone.
@@ -622,7 +705,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
-  /fleets/{name}/members:
+  /fleets/{id}/members:
     get:
       operationId: listMembers
       tags: [fleets]
@@ -633,7 +716,7 @@ paths:
 
         The system project only.
       parameters:
-        - $ref: "#/components/parameters/FleetName"
+        - $ref: "#/components/parameters/FleetID"
       responses:
         "200":
           description: The members.
@@ -664,7 +747,7 @@ paths:
 
         Administrators only.
       parameters:
-        - $ref: "#/components/parameters/FleetName"
+        - $ref: "#/components/parameters/FleetID"
       requestBody:
         required: false
         content:
@@ -696,7 +779,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
-  /fleets/{name}/members/{id}:
+  /fleets/{id}/members/{id}:
     delete:
       operationId: removeMember
       tags: [fleets]
@@ -704,7 +787,7 @@ paths:
       description: |
         Administrators only.
       parameters:
-        - $ref: "#/components/parameters/FleetName"
+        - $ref: "#/components/parameters/FleetID"
         - name: id
           in: path
           required: true
@@ -731,7 +814,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
-  /fleets/{name}/nodes:
+  /fleets/{id}/nodes:
     get:
       operationId: listNodes
       tags: [nodes]
@@ -739,7 +822,7 @@ paths:
       description: |
         Administrators only.
       parameters:
-        - $ref: "#/components/parameters/FleetName"
+        - $ref: "#/components/parameters/FleetID"
       responses:
         "200":
           description: The machines.
@@ -765,7 +848,7 @@ paths:
 
         Administrators only.
       parameters:
-        - $ref: "#/components/parameters/FleetName"
+        - $ref: "#/components/parameters/FleetID"
       requestBody:
         required: true
         content:
@@ -816,7 +899,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
-  /fleets/{name}/nodes/{id}:
+  /fleets/{id}/nodes/{id}:
     delete:
       operationId: removeNode
       tags: [nodes]
@@ -831,7 +914,7 @@ paths:
 
         Administrators only.
       parameters:
-        - $ref: "#/components/parameters/FleetName"
+        - $ref: "#/components/parameters/FleetID"
         - name: id
           in: path
           required: true
@@ -858,7 +941,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
-  /boxes/{name}/events:
+  /boxes/{id}/events:
     get:
       operationId: listBoxEvents
       tags: [boxes]
@@ -872,7 +955,7 @@ paths:
 
         They are the project's: a box that is not yours is not there.
       parameters:
-        - $ref: "#/components/parameters/BoxName"
+        - $ref: "#/components/parameters/BoxID"
         - name: limit
           in: query
           required: false
@@ -896,7 +979,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
-  /boxes/{name}/connections:
+  /boxes/{id}/connections:
     get:
       operationId: listBoxConnections
       tags: [boxes]
@@ -924,7 +1007,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
-  /boxes/{name}/publishes:
+  /boxes/{id}/publishes:
     get:
       operationId: listPublishes
       tags: [publishes]
@@ -933,7 +1016,7 @@ paths:
         A publish is one client's way in, so the list is per account: two
         clients asking for the same port hold two publishes.
       parameters:
-        - $ref: "#/components/parameters/BoxName"
+        - $ref: "#/components/parameters/BoxID"
       responses:
         "200":
           description: The open publishes.
@@ -966,7 +1049,7 @@ paths:
         The platform only answers once the machine has the port published:
         a name that leads nowhere is worse than no name at all.
       parameters:
-        - $ref: "#/components/parameters/BoxName"
+        - $ref: "#/components/parameters/BoxID"
       requestBody:
         required: true
         content:
@@ -1012,7 +1095,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
-  /boxes/{name}/publishes/{id}:
+  /boxes/{id}/publishes/{id}:
     delete:
       operationId: deletePublish
       tags: [publishes]
@@ -1022,7 +1105,7 @@ paths:
         it. Only the account that opened the publish may close it, and the
         box in the path has to be the one it opens.
       parameters:
-        - $ref: "#/components/parameters/BoxName"
+        - $ref: "#/components/parameters/BoxID"
         - name: id
           in: path
           required: true
@@ -1115,23 +1198,31 @@ components:
         type: string
       example: prj_42N2UBNA52E7W
 
-    BoxName:
-      name: name
+    BoxID:
+      name: id
       in: path
       required: true
-      description: The sandbox's name.
-      schema:
-        type: string
-      example: web
+      description: |
+        The sandbox's id.
 
-    FleetName:
-      name: name
-      in: path
-      required: true
-      description: The fleet's name.
+        The API takes ids: a person may type a name, and the client
+        works out which sandbox they meant before it sends anything.
       schema:
         type: string
-      example: team
+      example: box_04bf35178985
+
+    FleetID:
+      name: id
+      in: path
+      required: true
+      description: |
+        The fleet's id.
+
+        The API takes ids: a person may type a name, and the client
+        works out which fleet they meant before it sends anything.
+      schema:
+        type: string
+      example: flt_25671f528c0a
 
   responses:
     Unauthenticated:
@@ -1404,7 +1495,7 @@ components:
           type: boolean
           description: |
             Whether everybody may use the fleet. It is a property of the
-            fleet, changed with `PATCH /fleets/{name}`.
+            fleet, changed with `PATCH /fleets/{id}`.
         members:
           type: integer
           description: How many accounts are on the fleet's member list.

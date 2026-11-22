@@ -19,7 +19,7 @@ import (
 // The name is per publish, not per box: two clients asking for the same
 // port get two names, and one of them going away does not take the other
 // one with it.
-func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName string) {
+func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxID string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
@@ -54,10 +54,10 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 	// A box that has nowhere to go waits for capacity: the client is
 	// told at once, and the platform puts the box on a machine as soon
 	// as one has room.
-	box, found := s.store.BoxByProject(project.ID, boxName)
+	box, found := s.ownBox(project, boxID)
 	if !found {
 		writeError(r, w, http.StatusNotFound, "box_not_found",
-			fmt.Sprintf("box %q does not exist", boxName))
+			fmt.Sprintf("box %q does not exist", boxID))
 		return
 	}
 	placed, machine, left, err := s.store.PlaceBox(box.ID)
@@ -79,7 +79,7 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 	}
 
 	backend := store.NewBackend(s.store, project.ID)
-	publish, err := backend.CreatePublish(r.Context(), boxName, body.Port)
+	publish, err := backend.CreatePublish(r.Context(), boxID, body.Port)
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -103,7 +103,7 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 	// The machine may not be there after all. The box waits for a
 	// machine then, and the client is told at once rather than waiting
 	// for one that may never come back.
-	if err := s.hub.Assign(machine.ID, publish.ID, publish.Box, boxName, publish.Port); err != nil {
+	if err := s.hub.Assign(machine.ID, publish.ID, publish.Box, box.Name, publish.Port); err != nil {
 		backend.DeletePublish(r.Context(), publish.ID)
 		if fault, ok := api.AsFault(err); ok && fault.Code == api.CodeWaitingCapacity {
 			if err := s.store.WaitForCapacity(placed.ID,
@@ -118,7 +118,7 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 	writeJSON(w, http.StatusCreated, api.Publish{
 		ID:      publish.ID,
 		Host:    store.PublishName(publish.ID),
-		Box:     boxName,
+		Box:     box.Name,
 		Port:    publish.Port,
 		Gateway: s.hub.gateway(),
 		State:   api.PublishReady,
@@ -129,7 +129,7 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 //
 // A publish is one client's way in, so the list is the account's own: two
 // clients asking for the same port hold two publishes.
-func (s *Server) listPublishes(w http.ResponseWriter, r *http.Request, boxName string) {
+func (s *Server) listPublishes(w http.ResponseWriter, r *http.Request, boxID string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
@@ -137,7 +137,7 @@ func (s *Server) listPublishes(w http.ResponseWriter, r *http.Request, boxName s
 	noteProject(r, project)
 
 	backend := store.NewBackend(s.store, project.ID)
-	publishes, err := backend.ListPublishes(r.Context(), boxName)
+	publishes, err := backend.ListPublishes(r.Context(), boxID)
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -158,17 +158,17 @@ func (s *Server) listPublishes(w http.ResponseWriter, r *http.Request, boxName s
 // The box is part of the path, so it has to be the box the publish
 // actually opens: a publish id does not become a way into a different box
 // by naming it under that box.
-func (s *Server) deletePublish(w http.ResponseWriter, r *http.Request, boxName, id string) {
+func (s *Server) deletePublish(w http.ResponseWriter, r *http.Request, boxID, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
 	noteProject(r, project)
 
-	box, ok := s.store.BoxByProject(project.ID, boxName)
+	box, ok := s.ownBox(project, boxID)
 	if !ok {
 		writeError(r, w, http.StatusNotFound, "box_not_found",
-			fmt.Sprintf("box %q does not exist", boxName))
+			fmt.Sprintf("box %q does not exist", boxID))
 		return
 	}
 
@@ -176,7 +176,7 @@ func (s *Server) deletePublish(w http.ResponseWriter, r *http.Request, boxName, 
 	publish, found := s.store.FindPublish(id)
 	if !found || publish.Project != project.ID || publish.Box != box.ID {
 		writeError(r, w, http.StatusNotFound, "publish_not_found",
-			fmt.Sprintf("there is no publish with that id on box %q", boxName))
+			fmt.Sprintf("there is no publish with that id on box %q", boxID))
 		return
 	}
 

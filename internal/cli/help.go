@@ -73,6 +73,8 @@ var helpTopics = map[string]helpKind{
 	"box create":       helpOfLeaf,
 	"box list":         helpOfLeaf,
 	"box delete":       helpOfLeaf,
+	"box start":        helpOfLeaf,
+	"box stop":         helpOfLeaf,
 	"box events":       helpOfLeaf,
 	"box connections":  helpOfLeaf,
 	"box port-forward": helpOfLeaf,
@@ -199,9 +201,24 @@ Flags:
   --output <text|json>   Output format (default text)
   --json                 Shorthand for --output json`)
 	case "box delete":
-		writeHelp(w, "tnt box delete", "Delete a sandbox.", `  tnt box delete <box-name>
+		writeHelp(w, "tnt box delete", "Delete a sandbox.", `  tnt box delete <box>
 
 The box's files are removed with it. The machine stops its container.`)
+	case "box start":
+		writeHelp(w, "tnt box start", "Start a sandbox by hand.", `  tnt box start <box>
+
+A box wakes up when somebody connects to it. This starts it now: the
+platform puts it on a machine and tells that machine to boot it. The box
+stays up until it is stopped, or until it falls asleep on its own.
+
+The box may be named by its id or by its name.`)
+	case "box stop":
+		writeHelp(w, "tnt box stop", "Put a sandbox to sleep by hand.", `  tnt box stop <box>
+
+The container stops and the files are kept: the box is asleep, not gone,
+and the next start brings it back.
+
+The box may be named by its id or by its name.`)
 	case "box events":
 		writeHelp(w, "tnt box events", "Show what happened to a sandbox, newest first.", `  tnt box events <box-name>
 
@@ -304,7 +321,7 @@ Usage:
 
 Commands:
   tnt project   Projects: create, list, use, current, rotate, forget, delete
-  tnt box       Sandboxes: create, list, delete, events, connections, port-forward
+  tnt box       Sandboxes: create, list, delete, start, stop, events, connections
   tnt server    Serve the platform API locally
   tnt gateway   Serve the box gateway locally
   tnt version   Print the version
@@ -355,13 +372,18 @@ Usage:
 Commands:
   tnt box create <box-name>              Create a sandbox
   tnt box list                           List the sandboxes you own
-  tnt box delete <box-name>              Delete a sandbox
-  tnt box events <box-name>              Show what happened to a sandbox
-  tnt box connections <box-name>         Show who is connected right now
+  tnt box delete <box>                   Delete a sandbox
+  tnt box start <box>                    Start a sandbox by hand
+  tnt box stop <box>                     Put a sandbox to sleep by hand
+  tnt box events <box>                   Show what happened to a sandbox
+  tnt box connections <box>              Show who is connected right now
   tnt box port-forward <box> [L:]R       Forward a local port to a port in the box
   tnt box ssh-proxy <box> [port]         Proxy SSH into the box (for sshd)
 
 The platform picks the fleet and the machine: a box does not name either.
+
+A box may be named by its id or by its name. An id always wins; a name
+has to be the name of exactly one box.
 `)
 }
 

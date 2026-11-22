@@ -17,7 +17,7 @@ func setupPublish(t *testing.T) *Backend {
 	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
-	if _, err := backend.RegisterNode(context.Background(), "team", "web-01", false); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 	if _, err := backend.CreateBox(context.Background(), "web"); err != nil {
@@ -29,7 +29,7 @@ func setupPublish(t *testing.T) *Backend {
 func TestCreatePublish_记下箱子和端口(t *testing.T) {
 	backend := setupPublish(t)
 
-	publish, err := backend.CreatePublish(context.Background(), "web", 22)
+	publish, err := backend.CreatePublish(context.Background(), boxIDOf(t, backend, "web"), 22)
 	if err != nil {
 		t.Fatalf("CreatePublish failed: %v", err)
 	}
@@ -65,11 +65,11 @@ func TestCreatePublish_每一条都有自己的名字(t *testing.T) {
 	backend := setupPublish(t)
 	ctx := context.Background()
 
-	first, err := backend.CreatePublish(ctx, "web", 22)
+	first, err := backend.CreatePublish(ctx, boxIDOf(t, backend, "web"), 22)
 	if err != nil {
 		t.Fatalf("CreatePublish failed: %v", err)
 	}
-	second, err := backend.CreatePublish(ctx, "web", 22)
+	second, err := backend.CreatePublish(ctx, boxIDOf(t, backend, "web"), 22)
 	if err != nil {
 		t.Fatalf("CreatePublish failed: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestCreatePublish_每一条都有自己的名字(t *testing.T) {
 func TestCreatePublish_箱子不存在(t *testing.T) {
 	backend := setupPublish(t)
 
-	_, err := backend.CreatePublish(context.Background(), "ghost", 22)
+	_, err := backend.CreatePublish(context.Background(), "box_ghost", 22)
 	if err == nil {
 		t.Fatal("publishing a box that does not exist should have failed")
 	}
@@ -105,7 +105,7 @@ func TestCreatePublish_端口不合法(t *testing.T) {
 	backend := setupPublish(t)
 
 	for _, port := range []int{0, -1, 65536} {
-		_, err := backend.CreatePublish(context.Background(), "web", port)
+		_, err := backend.CreatePublish(context.Background(), boxIDOf(t, backend, "web"), port)
 		if err == nil {
 			t.Errorf("port %d should have been refused", port)
 			continue
@@ -120,13 +120,13 @@ func TestDeletePublish_只有主人能删(t *testing.T) {
 	backend := setupPublish(t)
 	ctx := context.Background()
 
-	publish, err := backend.CreatePublish(ctx, "web", 22)
+	publish, err := backend.CreatePublish(ctx, boxIDOf(t, backend, "web"), 22)
 	if err != nil {
 		t.Fatalf("CreatePublish failed: %v", err)
 	}
 
 	other := backendFor(t, backend.store, "tok_other")
-	if _, err := other.CreatePublish(ctx, "web", 22); err == nil {
+	if _, err := other.CreatePublish(ctx, boxIDOf(t, backend, "web"), 22); err == nil {
 		t.Fatal("another project should not be able to publish my box")
 	}
 
@@ -143,7 +143,7 @@ func TestDeletePublish_删掉就查不到了(t *testing.T) {
 	backend := setupPublish(t)
 	ctx := context.Background()
 
-	publish, err := backend.CreatePublish(ctx, "web", 22)
+	publish, err := backend.CreatePublish(ctx, boxIDOf(t, backend, "web"), 22)
 	if err != nil {
 		t.Fatalf("CreatePublish failed: %v", err)
 	}
@@ -166,16 +166,16 @@ func TestListPublishes_只列这个箱子的(t *testing.T) {
 	backend := setupPublish(t)
 	ctx := context.Background()
 
-	port80, err := backend.CreatePublish(ctx, "web", 80)
+	port80, err := backend.CreatePublish(ctx, boxIDOf(t, backend, "web"), 80)
 	if err != nil {
 		t.Fatalf("CreatePublish failed: %v", err)
 	}
-	port22, err := backend.CreatePublish(ctx, "web", 22)
+	port22, err := backend.CreatePublish(ctx, boxIDOf(t, backend, "web"), 22)
 	if err != nil {
 		t.Fatalf("CreatePublish failed: %v", err)
 	}
 
-	publishes, err := backend.ListPublishes(ctx, "web")
+	publishes, err := backend.ListPublishes(ctx, boxIDOf(t, backend, "web"))
 	if err != nil {
 		t.Fatalf("ListPublishes failed: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestListPublishes_只列这个箱子的(t *testing.T) {
 func TestListPublishes_箱子不存在(t *testing.T) {
 	backend := setupPublish(t)
 
-	_, err := backend.ListPublishes(context.Background(), "ghost")
+	_, err := backend.ListPublishes(context.Background(), "box_ghost")
 	if err == nil {
 		t.Fatal("listing publishes of a box that does not exist should have failed")
 	}
@@ -207,12 +207,12 @@ func TestDeleteBox_箱子没了入口也没了(t *testing.T) {
 	backend := setupPublish(t)
 	ctx := context.Background()
 
-	publish, err := backend.CreatePublish(ctx, "web", 22)
+	publish, err := backend.CreatePublish(ctx, boxIDOf(t, backend, "web"), 22)
 	if err != nil {
 		t.Fatalf("CreatePublish failed: %v", err)
 	}
 
-	deleted, gone, err := backend.DeleteBox(ctx, "web")
+	deleted, gone, err := backend.DeleteBox(ctx, boxIDOf(t, backend, "web"))
 	if err != nil {
 		t.Fatalf("DeleteBox failed: %v", err)
 	}

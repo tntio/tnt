@@ -194,7 +194,7 @@ func fleetDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 	if len(args) != 1 {
-		fmt.Fprintln(env.Stderr, "tnt fleet delete: expected exactly one fleet name")
+		fmt.Fprintln(env.Stderr, "tnt fleet delete: expected exactly one fleet")
 		return ExitUsage
 	}
 
@@ -205,15 +205,21 @@ func fleetDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	defer conn.close()
 
-	if err := conn.client.DeleteFleet(ctx, args[0]); err != nil {
+	fleet, err := resolveFleet(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt fleet delete", err)
+		return ExitError
+	}
+
+	if err := conn.client.DeleteFleet(ctx, fleet.ID); err != nil {
 		reportAPIError(env, "tnt fleet delete", err)
 		return ExitError
 	}
 
 	if g.output == "json" {
-		return reportJSON(env, map[string]any{"deleted": args[0]})
+		return reportJSON(env, map[string]any{"deleted": fleet.ID, "name": fleet.Name})
 	}
-	fmt.Fprintf(env.Stdout, "Fleet %s deleted\n", args[0])
+	fmt.Fprintf(env.Stdout, "Fleet %s deleted\n", fleet.Name)
 	return ExitOK
 }
 
@@ -232,7 +238,7 @@ func fleetJoin(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 	if len(args) != 1 {
-		fmt.Fprintln(env.Stderr, "tnt fleet join: expected exactly one fleet name")
+		fmt.Fprintln(env.Stderr, "tnt fleet join: expected exactly one fleet")
 		return ExitUsage
 	}
 
@@ -243,17 +249,23 @@ func fleetJoin(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	defer conn.close()
 
+	fleet, err := resolveFleet(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt fleet join", err)
+		return ExitError
+	}
+
 	// Joining is adding yourself to the fleet's member list: a member of
 	// the collection, not a verb.
-	fleet, err := conn.client.AddFleetMember(ctx, args[0], "")
+	joined, err := conn.client.AddFleetMember(ctx, fleet.ID, "")
 	if err != nil {
 		reportAPIError(env, "tnt fleet join", err)
 		return ExitError
 	}
 
 	if g.output == "json" {
-		return reportJSON(env, fleet)
+		return reportJSON(env, joined)
 	}
-	fmt.Fprintf(env.Stdout, "Joined fleet %s (id=%s)\n", fleet.Name, fleet.ID)
+	fmt.Fprintf(env.Stdout, "Joined fleet %s (id=%s)\n", joined.Name, joined.ID)
 	return ExitOK
 }

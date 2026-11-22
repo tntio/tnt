@@ -55,7 +55,7 @@ func fleetConnect(ctx context.Context, g *globals, args []string, env *Env) int 
 	dir := fleetDir(g)
 	shared := node.SharedDir(dir)
 
-	registered, err := conn.client.RegisterNode(ctx, fleet.Name, host, shared)
+	registered, err := conn.client.RegisterNode(ctx, fleet.ID, host, shared)
 	if err != nil {
 		reportAPIError(env, "tnt fleet connect", err)
 		if api.ErrorCode(err) == api.CodeFleetMachineConflict {
@@ -69,6 +69,7 @@ func fleetConnect(ctx context.Context, g *globals, args []string, env *Env) int 
 	if err := node.SaveConfig(env.nodePath(), &node.Config{
 		NodeID:   registered.ID,
 		Fleet:    fleet.Name,
+		FleetID:  fleet.ID,
 		Host:     host,
 		Endpoint: conn.endpoint,
 		FleetDir: dir,
@@ -129,7 +130,20 @@ func fleetDisconnect(ctx context.Context, g *globals, args []string, env *Env) i
 		fmt.Fprintln(env.Stderr, "tnt fleet disconnect: the node file has no node id — run `tnt fleet connect` again")
 		return ExitError
 	}
-	if err := conn.client.RemoveNode(ctx, cfg.Fleet, cfg.NodeID); err != nil {
+
+	// The fleet is named by its id. An older node file has only the
+	// name, and the fleet is looked up by it.
+	fleetID := cfg.FleetID
+	if fleetID == "" {
+		fleet, err := resolveFleet(ctx, conn.client, cfg.Fleet)
+		if err != nil {
+			reportAPIError(env, "tnt fleet disconnect", err)
+			return ExitError
+		}
+		fleetID = fleet.ID
+	}
+
+	if err := conn.client.RemoveNode(ctx, fleetID, cfg.NodeID); err != nil {
 		reportAPIError(env, "tnt fleet disconnect", err)
 		return ExitError
 	}
@@ -326,9 +340,9 @@ func machineMemoryMiB() int {
 
 // nodeFleet decides which fleet the node serves.
 //
-// An explicit --fleet wins. Otherwise the node serves the one fleet the
-// account owns or joined — and refuses to guess when there is more than
-// one.
+// An explicit --fleet wins, and it may be the fleet's name or its id.
+// Otherwise the node serves the one fleet the account owns or joined —
+// and refuses to guess when there is more than one.
 func nodeFleet(ctx context.Context, client *api.Client, requested string) (*api.Fleet, error) {
 	fleets, err := client.ListFleets(ctx)
 	if err != nil {
@@ -336,12 +350,20 @@ func nodeFleet(ctx context.Context, client *api.Client, requested string) (*api.
 	}
 
 	if requested != "" {
+		candidates := make([]api.Identity, 0, len(fleets))
+		for _, f := range fleets {
+			candidates = append(candidates, api.Identity{ID: f.ID, Name: f.Name})
+		}
+		found, err := api.Resolve(requested, candidates)
+		if err != nil {
+			return nil, identityError("fleet", "fleets", requested, err)
+		}
 		for i := range fleets {
-			if fleets[i].Name == requested {
+			if fleets[i].ID == found.ID {
 				return &fleets[i], nil
 			}
 		}
-		return nil, fmt.Errorf("fleet %q does not exist", requested)
+		return nil, fmt.Errorf("no fleet matches %q", requested)
 	}
 
 	// A machine serves a fleet the account is a member of. An

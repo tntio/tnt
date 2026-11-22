@@ -191,7 +191,7 @@ func TestReconciler_有房间了箱子就上位(t *testing.T) {
 	}
 
 	// A box is deleted: the machine has room.
-	if _, _, err := backend.DeleteBox(context.Background(), "box-0"); err != nil {
+	if _, _, err := backend.DeleteBox(context.Background(), boxes[0].ID); err != nil {
 		t.Fatalf("DeleteBox failed: %v", err)
 	}
 

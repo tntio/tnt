@@ -126,6 +126,27 @@ func (c *Client) ListBoxes(ctx context.Context) ([]Box, error) {
 	return boxes, nil
 }
 
+// ListUsableBoxes returns the boxes the caller may act on.
+//
+// It is the list a client resolves a name against: the caller's own
+// boxes, and the boxes in the fleets the caller may use — a fleet is a
+// shared place, and the accounts that may use it may act on the boxes in
+// it.
+//
+// A box may be in both halves of the list; it comes back once.
+func (c *Client) ListUsableBoxes(ctx context.Context) ([]Box, error) {
+	var raw json.RawMessage
+	if err := c.do(ctx, http.MethodGet, pathListBoxes+"?scope=usable", nil, &raw); err != nil {
+		return nil, err
+	}
+
+	boxes, err := decodeBoxes(raw)
+	if err != nil {
+		return nil, err
+	}
+	return boxes, nil
+}
+
 // decodeBoxes reads a list of boxes out of a platform response.
 func decodeBoxes(raw json.RawMessage) ([]Box, error) {
 	trimmed := strings.TrimSpace(string(raw))
@@ -183,15 +204,42 @@ func (c *Client) CreateBox(ctx context.Context, name string) (*Box, error) {
 //
 // The project may always delete its own box. Everybody else needs access
 // to the fleet the box lives in.
-func (c *Client) DeleteBox(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodDelete, fmt.Sprintf(pathDeleteBox, url.PathEscape(name)), nil, nil)
+//
+// The box is named by its id.
+func (c *Client) DeleteBox(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, fmt.Sprintf(pathDeleteBox, url.PathEscape(id)), nil, nil)
+}
+
+// StartBox starts a sandbox by hand.
+//
+// The platform puts the box on a machine — it may have been asleep, or
+// waiting for room — and tells the machine to boot it. The answer is the
+// box as the platform sees it now.
+func (c *Client) StartBox(ctx context.Context, id string) (*Box, error) {
+	var b Box
+	if err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathBoxStart, url.PathEscape(id)), nil, &b); err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+// StopBox puts a sandbox to sleep by hand.
+//
+// The machine stops the container and keeps the files: the box is asleep,
+// not gone, and the next start brings it back.
+func (c *Client) StopBox(ctx context.Context, id string) (*Box, error) {
+	var b Box
+	if err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathBoxStop, url.PathEscape(id)), nil, &b); err != nil {
+		return nil, err
+	}
+	return &b, nil
 }
 
 // ListEvents returns what happened to a box, the newest first.
 //
 // A limit of zero or less asks for the platform's own default.
-func (c *Client) ListEvents(ctx context.Context, box string, limit int) ([]Event, error) {
-	path := fmt.Sprintf(pathBoxEvents, url.PathEscape(box))
+func (c *Client) ListEvents(ctx context.Context, boxID string, limit int) ([]Event, error) {
+	path := fmt.Sprintf(pathBoxEvents, url.PathEscape(boxID))
 	if limit > 0 {
 		path = fmt.Sprintf("%s?limit=%d", path, limit)
 	}
@@ -212,8 +260,8 @@ func (c *Client) ListEvents(ctx context.Context, box string, limit int) ([]Event
 //
 // A connection is a client that is in the box right now: the gateway
 // writes them down as the clients arrive and go.
-func (c *Client) ListConnections(ctx context.Context, box string) ([]Connection, error) {
-	path := fmt.Sprintf(pathBoxConnections, url.PathEscape(box))
+func (c *Client) ListConnections(ctx context.Context, boxID string) ([]Connection, error) {
+	path := fmt.Sprintf(pathBoxConnections, url.PathEscape(boxID))
 
 	var raw json.RawMessage
 	if err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {

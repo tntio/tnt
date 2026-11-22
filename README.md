@@ -215,26 +215,34 @@ The endpoints it serves:
 | `DELETE` | `/api/v1/projects/{id}` | Delete a project |
 | `POST` | `/api/v1/projects/{id}/certificates` | Trade the project for a client certificate |
 | `DELETE` | `/api/v1/projects/{id}/certificates` | Revoke every certificate the project holds |
-| `GET` | `/api/v1/boxes` | The boxes the project owns |
+| `GET` | `/api/v1/boxes` | The boxes the project owns (`?scope=usable` for the ones it may act on) |
 | `POST` | `/api/v1/boxes` | Create a box |
-| `DELETE` | `/api/v1/boxes/<name>` | Delete a box |
-| `GET` | `/api/v1/boxes/<name>/events` | What happened to a box, newest first |
-| `GET` | `/api/v1/boxes/<name>/publishes` | The open publishes on a box |
-| `POST` | `/api/v1/boxes/<name>/publishes` | Open a way into a port of a box |
-| `DELETE` | `/api/v1/boxes/<name>/publishes/<id>` | Close a publish |
+| `DELETE` | `/api/v1/boxes/<id>` | Delete a box |
+| `POST` | `/api/v1/boxes/<id>/start` | Start a box by hand |
+| `POST` | `/api/v1/boxes/<id>/stop` | Put a box to sleep by hand |
+| `GET` | `/api/v1/boxes/<id>/events` | What happened to a box, newest first |
+| `GET` | `/api/v1/boxes/<id>/connections` | Who is connected to a box right now |
+| `GET` | `/api/v1/boxes/<id>/publishes` | The open publishes on a box |
+| `POST` | `/api/v1/boxes/<id>/publishes` | Open a way into a port of a box |
+| `DELETE` | `/api/v1/boxes/<id>/publishes/<id>` | Close a publish |
 | `GET` | `/api/v1/fleets` | The fleets the account can see |
 | `POST` | `/api/v1/fleets` | Create a fleet |
-| `GET` | `/api/v1/fleets/<name>` | One fleet |
-| `PATCH` | `/api/v1/fleets/<name>` | Change its properties (today: `public`) |
-| `DELETE` | `/api/v1/fleets/<name>` | Delete a fleet |
-| `GET` | `/api/v1/fleets/<name>/members` | The accounts on its member list |
-| `POST` | `/api/v1/fleets/<name>/members` | Put an account on the list (empty = you) |
-| `DELETE` | `/api/v1/fleets/<name>/members/<id>` | Take an account off the list |
-| `GET` | `/api/v1/fleets/<name>/nodes` | The machines serving the fleet |
-| `POST` | `/api/v1/fleets/<name>/nodes` | Register this machine as a node |
-| `DELETE` | `/api/v1/fleets/<name>/nodes/<id>` | Take a machine out of the fleet |
+| `GET` | `/api/v1/fleets/<id>` | One fleet |
+| `PATCH` | `/api/v1/fleets/<id>` | Change its properties (today: `public`) |
+| `DELETE` | `/api/v1/fleets/<id>` | Delete a fleet |
+| `GET` | `/api/v1/fleets/<id>/members` | The accounts on its member list |
+| `POST` | `/api/v1/fleets/<id>/members` | Put an account on the list (empty = you) |
+| `DELETE` | `/api/v1/fleets/<id>/members/<id>` | Take an account off the list |
+| `GET` | `/api/v1/fleets/<id>/nodes` | The machines serving the fleet |
+| `POST` | `/api/v1/fleets/<id>/nodes` | Register this machine as a node |
+| `DELETE` | `/api/v1/fleets/<id>/nodes/<id>` | Take a machine out of the fleet |
 | `GET` | `/api/v1/nodes/connect` | The machine's control channel (WebSocket) |
 | `GET` | `/healthz` | Liveness check |
+
+The API takes **ids**, never names: an id is the one thing that cannot be
+ambiguous. A person may type a name — the client works out which box they
+meant and sends the id (see
+[Naming a thing](#naming-a-thing-id-or-name)).
 
 The whole contract — request bodies, answers, error codes — is written
 down in [`api/openapi.yaml`](api/openapi.yaml), and a test keeps that file
@@ -325,6 +333,8 @@ tnt project delete <name>          Delete a project from the platform.
 tnt box create <box>                Create a sandbox (the platform picks the fleet).
 tnt box list                       List the sandboxes you own.
 tnt box delete <box>               Delete a sandbox.
+tnt box start <box>                Start a sandbox by hand.
+tnt box stop <box>                 Put a sandbox to sleep by hand.
 tnt box events <box>               Show what happened to a sandbox, newest first.
 tnt box connections <box>         Show who is connected to a sandbox right now.
 tnt box port-forward <box> [L:]R   Forward a local port to a port inside the box.
@@ -364,6 +374,37 @@ The `tnt fleet …` commands are for **the system project** — see
 in the dispatch: `tnt fleet` answers `unknown command`, like a command this
 build does not have. The platform refuses the underlying requests with
 `system_required` regardless of who is asking.
+
+### Naming a thing: id or name
+
+Every command that names a thing takes an **identity**: the thing's id or
+its name, whichever the person has in front of them. `tnt box events web`
+and `tnt box events box_8850a22948ac` mean the same thing.
+
+The client works out which it is, and it works it out the same way every
+time:
+
+1. **An id wins.** It is unique by construction, and an id that was
+   pasted in always means the thing it was copied from.
+2. **Then a name — but only when exactly one thing carries it.** Two
+   projects may both own a box called `web`, and a name that two things
+   carry is not a name of anything.
+3. **A name that two things carry is an error.** The client says which
+   things, and the person says which one they meant:
+
+   ```
+   $ tnt box delete web
+   tnt box delete: "web" names 2 boxes (box_8850a22948ac, box_36f92eda78aa) — use the id
+   ```
+
+The identity is resolved **on the client**: the platform's API takes ids,
+because an id is the one thing that cannot be ambiguous. The client asks
+the platform what it may act on, picks the one thing the identity names,
+and sends its id.
+
+The boxes it looks at are the ones the caller may act on: its own, and the
+ones in the fleets it may use — a fleet is a shared place, and the
+accounts that may use it may act on the boxes in it.
 
 `tnt box list` prints a table, the way kubectl does:
 
@@ -1150,6 +1191,47 @@ each box gets 2 CPUs and 1024 MiB
 
 The machine tells the runtime, so a box of that fleet really is limited
 to that much of the machine. Zero means the runtime's own default.
+
+### Starting and stopping a box by hand
+
+A box wakes up when somebody connects to it, and it falls asleep when
+nobody has been in it for a while. Both of those can be done by hand too:
+
+```
+$ tnt box stop web
+Box web stopped (id=box_1e0d89508cfb, state=suspend)
+
+$ tnt box start web
+Box web started (id=box_1e0d89508cfb, state=running)
+```
+
+**Stopping** puts the box to sleep: the machine stops the container and
+keeps the files. The box is asleep, not gone — the next start brings it
+back, exactly as a connection would.
+
+**Starting** puts the box on a machine — the fleet it belongs to, and the
+least loaded machine in it that has room — and tells that machine to boot
+it. The machine says what happened when it is done, and the box's history
+says it too:
+
+```
+$ tnt box events web
+WHEN                 KIND     MESSAGE
+2026-11-21T20:11:02Z running  the box was started by hand
+2026-11-21T20:09:41Z suspend  the box was put to sleep by hand
+```
+
+When no machine has room, the box waits in `waiting_capacity` and the
+platform puts it on a machine as soon as one has room — the same as when
+a client asks for it.
+
+Asking for a box that is already up — or already asleep — is not a
+mistake, it just says so:
+
+```
+$ tnt box start web
+Box web is already running (id=box_1e0d89508cfb, state=running)
+```
 
 ### A box that is not running comes back
 

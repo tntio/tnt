@@ -44,6 +44,46 @@ func backendFor(t *testing.T, st *Store, name string) *Backend {
 	return NewBackend(st, ensureProject(t, st, name).ID)
 }
 
+// fleetIDOf is the id of the fleet with that name.
+//
+// The API takes a fleet by its id; the tests talk about fleets by name,
+// so they look the id up before they use it.
+func fleetIDOf(t *testing.T, b *Backend, name string) string {
+	t.Helper()
+
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	for _, fleet := range b.store.data.Fleets {
+		if fleet.Name == name {
+			return fleet.ID
+		}
+	}
+	t.Fatalf("there is no fleet named %q", name)
+	return ""
+}
+
+// boxIDOf is the id of the box with that name.
+//
+// The API takes a box by its id; the tests talk about boxes by name, so
+// they look the id up before they use it.
+func boxIDOf(t *testing.T, b *Backend, name string) string {
+	t.Helper()
+
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	for _, box := range b.store.data.Boxes {
+		if box.Name == name && box.Project == b.project {
+			return box.ID
+		}
+	}
+	t.Fatalf("there is no box named %q", name)
+	return ""
+}
+
 // aBox is a box with a way into it.
 //
 // The database knows which boxes there are: a connection into a box that
@@ -67,14 +107,14 @@ func aBox(t *testing.T, st *Store, name string) aBoxFixture {
 	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
-	if _, err := backend.RegisterNode(context.Background(), "team", "machine-1", true); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "machine-1", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 	box, err := backend.CreateBox(context.Background(), name)
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
-	publish, err := backend.CreatePublish(context.Background(), name, 8080)
+	publish, err := backend.CreatePublish(context.Background(), box.ID, 8080)
 	if err != nil {
 		t.Fatalf("CreatePublish failed: %v", err)
 	}

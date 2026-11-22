@@ -273,7 +273,7 @@ func (b *Backend) ListFleets(ctx context.Context) ([]api.Fleet, error) {
 //
 // A fleet that still holds boxes is not deleted: the boxes would lose
 // their home, so the caller is told to empty it first.
-func (b *Backend) DeleteFleet(ctx context.Context, name string) error {
+func (b *Backend) DeleteFleet(ctx context.Context, fleetID string) error {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -286,9 +286,9 @@ func (b *Backend) DeleteFleet(ctx context.Context, name string) error {
 		return err
 	}
 
-	fleet, ok := b.store.findFleet(name)
+	fleet, ok := b.store.fleetByID(fleetID)
 	if !ok {
-		return api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", name)
+		return api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetID)
 	}
 
 	// The machines are the fleet's nodes: a pool with machines in it is
@@ -330,7 +330,7 @@ func (b *Backend) DeleteFleet(ctx context.Context, name string) error {
 // An empty id means the caller — that is the self-service half of
 // `tnt fleet join`. Everybody else is named by id: an id is the project's
 // identity, and a name is not unique.
-func (b *Backend) AddMember(ctx context.Context, fleetName, account string) (*api.Fleet, error) {
+func (b *Backend) AddMember(ctx context.Context, fleetID, account string) (*api.Fleet, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -343,9 +343,9 @@ func (b *Backend) AddMember(ctx context.Context, fleetName, account string) (*ap
 		return nil, err
 	}
 
-	fleet, ok := b.store.findFleet(fleetName)
+	fleet, ok := b.store.fleetByID(fleetID)
 	if !ok {
-		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
+		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetID)
 	}
 
 	member, err := b.store.memberFor(caller, account)
@@ -371,7 +371,7 @@ func (b *Backend) AddMember(ctx context.Context, fleetName, account string) (*ap
 }
 
 // RemoveMember takes an account off the fleet's member list.
-func (b *Backend) RemoveMember(ctx context.Context, fleetName, account string) error {
+func (b *Backend) RemoveMember(ctx context.Context, fleetID, account string) error {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -384,9 +384,9 @@ func (b *Backend) RemoveMember(ctx context.Context, fleetName, account string) e
 		return err
 	}
 
-	fleet, ok := b.store.findFleet(fleetName)
+	fleet, ok := b.store.fleetByID(fleetID)
 	if !ok {
-		return api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
+		return api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetID)
 	}
 	member, err := b.store.memberFor(caller, account)
 	if err != nil {
@@ -413,7 +413,7 @@ func (b *Backend) RemoveMember(ctx context.Context, fleetName, account string) e
 		b.store.data.Fleets[i].Members = kept
 		return b.store.save()
 	}
-	return api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
+	return api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetID)
 }
 
 // ListMembers returns the projects on the fleet's member list.
@@ -421,7 +421,7 @@ func (b *Backend) RemoveMember(ctx context.Context, fleetName, account string) e
 // The list is by project id; the name is resolved for display, and left
 // empty for an id that no longer names a project (an operator can take a
 // project off the list in the database).
-func (b *Backend) ListMembers(ctx context.Context, fleetName string) ([]api.Member, error) {
+func (b *Backend) ListMembers(ctx context.Context, fleetID string) ([]api.Member, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -434,9 +434,9 @@ func (b *Backend) ListMembers(ctx context.Context, fleetName string) ([]api.Memb
 		return nil, err
 	}
 
-	fleet, ok := b.store.findFleet(fleetName)
+	fleet, ok := b.store.fleetByID(fleetID)
 	if !ok {
-		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
+		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetID)
 	}
 
 	members := []api.Member{}
@@ -460,7 +460,7 @@ func (b *Backend) ListMembers(ctx context.Context, fleetName string) ([]api.Memb
 //
 // It is a property of the fleet, not a membership: public fleets have a
 // member list too, and a public fleet can be closed again.
-func (b *Backend) SetFleetPublic(ctx context.Context, fleetName string, public bool) (*api.Fleet, error) {
+func (b *Backend) SetFleetPublic(ctx context.Context, fleetID string, public bool) (*api.Fleet, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -473,9 +473,9 @@ func (b *Backend) SetFleetPublic(ctx context.Context, fleetName string, public b
 		return nil, err
 	}
 
-	fleet, ok := b.store.findFleet(fleetName)
+	fleet, ok := b.store.fleetByID(fleetID)
 	if !ok {
-		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
+		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetID)
 	}
 
 	for i := range b.store.data.Fleets {
@@ -493,7 +493,7 @@ func (b *Backend) SetFleetPublic(ctx context.Context, fleetName string, public b
 }
 
 // GetFleet returns one fleet as the caller sees it.
-func (b *Backend) GetFleet(ctx context.Context, fleetName string) (*api.Fleet, error) {
+func (b *Backend) GetFleet(ctx context.Context, fleetID string) (*api.Fleet, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -506,9 +506,9 @@ func (b *Backend) GetFleet(ctx context.Context, fleetName string) (*api.Fleet, e
 		return nil, err
 	}
 
-	fleet, ok := b.store.findFleet(fleetName)
+	fleet, ok := b.store.fleetByID(fleetID)
 	if !ok {
-		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
+		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetID)
 	}
 	view, _ := b.store.fleetView(fleet, caller)
 	return view, nil
@@ -535,7 +535,9 @@ func (s *Store) memberFor(caller Project, id string) (Project, error) {
 //
 // Registering again is how a node checks in: the same host on the same
 // fleet keeps its identity and gets a fresh last-seen time.
-func (b *Backend) RegisterNode(ctx context.Context, fleetName, host string, sharedFS bool) (*api.Node, error) {
+//
+// The fleet is named by its id.
+func (b *Backend) RegisterNode(ctx context.Context, fleetID, host string, sharedFS bool) (*api.Node, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -545,7 +547,12 @@ func (b *Backend) RegisterNode(ctx context.Context, fleetName, host string, shar
 		return nil, err
 	}
 
-	node, err := b.store.registerNodeLocked(caller, fleetName, host, 0, 0, sharedFS)
+	fleet, ok := b.store.fleetByID(fleetID)
+	if !ok {
+		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetID)
+	}
+
+	node, err := b.store.registerNodeLocked(caller, fleet, host, 0, 0, sharedFS)
 	if err != nil {
 		return nil, err
 	}
@@ -557,6 +564,9 @@ func (b *Backend) RegisterNode(ctx context.Context, fleetName, host string, shar
 //
 // The project id is all the node channel has: it learns who is calling
 // from the signed hello, and the hello carries nothing but the project.
+//
+// The machine names its fleet the way a person says it — by name — and the
+// platform looks it up.
 func (s *Store) RegisterNodeFor(projectID, fleetName, host string, cpus, memoryMiB int, sharedFS bool) (Node, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -566,21 +576,26 @@ func (s *Store) RegisterNodeFor(projectID, fleetName, host string, cpus, memoryM
 	if !ok {
 		return Node{}, api.NewFault(401, api.CodeUnknownProject, "the project is unknown")
 	}
-	return s.registerNodeLocked(project, fleetName, host, cpus, memoryMiB, sharedFS)
-}
-
-// registerNodeLocked does the work of registering a node.
-//
-// The caller holds the lock.
-func (s *Store) registerNodeLocked(project Project, fleetName, host string, cpus, memoryMiB int, sharedFS bool) (Node, error) {
-	if err := s.requireSystem(project); err != nil {
-		return Node{}, err
-	}
 
 	fleet, ok := s.findFleet(fleetName)
 	if !ok {
 		return Node{}, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
 	}
+
+	return s.registerNodeLocked(project, fleet, host, cpus, memoryMiB, sharedFS)
+}
+
+// registerNodeLocked does the work of registering a node.
+//
+// The fleet is already resolved: the API knows it by id, and the node
+// channel knows it by name.
+//
+// The caller holds the lock.
+func (s *Store) registerNodeLocked(project Project, fleet Fleet, host string, cpus, memoryMiB int, sharedFS bool) (Node, error) {
+	if err := s.requireSystem(project); err != nil {
+		return Node{}, err
+	}
+
 	if _, ok := s.fleetAccess(fleet, project); !ok {
 		return Node{}, api.NewFault(403, api.CodeFleetForbidden,
 			"you are not allowed to use fleet %q", fleet.Name)
@@ -830,7 +845,7 @@ func (s *Store) ReclaimNodeBoxes(nodeID string) ([]Box, error) {
 // not a member of it any more. The boxes that ran on it keep their
 // record — a workload does not vanish because its machine left — but
 // nothing new is placed there.
-func (b *Backend) RemoveNode(ctx context.Context, fleetName, nodeID string) error {
+func (b *Backend) RemoveNode(ctx context.Context, fleetID, nodeID string) error {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -843,9 +858,9 @@ func (b *Backend) RemoveNode(ctx context.Context, fleetName, nodeID string) erro
 		return err
 	}
 
-	fleet, ok := b.store.findFleet(fleetName)
+	fleet, ok := b.store.fleetByID(fleetID)
 	if !ok {
-		return api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
+		return api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetID)
 	}
 
 	nodeID = strings.TrimSpace(nodeID)
@@ -868,7 +883,7 @@ func (b *Backend) RemoveNode(ctx context.Context, fleetName, nodeID string) erro
 }
 
 // ListNodes returns the machines serving a fleet.
-func (b *Backend) ListNodes(ctx context.Context, fleetName string) ([]api.Node, error) {
+func (b *Backend) ListNodes(ctx context.Context, fleetID string) ([]api.Node, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -881,9 +896,9 @@ func (b *Backend) ListNodes(ctx context.Context, fleetName string) ([]api.Node, 
 		return nil, err
 	}
 
-	fleet, ok := b.store.findFleet(fleetName)
+	fleet, ok := b.store.fleetByID(fleetID)
 	if !ok {
-		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
+		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetID)
 	}
 	if _, ok := b.store.fleetAccess(fleet, caller); !ok {
 		return nil, api.NewFault(403, api.CodeFleetForbidden,
@@ -1364,6 +1379,23 @@ func (s *Store) ReportState(nodeID, boxID, state, message string) error {
 	if nodeID != "" && !s.carriesBoxLocked(nodeID, boxID) {
 		return nil
 	}
+
+	return s.setBoxStateLocked(boxID, state, message)
+}
+
+// SetBoxState records the state of a box.
+//
+// It is what the platform says about a box itself: a person asked for the
+// box to be started or stopped, and the platform writes down what it did
+// about it. The machine says the same thing when it is done, and the two
+// agree — the same words twice are not news.
+//
+// The state is one of the four the platform knows; anything else is
+// refused.
+func (s *Store) SetBoxState(boxID, state, message string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
 
 	return s.setBoxStateLocked(boxID, state, message)
 }

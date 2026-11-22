@@ -176,36 +176,38 @@ func decodeFleets(raw json.RawMessage) ([]Fleet, error) {
 //
 // Only the account that created a fleet may delete it; everybody else who
 // can use the fleet may still create and delete boxes in it.
-func (c *Client) DeleteFleet(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodDelete, fleetPath(pathFleet, name), nil, nil)
+//
+// The fleet is named by its id.
+func (c *Client) DeleteFleet(ctx context.Context, fleetID string) error {
+	return c.do(ctx, http.MethodDelete, fleetPath(pathFleet, fleetID), nil, nil)
 }
 
 // AddFleetMember puts an account on a fleet's member list.
 //
 // An empty account adds the caller — that is `tnt fleet join`. Otherwise
 // the account is named by id.
-func (c *Client) AddFleetMember(ctx context.Context, fleet, account string) (*Fleet, error) {
+func (c *Client) AddFleetMember(ctx context.Context, fleetID, account string) (*Fleet, error) {
 	body, err := json.Marshal(map[string]string{"account": account})
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
 
 	var f Fleet
-	if err := c.do(ctx, http.MethodPost, fleetPath(pathFleetMembers, fleet), body, &f); err != nil {
+	if err := c.do(ctx, http.MethodPost, fleetPath(pathFleetMembers, fleetID), body, &f); err != nil {
 		return nil, err
 	}
 	return &f, nil
 }
 
 // RemoveFleetMember takes an account off a fleet's member list.
-func (c *Client) RemoveFleetMember(ctx context.Context, fleet, account string) error {
-	return c.do(ctx, http.MethodDelete, fleetPath(pathFleetMember, fleet, account), nil, nil)
+func (c *Client) RemoveFleetMember(ctx context.Context, fleetID, account string) error {
+	return c.do(ctx, http.MethodDelete, fleetPath(pathFleetMember, fleetID, account), nil, nil)
 }
 
 // ListFleetMembers returns the accounts on a fleet's member list.
-func (c *Client) ListFleetMembers(ctx context.Context, fleet string) ([]Member, error) {
+func (c *Client) ListFleetMembers(ctx context.Context, fleetID string) ([]Member, error) {
 	var raw json.RawMessage
-	if err := c.do(ctx, http.MethodGet, fleetPath(pathFleetMembers, fleet), nil, &raw); err != nil {
+	if err := c.do(ctx, http.MethodGet, fleetPath(pathFleetMembers, fleetID), nil, &raw); err != nil {
 		return nil, err
 	}
 
@@ -244,23 +246,23 @@ func (c *Client) ListFleetMembers(ctx context.Context, fleet string) ([]Member, 
 //
 // Public is a property of the fleet, not a membership: the fleet keeps its
 // member list either way.
-func (c *Client) SetFleetPublic(ctx context.Context, fleet string, public bool) (*Fleet, error) {
+func (c *Client) SetFleetPublic(ctx context.Context, fleetID string, public bool) (*Fleet, error) {
 	body, err := json.Marshal(map[string]bool{"public": public})
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
 
 	var f Fleet
-	if err := c.do(ctx, http.MethodPatch, fleetPath(pathFleet, fleet), body, &f); err != nil {
+	if err := c.do(ctx, http.MethodPatch, fleetPath(pathFleet, fleetID), body, &f); err != nil {
 		return nil, err
 	}
 	return &f, nil
 }
 
 // GetFleet returns one fleet.
-func (c *Client) GetFleet(ctx context.Context, fleet string) (*Fleet, error) {
+func (c *Client) GetFleet(ctx context.Context, fleetID string) (*Fleet, error) {
 	var f Fleet
-	if err := c.do(ctx, http.MethodGet, fleetPath(pathFleet, fleet), nil, &f); err != nil {
+	if err := c.do(ctx, http.MethodGet, fleetPath(pathFleet, fleetID), nil, &f); err != nil {
 		return nil, err
 	}
 	return &f, nil
@@ -270,7 +272,7 @@ func (c *Client) GetFleet(ctx context.Context, fleet string) (*Fleet, error) {
 //
 // Registering again is how a node checks in, so the platform updates the
 // node's last-seen time instead of making a second one.
-func (c *Client) RegisterNode(ctx context.Context, fleet, host string, sharedFS bool) (*Node, error) {
+func (c *Client) RegisterNode(ctx context.Context, fleetID, host string, sharedFS bool) (*Node, error) {
 	body, err := json.Marshal(struct {
 		Host     string `json:"host"`
 		SharedFS bool   `json:"shared_fs"`
@@ -280,7 +282,7 @@ func (c *Client) RegisterNode(ctx context.Context, fleet, host string, sharedFS 
 	}
 
 	var n Node
-	if err := c.do(ctx, http.MethodPost, fleetPath(pathFleetNodes, fleet), body, &n); err != nil {
+	if err := c.do(ctx, http.MethodPost, fleetPath(pathFleetNodes, fleetID), body, &n); err != nil {
 		return nil, err
 	}
 	return &n, nil
@@ -289,14 +291,14 @@ func (c *Client) RegisterNode(ctx context.Context, fleet, host string, sharedFS 
 // RemoveNode takes a machine out of a fleet.
 //
 // The machine is named by id: two machines may report the same host name.
-func (c *Client) RemoveNode(ctx context.Context, fleet, nodeID string) error {
-	return c.do(ctx, http.MethodDelete, fleetPath(pathFleetNode, fleet, nodeID), nil, nil)
+func (c *Client) RemoveNode(ctx context.Context, fleetID, nodeID string) error {
+	return c.do(ctx, http.MethodDelete, fleetPath(pathFleetNode, fleetID, nodeID), nil, nil)
 }
 
 // ListNodes returns the machines serving a fleet.
-func (c *Client) ListNodes(ctx context.Context, fleet string) ([]Node, error) {
+func (c *Client) ListNodes(ctx context.Context, fleetID string) ([]Node, error) {
 	var raw json.RawMessage
-	if err := c.do(ctx, http.MethodGet, fleetPath(pathFleetNodes, fleet), nil, &raw); err != nil {
+	if err := c.do(ctx, http.MethodGet, fleetPath(pathFleetNodes, fleetID), nil, &raw); err != nil {
 		return nil, err
 	}
 

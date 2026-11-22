@@ -141,7 +141,7 @@ func test身份(t *testing.T) {
 	// 切换到不存在的 project。
 	out, errOut, code = e.run("project", "use", "nope")
 	e.wantCode(t, code, 2, "project use nope", out, errOut)
-	if !strings.Contains(errOut, "no project named nope") {
+	if !strings.Contains(errOut, "no project matches") {
 		t.Errorf("切到不存在的 project 没有说清楚:\n%s", errOut)
 	}
 
@@ -163,7 +163,7 @@ func test身份(t *testing.T) {
 	// 忘掉不存在的 project。
 	out, errOut, code = e.run("project", "forget", "nope")
 	e.wantCode(t, code, 2, "project forget nope", out, errOut)
-	if !strings.Contains(errOut, "no project named nope") {
+	if !strings.Contains(errOut, "no project matches") {
 		t.Errorf("忘掉不存在的 project 没有说清楚:\n%s", errOut)
 	}
 

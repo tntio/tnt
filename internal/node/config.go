@@ -23,6 +23,12 @@ type Config struct {
 	NodeID string `json:"node_id"`
 	// Fleet is the fleet this machine serves.
 	Fleet string `json:"fleet"`
+	// FleetID is that fleet's id.
+	//
+	// The name is what the machine says when it says hello — it is the
+	// fleet it was told to serve — and the id is what the platform's
+	// API takes.
+	FleetID string `json:"fleet_id,omitempty"`
 	// Host is the machine's name.
 	Host string `json:"host"`
 	// Endpoint is the platform API this machine joined through.

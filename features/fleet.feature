@@ -68,6 +68,21 @@
     那么 退出码应该是 0
     并且 输出应该包含 Fleet team deleted
 
+  场景: 机群可以用 id 指名
+    假如 我有一个 project
+    并且 我创建了机群 team
+    并且 我记下机群 team 的 id
+    当 我把机器移出机群 team
+    并且 我执行 "tnt fleet delete 记下的机群 id"
+    那么 退出码应该是 0
+    并且 输出应该包含 Fleet team deleted
+
+  场景: 指名不存在的机群会报错
+    假如 我有一个 project
+    当 我执行 "tnt fleet delete ghost"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 no fleet matches
+
   场景: 机群里还有机器时不能删除
     假如 我有一个 project
     并且 我创建了机群 team

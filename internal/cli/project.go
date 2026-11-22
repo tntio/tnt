@@ -196,7 +196,11 @@ func projectUse(ctx context.Context, g *globals, args []string, env *Env) int {
 		fmt.Fprintln(env.Stderr, "tnt project use: expected exactly one project name")
 		return ExitUsage
 	}
-	name := strings.TrimSpace(args[0])
+	name, err := localProject(env, args[0])
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt project use: %v\n", err)
+		return ExitUsage
+	}
 
 	if err := env.Store.Use(name); err != nil {
 		if isNotFound(err) {
@@ -267,7 +271,11 @@ func projectRotate(ctx context.Context, g *globals, args []string, env *Env) int
 		fmt.Fprintln(env.Stderr, "tnt project rotate: expected exactly one project name")
 		return ExitUsage
 	}
-	name := strings.TrimSpace(args[0])
+	name, err := localProject(env, args[0])
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt project rotate: %v\n", err)
+		return ExitUsage
+	}
 
 	cred, err := env.Store.Select(name)
 	if err != nil {
@@ -324,7 +332,11 @@ func projectForget(ctx context.Context, g *globals, args []string, env *Env) int
 		fmt.Fprintln(env.Stderr, "tnt project forget: expected exactly one project name")
 		return ExitUsage
 	}
-	name := strings.TrimSpace(args[0])
+	name, err := localProject(env, args[0])
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt project forget: %v\n", err)
+		return ExitUsage
+	}
 
 	if err := env.Store.Forget(name); err != nil {
 		if isNotFound(err) {
@@ -352,7 +364,11 @@ func projectDelete(ctx context.Context, g *globals, args []string, env *Env) int
 		fmt.Fprintln(env.Stderr, "tnt project delete: expected exactly one project name")
 		return ExitUsage
 	}
-	name := strings.TrimSpace(args[0])
+	name, err := localProject(env, args[0])
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt project delete: %v\n", err)
+		return ExitUsage
+	}
 
 	cred, err := env.Store.Select(name)
 	if err != nil {

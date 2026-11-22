@@ -119,8 +119,23 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The box list is what a client resolves a name against, so the
+	// stand-in has a box in it: the scenarios that care about the list
+	// say what the list is themselves.
+	if path == "/boxes" && r.Method == http.MethodGet {
+		f.mu.Lock()
+		canned := f.body
+		f.mu.Unlock()
+		if canned == "{}" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `[{"id":"box_mybox","name":"mybox","state":"running"}]`)
+			return
+		}
+	}
+
 	// A publish is the way into a port of a box, so it lives under the
-	// box: /boxes/<name>/publishes. The platform answers with a name and
+	// box: /boxes/<id>/publishes. The platform answers with a name and
 	// the gateway the machine published to.
 	if strings.HasSuffix(path, "/publishes") && r.Method == http.MethodPost {
 		f.mu.Lock()
@@ -454,6 +469,37 @@ func scenarioStore(st *scenarioState) *project.Store {
 	}
 }
 
+// boxID is the id of the box with that name.
+//
+// An empty answer means there is no box of that name.
+func boxID(db *sql.DB, name string) (string, error) {
+	var id string
+	err := db.QueryRow(`SELECT id FROM boxes WHERE name = ?`, name).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("look at the boxes: %v", err)
+	}
+	return id, nil
+}
+
+// substituteNoted replaces the placeholders a scenario wrote down with
+// the ids it noted.
+//
+// A scenario that wants to name a thing by its id cannot know the id
+// beforehand, so it writes "记下的沙箱 id" and the step fills it in.
+func substituteNoted(st *scenarioState, cmd string) string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	return strings.NewReplacer(
+		"记下的沙箱 id", st.notedBoxID,
+		"记下的机群 id", st.notedFleetID,
+		"记下的 project id", st.notedProjectID,
+	).Replace(cmd)
+}
+
 // fleetID is the id of the fleet with that name.
 //
 // An empty answer means there is no fleet of that name.
@@ -739,6 +785,12 @@ type scenarioState struct {
 	// id and the private key it wants to compare later.
 	notedID  string
 	notedKey string
+	// notedBoxID, notedFleetID and notedProjectID are the ids a
+	// scenario wrote down, so that a command can name a thing by its
+	// id.
+	notedBoxID     string
+	notedFleetID   string
+	notedProjectID string
 	// endpoint is the platform API the CLI talks to. It is the real
 	// platform server the scenario started, unless the scenario asked
 	// for the fake one.
@@ -991,6 +1043,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 		sc.Step(`^我执行 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
+			cmd = substituteNoted(st, cmd)
 			code := runCLI(ctx, st, cmd, apiURL, gw, gwTLS)
 			st.mu.Lock()
 			st.exitCode = code
@@ -1373,6 +1426,72 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
+		sc.Step(`^我记下沙箱 (.*) 的 id$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			db, err := platformDB(st.statePath)
+			if err != nil {
+				return ctx, err
+			}
+			defer db.Close()
+
+			id, err := boxID(db, name)
+			if err != nil {
+				return ctx, err
+			}
+			if id == "" {
+				return ctx, fmt.Errorf("there is no box named %s", name)
+			}
+			st.mu.Lock()
+			st.notedBoxID = id
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^我记下机群 (.*) 的 id$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			db, err := platformDB(st.statePath)
+			if err != nil {
+				return ctx, err
+			}
+			defer db.Close()
+
+			id, err := fleetID(db, name)
+			if err != nil {
+				return ctx, err
+			}
+			if id == "" {
+				return ctx, fmt.Errorf("there is no fleet named %s", name)
+			}
+			st.mu.Lock()
+			st.notedFleetID = id
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^我记下 project (.*) 的 id$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			db, err := platformDB(st.statePath)
+			if err != nil {
+				return ctx, err
+			}
+			defer db.Close()
+
+			id, err := projectID(db, name)
+			if err != nil {
+				return ctx, err
+			}
+			if id == "" {
+				return ctx, fmt.Errorf("there is no project named %s", name)
+			}
+			st.mu.Lock()
+			st.notedProjectID = id
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
 		sc.Step(`^我已经创建了沙箱 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			// A box needs a fleet to live in, so the account gets one
@@ -1493,7 +1612,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 				return ctx, err
 			}
 			os.Setenv("TNT_PROJECT", otherProject)
-			code := runCLI(ctx, st, cmd, apiURL, gw, gwTLS)
+			code := runCLI(ctx, st, substituteNoted(st, cmd), apiURL, gw, gwTLS)
 			os.Unsetenv("TNT_PROJECT")
 			st.mu.Lock()
 			st.exitCode = code

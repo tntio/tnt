@@ -46,16 +46,16 @@ const (
 // to publish the port. The answer is the name to use.
 //
 // A publish is a property of the box, so it lives under it:
-// `POST /boxes/{name}/publishes`. The box is already in the path; the body
+// `POST /boxes/{id}/publishes`. The box is already in the path; the body
 // only says which port.
-func (c *Client) CreatePublish(ctx context.Context, box string, port int) (*Publish, error) {
+func (c *Client) CreatePublish(ctx context.Context, boxID string, port int) (*Publish, error) {
 	body, err := json.Marshal(map[string]any{"port": port})
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
 
 	var p Publish
-	if err := c.do(ctx, http.MethodPost, boxPublishPath(box), body, &p); err != nil {
+	if err := c.do(ctx, http.MethodPost, boxPublishPath(boxID), body, &p); err != nil {
 		return nil, err
 	}
 	if p.ID == "" {
@@ -67,17 +67,17 @@ func (c *Client) CreatePublish(ctx context.Context, box string, port int) (*Publ
 // DeletePublish closes a publish.
 //
 // The machine stops publishing the port, and the name goes away with it.
-func (c *Client) DeletePublish(ctx context.Context, box, id string) error {
-	return c.do(ctx, http.MethodDelete, boxPublishPath(box, id), nil, nil)
+func (c *Client) DeletePublish(ctx context.Context, boxID, id string) error {
+	return c.do(ctx, http.MethodDelete, boxPublishPath(boxID, id), nil, nil)
 }
 
 // ListPublishes returns the open publishes on a box.
 //
 // A publish is one client's way in, so the list is the account's own: two
 // clients asking for the same port hold two of them.
-func (c *Client) ListPublishes(ctx context.Context, box string) ([]Publish, error) {
+func (c *Client) ListPublishes(ctx context.Context, boxID string) ([]Publish, error) {
 	var raw json.RawMessage
-	if err := c.do(ctx, http.MethodGet, boxPublishPath(box), nil, &raw); err != nil {
+	if err := c.do(ctx, http.MethodGet, boxPublishPath(boxID), nil, &raw); err != nil {
 		return nil, err
 	}
 
@@ -113,10 +113,10 @@ func (c *Client) ListPublishes(ctx context.Context, box string) ([]Publish, erro
 }
 
 // boxPublishPath builds /boxes/{box}/publishes[/{id}].
-func boxPublishPath(box string, id ...string) string {
-	path := fmt.Sprintf(pathBoxPublishes, url.PathEscape(box))
+func boxPublishPath(boxID string, id ...string) string {
+	path := fmt.Sprintf(pathBoxPublishes, url.PathEscape(boxID))
 	if len(id) > 0 {
-		path = fmt.Sprintf(pathBoxPublish, url.PathEscape(box), url.PathEscape(id[0]))
+		path = fmt.Sprintf(pathBoxPublish, url.PathEscape(boxID), url.PathEscape(id[0]))
 	}
 	return path
 }

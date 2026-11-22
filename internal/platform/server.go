@@ -376,7 +376,11 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 // routeBox handles the paths under /boxes.
 //
 // A publish is a way into a box's port, so the collection lives under the
-// box: `/boxes/{name}/publishes`.
+// box: `/boxes/{id}/publishes`.
+//
+// The box is named by its id: the client works out which box a person
+// meant and sends the id, because an id is the one thing that cannot be
+// ambiguous.
 func (s *Server) routeBox(w http.ResponseWriter, r *http.Request, rest string) {
 	parts := strings.Split(rest, "/")
 	if len(parts) == 0 || parts[0] == "" {
@@ -384,30 +388,34 @@ func (s *Server) routeBox(w http.ResponseWriter, r *http.Request, rest string) {
 			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
 		return
 	}
-	name, err := url.PathUnescape(parts[0])
+	id, err := url.PathUnescape(parts[0])
 	if err != nil {
-		writeError(r, w, http.StatusBadRequest, "bad_request", "the box name is not valid")
+		writeError(r, w, http.StatusBadRequest, "bad_request", "the box id is not valid")
 		return
 	}
 
 	switch {
 	case len(parts) == 1 && r.Method == http.MethodDelete:
-		s.deleteBox(w, r, name)
+		s.deleteBox(w, r, id)
 	case len(parts) == 2 && parts[1] == "publishes" && r.Method == http.MethodGet:
-		s.listPublishes(w, r, name)
+		s.listPublishes(w, r, id)
 	case len(parts) == 2 && parts[1] == "publishes" && r.Method == http.MethodPost:
-		s.createPublish(w, r, name)
+		s.createPublish(w, r, id)
 	case len(parts) == 2 && parts[1] == "events" && r.Method == http.MethodGet:
-		s.listBoxEvents(w, r, name)
+		s.listBoxEvents(w, r, id)
 	case len(parts) == 2 && parts[1] == "connections" && r.Method == http.MethodGet:
-		s.listBoxConnections(w, r, name)
+		s.listBoxConnections(w, r, id)
+	case len(parts) == 2 && parts[1] == "start" && r.Method == http.MethodPost:
+		s.startBox(w, r, id)
+	case len(parts) == 2 && parts[1] == "stop" && r.Method == http.MethodPost:
+		s.stopBox(w, r, id)
 	case len(parts) == 3 && parts[1] == "publishes" && r.Method == http.MethodDelete:
-		id, err := url.PathUnescape(parts[2])
+		publishID, err := url.PathUnescape(parts[2])
 		if err != nil {
 			writeError(r, w, http.StatusBadRequest, "bad_request", "the publish id is not valid")
 			return
 		}
-		s.deletePublish(w, r, name, id)
+		s.deletePublish(w, r, id, publishID)
 	default:
 		writeError(r, w, http.StatusNotFound, "not_found",
 			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
@@ -415,6 +423,9 @@ func (s *Server) routeBox(w http.ResponseWriter, r *http.Request, rest string) {
 }
 
 // routeFleet handles the paths under /fleets.
+//
+// The fleet is named by its id: the client works out which fleet a person
+// meant and sends the id.
 func (s *Server) routeFleet(w http.ResponseWriter, r *http.Request, rest string) {
 	parts := strings.Split(rest, "/")
 	if len(parts) == 0 || parts[0] == "" {
@@ -422,41 +433,41 @@ func (s *Server) routeFleet(w http.ResponseWriter, r *http.Request, rest string)
 			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
 		return
 	}
-	name, err := url.PathUnescape(parts[0])
+	id, err := url.PathUnescape(parts[0])
 	if err != nil {
-		writeError(r, w, http.StatusBadRequest, "bad_request", "the fleet name is not valid")
+		writeError(r, w, http.StatusBadRequest, "bad_request", "the fleet id is not valid")
 		return
 	}
 
 	switch {
 	case len(parts) == 1 && r.Method == http.MethodGet:
-		s.getFleet(w, r, name)
+		s.getFleet(w, r, id)
 	case len(parts) == 1 && r.Method == http.MethodPatch:
-		s.updateFleet(w, r, name)
+		s.updateFleet(w, r, id)
 	case len(parts) == 1 && r.Method == http.MethodDelete:
-		s.deleteFleet(w, r, name)
+		s.deleteFleet(w, r, id)
 	case len(parts) == 2 && parts[1] == "members" && r.Method == http.MethodGet:
-		s.listMembers(w, r, name)
+		s.listMembers(w, r, id)
 	case len(parts) == 2 && parts[1] == "members" && r.Method == http.MethodPost:
-		s.addMember(w, r, name)
+		s.addMember(w, r, id)
 	case len(parts) == 3 && parts[1] == "members" && r.Method == http.MethodDelete:
 		account, err := url.PathUnescape(parts[2])
 		if err != nil {
 			writeError(r, w, http.StatusBadRequest, "bad_request", "the account id is not valid")
 			return
 		}
-		s.removeMember(w, r, name, account)
+		s.removeMember(w, r, id, account)
 	case len(parts) == 2 && parts[1] == "nodes" && r.Method == http.MethodGet:
-		s.listNodes(w, r, name)
+		s.listNodes(w, r, id)
 	case len(parts) == 2 && parts[1] == "nodes" && r.Method == http.MethodPost:
-		s.registerNode(w, r, name)
+		s.registerNode(w, r, id)
 	case len(parts) == 3 && parts[1] == "nodes" && r.Method == http.MethodDelete:
 		nodeID, err := url.PathUnescape(parts[2])
 		if err != nil {
 			writeError(r, w, http.StatusBadRequest, "bad_request", "the machine id is not valid")
 			return
 		}
-		s.removeNode(w, r, name, nodeID)
+		s.removeNode(w, r, id, nodeID)
 	default:
 		writeError(r, w, http.StatusNotFound, "not_found",
 			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
@@ -694,6 +705,10 @@ func (s *Server) revokeCertificates(w http.ResponseWriter, r *http.Request, id s
 }
 
 // listBoxes answers with the boxes the project owns.
+//
+// The scope says how much of it the caller gets: the boxes it owns, or
+// the boxes it may act on — its own and the ones in the fleets it may use.
+// The second is what a client resolves a name against.
 func (s *Server) listBoxes(w http.ResponseWriter, r *http.Request) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
@@ -702,7 +717,20 @@ func (s *Server) listBoxes(w http.ResponseWriter, r *http.Request) {
 	noteProject(r, project)
 
 	backend := store.NewBackend(s.store, project.ID)
-	boxes, err := backend.ListBoxes(r.Context())
+	var (
+		boxes []api.Box
+		err   error
+	)
+	switch strings.TrimSpace(r.URL.Query().Get("scope")) {
+	case "", "owned":
+		boxes, err = backend.ListBoxes(r.Context())
+	case "usable":
+		boxes, err = backend.ListUsableBoxes(r.Context())
+	default:
+		writeError(r, w, http.StatusBadRequest, "bad_request",
+			fmt.Sprintf("the scope %q is not one the platform knows", r.URL.Query().Get("scope")))
+		return
+	}
 	if err != nil {
 		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
 		return
@@ -790,21 +818,17 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteBox deletes a box the caller may delete.
-func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, name string) {
+//
+// The box is named by its id.
+func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
 	noteProject(r, project)
 
-	name, err := url.PathUnescape(name)
-	if err != nil {
-		writeError(r, w, http.StatusBadRequest, "bad_request", "the box name is not valid")
-		return
-	}
-
 	backend := store.NewBackend(s.store, project.ID)
-	box, publishes, err := backend.DeleteBox(r.Context(), name)
+	box, publishes, err := backend.DeleteBox(r.Context(), id)
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -821,7 +845,158 @@ func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, name string) 
 		s.hub.Remove(box.Node, box.ID, box.Name)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": name})
+	writeJSON(w, http.StatusOK, map[string]string{"deleted": box.ID})
+}
+
+// startBox starts a box by hand.
+//
+// The box may have been asleep, or waiting for a machine with room. The
+// platform puts it on a machine — the fleet it belongs to, and the least
+// loaded one with space — and tells that machine to boot it.
+//
+// The client does not wait for the boot: the machine says what happened
+// when it is done, and the box's history says it too.
+func (s *Server) startBox(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+
+	box, found := s.ownBox(project, id)
+	if !found {
+		writeError(r, w, http.StatusNotFound, api.CodeBoxNotFound,
+			fmt.Sprintf("box %q does not exist", id))
+		return
+	}
+
+	// A box that is already up stays up: starting it again would boot
+	// it a second time for nothing.
+	if box.State == api.BoxStateRunning && box.Node != "" {
+		writeJSON(w, http.StatusOK, s.boxView(project, box))
+		return
+	}
+
+	// The machine comes first: a box without a machine has nothing to
+	// run on. The platform puts it on one, and the machine that carried
+	// it before lets it go.
+	placed, machine, left, err := s.store.PlaceBox(box.ID)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	if left != "" {
+		s.hub.Release(left, placed.ID, placed.Name)
+	}
+
+	if err := s.hub.Start(machine.ID, placed.ID, placed.Name); err != nil {
+		s.hub.logf("could not start the box %s: %v", placed.ID, err)
+		// The machine that should have started it was not there. The
+		// history says why — and the box is on its way up all the
+		// same, the way a box that was just made is. The machine says
+		// what happened when it comes back.
+		if err := s.store.RecordEvent(placed.ID, api.BoxStateError,
+			"the box could not be started: "+err.Error()); err != nil {
+			s.hub.logf("could not record the event of the box %s: %v", placed.ID, err)
+		}
+	}
+
+	// The box is on its way up: the machine has been told to boot it,
+	// and it says what happened when it is done.
+	if err := s.store.SetBoxState(placed.ID, api.BoxStateRunning,
+		"the box was started by hand"); err != nil {
+		s.hub.logf("could not record the state of the box %s: %v", placed.ID, err)
+	}
+
+	// The state is the machine's to say, and the machine may have
+	// answered already.
+	view, found := s.store.BoxByID(placed.ID)
+	if found {
+		placed.State = view.State
+	}
+	writeJSON(w, http.StatusOK, s.boxView(project, placed))
+}
+
+// stopBox puts a box to sleep by hand.
+//
+// The machine stops the container and keeps the files: the box is asleep,
+// not gone. A box that has no machine is asleep already.
+//
+// The machine says what happened, and the platform writes it down.
+func (s *Server) stopBox(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+
+	box, found := s.ownBox(project, id)
+	if !found {
+		writeError(r, w, http.StatusNotFound, api.CodeBoxNotFound,
+			fmt.Sprintf("box %q does not exist", id))
+		return
+	}
+
+	// A box that is already asleep stays asleep.
+	if box.State == api.BoxStateSuspend {
+		writeJSON(w, http.StatusOK, s.boxView(project, box))
+		return
+	}
+
+	if box.Node != "" && s.hub.Online(box.Node) {
+		if err := s.hub.Sleep(box.Node, box.ID, box.Name, 0); err != nil {
+			s.hub.logf("could not put the box %s to sleep: %v", box.ID, err)
+		}
+	}
+
+	// The platform says the box is asleep: a machine that is gone is not
+	// running it, and one that is there will say the same thing when it
+	// is done.
+	if err := s.store.SetBoxState(box.ID, api.BoxStateSuspend,
+		"the box was put to sleep by hand"); err != nil {
+		s.hub.logf("could not record the state of the box %s: %v", box.ID, err)
+	}
+
+	view, found := s.store.BoxByID(box.ID)
+	if found {
+		box = view
+	}
+	writeJSON(w, http.StatusOK, s.boxView(project, box))
+}
+
+// ownBox finds the box an id names, for a project that owns it.
+//
+// A box that is not the caller's is not there: the platform does not say
+// whether it exists.
+func (s *Server) ownBox(project store.Project, id string) (store.Box, bool) {
+	box, found := s.store.BoxByID(id)
+	if !found || box.Project != project.ID {
+		return store.Box{}, false
+	}
+	return box, true
+}
+
+// boxView projects a box for the API.
+//
+// The fleet and the machine are the platform's facts: an ordinary project
+// is told neither.
+func (s *Server) boxView(project store.Project, box store.Box) api.Box {
+	view := api.Box{
+		ID:    box.ID,
+		Name:  box.Name,
+		State: box.State,
+	}
+	if !project.System {
+		return view
+	}
+	if fleet, ok := s.store.FleetByID(box.Fleet); ok {
+		view.Fleet = fleet.Name
+	}
+	if node, ok := s.store.NodeByID(box.Node); ok {
+		view.Node = node.ID
+		view.NodeHost = node.Host
+	}
+	return view
 }
 
 // listBoxEvents answers with what happened to a box.
@@ -829,17 +1004,17 @@ func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, name string) 
 // The events are the box's history, newest first: the state says where
 // the box is, the events say how it got there. They are the project's, so
 // a box that is not yours is not there.
-func (s *Server) listBoxEvents(w http.ResponseWriter, r *http.Request, name string) {
+func (s *Server) listBoxEvents(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
 	noteProject(r, project)
 
-	box, found := s.store.BoxByProject(project.ID, name)
+	box, found := s.ownBox(project, id)
 	if !found {
 		writeError(r, w, http.StatusNotFound, "box_not_found",
-			fmt.Sprintf("box %q does not exist", name))
+			fmt.Sprintf("box %q does not exist", id))
 		return
 	}
 
@@ -862,17 +1037,17 @@ func (s *Server) listBoxEvents(w http.ResponseWriter, r *http.Request, name stri
 // gateway writes the connections down as the clients arrive and go. A box
 // somebody is connected to is a box that stays awake, so the list is what
 // the keeper looks at before it puts a box to sleep.
-func (s *Server) listBoxConnections(w http.ResponseWriter, r *http.Request, name string) {
+func (s *Server) listBoxConnections(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
 	noteProject(r, project)
 
-	box, found := s.store.BoxByProject(project.ID, name)
+	box, found := s.ownBox(project, id)
 	if !found {
 		writeError(r, w, http.StatusNotFound, "box_not_found",
-			fmt.Sprintf("box %q does not exist", name))
+			fmt.Sprintf("box %q does not exist", id))
 		return
 	}
 
@@ -971,7 +1146,7 @@ func (s *Server) createFleet(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteFleet deletes a fleet.
-func (s *Server) deleteFleet(w http.ResponseWriter, r *http.Request, name string) {
+func (s *Server) deleteFleet(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
@@ -979,15 +1154,15 @@ func (s *Server) deleteFleet(w http.ResponseWriter, r *http.Request, name string
 	noteProject(r, project)
 
 	backend := store.NewBackend(s.store, project.ID)
-	if err := backend.DeleteFleet(r.Context(), name); err != nil {
+	if err := backend.DeleteFleet(r.Context(), id); err != nil {
 		writeFault(r, w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": name})
+	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 }
 
 // getFleet answers with one fleet.
-func (s *Server) getFleet(w http.ResponseWriter, r *http.Request, name string) {
+func (s *Server) getFleet(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
@@ -995,7 +1170,7 @@ func (s *Server) getFleet(w http.ResponseWriter, r *http.Request, name string) {
 	noteProject(r, project)
 
 	backend := store.NewBackend(s.store, project.ID)
-	fleet, err := backend.GetFleet(r.Context(), name)
+	fleet, err := backend.GetFleet(r.Context(), id)
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -1008,7 +1183,7 @@ func (s *Server) getFleet(w http.ResponseWriter, r *http.Request, name string) {
 // Today that is `public`: whether everybody may use the fleet. It is a
 // property of the fleet, not a membership, so this is a PATCH on the fleet
 // itself — there is no `join` verb.
-func (s *Server) updateFleet(w http.ResponseWriter, r *http.Request, name string) {
+func (s *Server) updateFleet(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
@@ -1033,7 +1208,7 @@ func (s *Server) updateFleet(w http.ResponseWriter, r *http.Request, name string
 	}
 
 	backend := store.NewBackend(s.store, project.ID)
-	fleet, err := backend.SetFleetPublic(r.Context(), name, *body.Public)
+	fleet, err := backend.SetFleetPublic(r.Context(), id, *body.Public)
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -1042,7 +1217,7 @@ func (s *Server) updateFleet(w http.ResponseWriter, r *http.Request, name string
 }
 
 // listMembers answers with the accounts on a fleet's member list.
-func (s *Server) listMembers(w http.ResponseWriter, r *http.Request, name string) {
+func (s *Server) listMembers(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
@@ -1050,7 +1225,7 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request, name string
 	noteProject(r, project)
 
 	backend := store.NewBackend(s.store, project.ID)
-	members, err := backend.ListMembers(r.Context(), name)
+	members, err := backend.ListMembers(r.Context(), id)
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -1065,7 +1240,7 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request, name string
 //
 // An empty account means the caller. That is how `tnt fleet join` is
 // spelled in the API: a member of the collection, not a verb.
-func (s *Server) addMember(w http.ResponseWriter, r *http.Request, name string) {
+func (s *Server) addMember(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
@@ -1088,7 +1263,7 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request, name string) 
 	}
 
 	backend := store.NewBackend(s.store, project.ID)
-	fleet, err := backend.AddMember(r.Context(), name, body.Project)
+	fleet, err := backend.AddMember(r.Context(), id, body.Project)
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -1097,7 +1272,7 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request, name string) 
 }
 
 // removeMember takes an account off a fleet's member list.
-func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, name, account string) {
+func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, id, account string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
@@ -1105,7 +1280,7 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, name, acco
 	noteProject(r, project)
 
 	backend := store.NewBackend(s.store, project.ID)
-	if err := backend.RemoveMember(r.Context(), name, account); err != nil {
+	if err := backend.RemoveMember(r.Context(), id, account); err != nil {
 		writeFault(r, w, err)
 		return
 	}
@@ -1116,7 +1291,7 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, name, acco
 //
 // The machine is named by id: the id is its identity, and two machines may
 // report the same host name.
-func (s *Server) removeNode(w http.ResponseWriter, r *http.Request, fleet, nodeID string) {
+func (s *Server) removeNode(w http.ResponseWriter, r *http.Request, fleetID, nodeID string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
@@ -1124,7 +1299,7 @@ func (s *Server) removeNode(w http.ResponseWriter, r *http.Request, fleet, nodeI
 	noteProject(r, project)
 
 	backend := store.NewBackend(s.store, project.ID)
-	if err := backend.RemoveNode(r.Context(), fleet, nodeID); err != nil {
+	if err := backend.RemoveNode(r.Context(), fleetID, nodeID); err != nil {
 		writeFault(r, w, err)
 		return
 	}
@@ -1132,7 +1307,7 @@ func (s *Server) removeNode(w http.ResponseWriter, r *http.Request, fleet, nodeI
 }
 
 // listNodes answers with the machines serving a fleet.
-func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, name string) {
+func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
@@ -1140,7 +1315,7 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, name string) 
 	noteProject(r, project)
 
 	backend := store.NewBackend(s.store, project.ID)
-	nodes, err := backend.ListNodes(r.Context(), name)
+	nodes, err := backend.ListNodes(r.Context(), id)
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -1152,7 +1327,7 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, name string) 
 }
 
 // registerNode registers the calling machine as a node of a fleet.
-func (s *Server) registerNode(w http.ResponseWriter, r *http.Request, name string) {
+func (s *Server) registerNode(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
@@ -1184,7 +1359,7 @@ func (s *Server) registerNode(w http.ResponseWriter, r *http.Request, name strin
 	}
 
 	backend := store.NewBackend(s.store, project.ID)
-	node, err := backend.RegisterNode(r.Context(), name, body.Host, body.SharedFS)
+	node, err := backend.RegisterNode(r.Context(), id, body.Host, body.SharedFS)
 	if err != nil {
 		writeFault(r, w, err)
 		return

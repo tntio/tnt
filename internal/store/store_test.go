@@ -21,7 +21,7 @@ func newTestBackend(t *testing.T) (*Store, *Backend) {
 	if _, err := backend.CreateFleet(context.Background(), "test", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
-	if _, err := backend.RegisterNode(context.Background(), "test", "web-01", false); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "test"), "web-01", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 	return store, backend
@@ -181,7 +181,7 @@ func TestBoxByProject_别的账号看不到(t *testing.T) {
 	if _, err := other.CreateFleet(context.Background(), "theirs", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
-	if _, err := other.RegisterNode(context.Background(), "theirs", "web-02", false); err != nil {
+	if _, err := other.RegisterNode(context.Background(), fleetIDOf(t, other, "theirs"), "web-02", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 	if _, err := other.CreateBox(context.Background(), "mine"); err != nil {
@@ -231,6 +231,59 @@ func TestListBoxes_按名字排序(t *testing.T) {
 	}
 }
 
+// TestListUsableBoxes_自己的加上机群里的 is the list a client resolves
+// a name against.
+//
+// A fleet is a shared place: the accounts that may use it may act on the
+// boxes in it, so those boxes are in the list too.
+func TestListUsableBoxes_自己的加上机群里的(t *testing.T) {
+	store, owner := newTestBackend(t)
+
+	if _, err := owner.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
+		t.Fatalf("CreateFleet failed: %v", err)
+	}
+	if _, err := owner.RegisterNode(context.Background(), fleetIDOf(t, owner, "team"), "web-01", false); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
+
+	// The member is on the fleet's list, so it may use the fleet — and
+	// its box lands there.
+	member := secondUser(t, store, "tok_member")
+	otherStore := NewStore(store.path)
+	memberID := mustProjectID(t, otherStore, "tok_member")
+	for i := range otherStore.data.Fleets {
+		if otherStore.data.Fleets[i].Name == "team" {
+			otherStore.data.Fleets[i].Members = append(otherStore.data.Fleets[i].Members, memberID)
+		}
+	}
+	if err := otherStore.save(); err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+
+	if _, err := member.CreateBox(context.Background(), "theirs"); err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+
+	boxes, err := member.ListUsableBoxes(context.Background())
+	if err != nil {
+		t.Fatalf("ListUsableBoxes failed: %v", err)
+	}
+	if len(boxes) != 1 || boxes[0].Name != "theirs" {
+		t.Fatalf("got %v, want the box the caller owns", boxes)
+	}
+
+	// A project that may use no fleet sees no box at all: not even its
+	// own, because it cannot have one.
+	stranger := secondUser(t, store, "tok_stranger")
+	boxes, err = stranger.ListUsableBoxes(context.Background())
+	if err != nil {
+		t.Fatalf("ListUsableBoxes failed: %v", err)
+	}
+	if len(boxes) != 0 {
+		t.Fatalf("got %v, want no boxes at all", boxes)
+	}
+}
+
 func TestListBoxes_只列自己的(t *testing.T) {
 	store, b := newTestBackend(t)
 
@@ -242,7 +295,7 @@ func TestListBoxes_只列自己的(t *testing.T) {
 	if _, err := other.CreateFleet(context.Background(), "theirs", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
-	if _, err := other.RegisterNode(context.Background(), "theirs", "web-02", false); err != nil {
+	if _, err := other.RegisterNode(context.Background(), fleetIDOf(t, other, "theirs"), "web-02", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 	if _, err := other.CreateBox(context.Background(), "theirs"); err != nil {

@@ -39,13 +39,21 @@ const (
 	// pathIssueCertificate is where a project is traded for a client
 	// certificate — the ticket into the gateway.
 	pathIssueCertificate = "/projects/%s/certificates"
-	pathCreateBox        = "/boxes"
-	pathListBoxes        = "/boxes"
-	pathDeleteBox        = "/boxes/%s"
-	pathBoxPublishes     = "/boxes/%s/publishes"
-	pathBoxPublish       = "/boxes/%s/publishes/%s"
-	pathBoxEvents        = "/boxes/%s/events"
-	pathBoxConnections   = "/boxes/%s/connections"
+
+	// The boxes are addressed by id.
+	//
+	// A person may type a name, but the client works out which box they
+	// meant and sends the id: the id is the one thing that cannot be
+	// ambiguous.
+	pathCreateBox      = "/boxes"
+	pathListBoxes      = "/boxes"
+	pathDeleteBox      = "/boxes/%s"
+	pathBoxPublishes   = "/boxes/%s/publishes"
+	pathBoxPublish     = "/boxes/%s/publishes/%s"
+	pathBoxEvents      = "/boxes/%s/events"
+	pathBoxConnections = "/boxes/%s/connections"
+	pathBoxStart       = "/boxes/%s/start"
+	pathBoxStop        = "/boxes/%s/stop"
 
 	pathListFleets   = "/fleets"
 	pathCreateFleet  = "/fleets"

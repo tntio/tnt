@@ -190,7 +190,7 @@ func TestPromoteWaitingBox_有房间了就上位(t *testing.T) {
 	}
 
 	// A machine makes room: one of the boxes is gone.
-	if _, _, err := backend.DeleteBox(context.Background(), "box-0"); err != nil {
+	if _, _, err := backend.DeleteBox(context.Background(), boxIDOf(t, backend, "box-0")); err != nil {
 		t.Fatalf("DeleteBox failed: %v", err)
 	}
 

@@ -35,9 +35,12 @@ func createFleet(t *testing.T, b *Backend, name string) *api.Fleet {
 }
 
 // addMachine puts a connected machine into a fleet.
+//
+// The fleet is named by its name here — the tests talk about fleets that
+// way — and the API takes its id.
 func addMachine(t *testing.T, b *Backend, fleet string) {
 	t.Helper()
-	if _, err := b.RegisterNode(context.Background(), fleet, "web-01", true); err != nil {
+	if _, err := b.RegisterNode(context.Background(), fleetIDOf(t, b, fleet), "web-01", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 }
@@ -108,18 +111,18 @@ func Test机群命令只有管理员能执行(t *testing.T) {
 			return err
 		}},
 		{"DeleteFleet", func() error {
-			return other.DeleteFleet(context.Background(), "team")
+			return other.DeleteFleet(context.Background(), fleetIDOf(t, other, "team"))
 		}},
 		{"AddMember", func() error {
-			_, err := other.AddMember(context.Background(), "team", "")
+			_, err := other.AddMember(context.Background(), fleetIDOf(t, other, "team"), "")
 			return err
 		}},
 		{"RegisterNode", func() error {
-			_, err := other.RegisterNode(context.Background(), "team", "host-1", true)
+			_, err := other.RegisterNode(context.Background(), fleetIDOf(t, other, "team"), "host-1", true)
 			return err
 		}},
 		{"ListNodes", func() error {
-			_, err := other.ListNodes(context.Background(), "team")
+			_, err := other.ListNodes(context.Background(), fleetIDOf(t, other, "team"))
 			return err
 		}},
 	}
@@ -380,7 +383,7 @@ func TestDeleteFleet_任何管理员都能删(t *testing.T) {
 
 	// Fleets have no owner: the second system project may delete the
 	// first one's fleet as readily as its own.
-	if err := other.DeleteFleet(context.Background(), "team"); err != nil {
+	if err := other.DeleteFleet(context.Background(), fleetIDOf(t, other, "team")); err != nil {
 		t.Fatalf("DeleteFleet failed: %v", err)
 	}
 }
@@ -392,7 +395,7 @@ func TestDeleteFleet_还有机器时不能删(t *testing.T) {
 
 	// The machines are the fleet's members: a pool with machines in it is
 	// not empty.
-	err := b.DeleteFleet(context.Background(), "team")
+	err := b.DeleteFleet(context.Background(), fleetIDOf(t, b, "team"))
 	if err == nil {
 		t.Fatal("a fleet that still has machines should not have been deleted")
 	}
@@ -410,7 +413,7 @@ func TestDeleteFleet_还有沙箱时不能删(t *testing.T) {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
-	err := b.DeleteFleet(context.Background(), "team")
+	err := b.DeleteFleet(context.Background(), fleetIDOf(t, b, "team"))
 	if err == nil {
 		t.Fatal("a fleet that still holds boxes should not have been deleted")
 	}
@@ -429,7 +432,7 @@ func TestAddMember_任何管理员都能加入(t *testing.T) {
 
 	// Fleets have no owner: the second system project adds itself to the
 	// first one's fleet.
-	fleet, err := other.AddMember(context.Background(), "team", "")
+	fleet, err := other.AddMember(context.Background(), fleetIDOf(t, other, "team"), "")
 	if err != nil {
 		t.Fatalf("AddMember failed: %v", err)
 	}
@@ -441,7 +444,7 @@ func TestAddMember_任何管理员都能加入(t *testing.T) {
 	}
 
 	// Adding the same account twice changes nothing.
-	fleet, err = other.AddMember(context.Background(), "team", "")
+	fleet, err = other.AddMember(context.Background(), fleetIDOf(t, other, "team"), "")
 	if err != nil {
 		t.Fatalf("the second AddMember failed: %v", err)
 	}
@@ -450,10 +453,10 @@ func TestAddMember_任何管理员都能加入(t *testing.T) {
 	}
 
 	// And it can be taken off again.
-	if err := other.RemoveMember(context.Background(), "team", ""); err != nil {
+	if err := other.RemoveMember(context.Background(), fleetIDOf(t, other, "team"), ""); err != nil {
 		t.Fatalf("RemoveMember failed: %v", err)
 	}
-	members, err := other.ListMembers(context.Background(), "team")
+	members, err := other.ListMembers(context.Background(), fleetIDOf(t, other, "team"))
 	if err != nil {
 		t.Fatalf("ListMembers failed: %v", err)
 	}
@@ -531,7 +534,7 @@ func TestDeleteBox_机群里的其他人也能删(t *testing.T) {
 
 	// An ordinary project that is not on the member list may not touch
 	// the fleet.
-	if _, _, err := other.DeleteBox(context.Background(), "web"); err == nil {
+	if _, _, err := other.DeleteBox(context.Background(), boxIDOf(t, owner, "web")); err == nil {
 		t.Fatal("deleting a box in a fleet the account cannot use should have been refused")
 	}
 
@@ -547,7 +550,7 @@ func TestDeleteBox_机群里的其他人也能删(t *testing.T) {
 		t.Fatalf("save failed: %v", err)
 	}
 
-	if _, _, err := other.DeleteBox(context.Background(), "web"); err != nil {
+	if _, _, err := other.DeleteBox(context.Background(), boxIDOf(t, owner, "web")); err != nil {
 		t.Fatalf("DeleteBox failed: %v", err)
 	}
 }
@@ -556,11 +559,11 @@ func TestRegisterNode_同一台机器只登记一次(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 
-	first, err := b.RegisterNode(context.Background(), "team", "host-1", true)
+	first, err := b.RegisterNode(context.Background(), fleetIDOf(t, b, "team"), "host-1", true)
 	if err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
-	second, err := b.RegisterNode(context.Background(), "team", "host-1", true)
+	second, err := b.RegisterNode(context.Background(), fleetIDOf(t, b, "team"), "host-1", true)
 	if err != nil {
 		t.Fatalf("the second RegisterNode failed: %v", err)
 	}
@@ -568,7 +571,7 @@ func TestRegisterNode_同一台机器只登记一次(t *testing.T) {
 		t.Errorf("the node changed identity: %q then %q", first.ID, second.ID)
 	}
 
-	nodes, err := b.ListNodes(context.Background(), "team")
+	nodes, err := b.ListNodes(context.Background(), fleetIDOf(t, b, "team"))
 	if err != nil {
 		t.Fatalf("ListNodes failed: %v", err)
 	}
@@ -598,7 +601,7 @@ func TestAddMember_未知账号(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 
-	_, err := b.AddMember(context.Background(), "team", "u_nobody")
+	_, err := b.AddMember(context.Background(), fleetIDOf(t, b, "team"), "u_nobody")
 	if err == nil {
 		t.Fatal("adding an account that does not exist should have failed")
 	}
@@ -619,7 +622,7 @@ func TestRemoveMember_不在名单上(t *testing.T) {
 		t.Fatalf("CurrentProject failed: %v", err)
 	}
 
-	err = b.RemoveMember(context.Background(), "team", project.ID)
+	err = b.RemoveMember(context.Background(), fleetIDOf(t, b, "team"), project.ID)
 	if err == nil {
 		t.Fatal("removing an account that is not a member should have failed")
 	}
@@ -633,7 +636,7 @@ func TestSetFleetPublic_打开再关上(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 
-	fleet, err := b.SetFleetPublic(context.Background(), "team", true)
+	fleet, err := b.SetFleetPublic(context.Background(), fleetIDOf(t, b, "team"), true)
 	if err != nil {
 		t.Fatalf("SetFleetPublic failed: %v", err)
 	}
@@ -641,7 +644,7 @@ func TestSetFleetPublic_打开再关上(t *testing.T) {
 		t.Error("the fleet is still private")
 	}
 
-	fleet, err = b.SetFleetPublic(context.Background(), "team", false)
+	fleet, err = b.SetFleetPublic(context.Background(), fleetIDOf(t, b, "team"), false)
 	if err != nil {
 		t.Fatalf("SetFleetPublic failed: %v", err)
 	}
@@ -654,20 +657,20 @@ func TestRemoveNode_按id删(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 
-	first, err := b.RegisterNode(context.Background(), "team", "host-1", true)
+	first, err := b.RegisterNode(context.Background(), fleetIDOf(t, b, "team"), "host-1", true)
 	if err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
-	second, err := b.RegisterNode(context.Background(), "team", "host-2", true)
+	second, err := b.RegisterNode(context.Background(), fleetIDOf(t, b, "team"), "host-2", true)
 	if err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 
-	if err := b.RemoveNode(context.Background(), "team", first.ID); err != nil {
+	if err := b.RemoveNode(context.Background(), fleetIDOf(t, b, "team"), first.ID); err != nil {
 		t.Fatalf("RemoveNode failed: %v", err)
 	}
 
-	nodes, err := b.ListNodes(context.Background(), "team")
+	nodes, err := b.ListNodes(context.Background(), fleetIDOf(t, b, "team"))
 	if err != nil {
 		t.Fatalf("ListNodes failed: %v", err)
 	}
@@ -677,7 +680,7 @@ func TestRemoveNode_按id删(t *testing.T) {
 
 	// The host name is not the identity: removing by a host that exists
 	// is not a thing any more.
-	err = b.RemoveNode(context.Background(), "team", "host-2")
+	err = b.RemoveNode(context.Background(), fleetIDOf(t, b, "team"), "host-2")
 	if err == nil {
 		t.Fatal("removing by host should have failed")
 	}

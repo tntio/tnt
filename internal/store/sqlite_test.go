@@ -125,7 +125,7 @@ func TestStore_两个进程各写各的(t *testing.T) {
 	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
-	if _, err := backend.RegisterNode(context.Background(), "team", "machine-1", true); err != nil {
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "machine-1", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
 	box, err := backend.CreateBox(context.Background(), "web")

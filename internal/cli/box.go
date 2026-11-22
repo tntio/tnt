@@ -23,7 +23,7 @@ const eventCount = 10
 // runBox dispatches the box subcommands.
 func runBox(ctx context.Context, g *globals, args []string, env *Env) int {
 	if len(args) == 0 {
-		fmt.Fprintln(env.Stderr, "tnt box: expected a subcommand (create, list, delete, port-forward, ssh-proxy, events)")
+		fmt.Fprintln(env.Stderr, "tnt box: expected a subcommand (create, list, delete, start, stop, port-forward, ssh-proxy, events)")
 		return ExitUsage
 	}
 
@@ -42,6 +42,10 @@ func runBox(ctx context.Context, g *globals, args []string, env *Env) int {
 		return boxList(ctx, g, rest, env)
 	case "delete", "rm":
 		return boxDelete(ctx, g, rest, env)
+	case "start":
+		return boxStart(ctx, g, rest, env)
+	case "stop":
+		return boxStop(ctx, g, rest, env)
 	case "port-forward":
 		return boxPortForward(ctx, g, rest, env)
 	case "ssh-proxy":
@@ -74,13 +78,7 @@ func boxEvents(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 	if len(args) != 1 {
-		fmt.Fprintln(env.Stderr, "tnt box events: expected exactly one box name")
-		return ExitUsage
-	}
-
-	name := args[0]
-	if err := gateway.ValidateBoxName(name); err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box events: %v\n", err)
+		fmt.Fprintln(env.Stderr, "tnt box events: expected exactly one box")
 		return ExitUsage
 	}
 
@@ -91,7 +89,13 @@ func boxEvents(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	defer conn.close()
 
-	events, err := conn.client.ListEvents(ctx, name, eventCount)
+	box, err := resolveBox(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt box events", err)
+		return ExitError
+	}
+
+	events, err := conn.client.ListEvents(ctx, box.ID, eventCount)
 	if err != nil {
 		reportAPIError(env, "tnt box events", err)
 		return ExitError
@@ -141,13 +145,7 @@ func boxConnections(ctx context.Context, g *globals, args []string, env *Env) in
 		return ExitUsage
 	}
 	if len(args) != 1 {
-		fmt.Fprintln(env.Stderr, "tnt box connections: expected exactly one box name")
-		return ExitUsage
-	}
-
-	name := args[0]
-	if err := gateway.ValidateBoxName(name); err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box connections: %v\n", err)
+		fmt.Fprintln(env.Stderr, "tnt box connections: expected exactly one box")
 		return ExitUsage
 	}
 
@@ -158,7 +156,13 @@ func boxConnections(ctx context.Context, g *globals, args []string, env *Env) in
 	}
 	defer conn.close()
 
-	connections, err := conn.client.ListConnections(ctx, name)
+	box, err := resolveBox(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt box connections", err)
+		return ExitError
+	}
+
+	connections, err := conn.client.ListConnections(ctx, box.ID)
 	if err != nil {
 		reportAPIError(env, "tnt box connections", err)
 		return ExitError
@@ -307,13 +311,7 @@ func boxDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 	if len(args) != 1 {
-		fmt.Fprintln(env.Stderr, "tnt box delete: expected exactly one box name")
-		return ExitUsage
-	}
-
-	name := args[0]
-	if err := gateway.ValidateBoxName(name); err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box delete: %v\n", err)
+		fmt.Fprintln(env.Stderr, "tnt box delete: expected exactly one box")
 		return ExitUsage
 	}
 
@@ -324,16 +322,147 @@ func boxDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	defer conn.close()
 
-	if err := conn.client.DeleteBox(ctx, name); err != nil {
+	box, err := resolveBox(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt box delete", err)
+		return ExitError
+	}
+
+	if err := conn.client.DeleteBox(ctx, box.ID); err != nil {
 		reportAPIError(env, "tnt box delete", err)
 		return ExitError
 	}
 
 	if g.output == "json" {
-		return reportJSON(env, map[string]any{"deleted": name})
+		return reportJSON(env, map[string]any{"deleted": box.ID, "name": box.Name})
 	}
-	fmt.Fprintf(env.Stdout, "Box %s deleted\n", name)
+	fmt.Fprintf(env.Stdout, "Box %s deleted\n", box.Name)
 	return ExitOK
+}
+
+// boxStart starts a sandbox by hand.
+//
+// A box wakes up when somebody connects to it, and it falls asleep when
+// nobody has been in it for a while. This is the other half: the box is
+// started now, and it stays up until it is stopped or it falls asleep on
+// its own.
+func boxStart(ctx context.Context, g *globals, args []string, env *Env) int {
+	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box start: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box start: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetFlag(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box start: %v\n", err)
+		return ExitUsage
+	}
+	if len(args) != 1 {
+		fmt.Fprintln(env.Stderr, "tnt box start: expected exactly one box")
+		return ExitUsage
+	}
+
+	conn, err := g.connect(ctx, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box start: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+
+	box, err := resolveBox(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt box start", err)
+		return ExitError
+	}
+
+	// A box that is already up stays up: there is nothing to start.
+	alreadyRunning := box.State == api.BoxStateRunning
+
+	started, err := conn.client.StartBox(ctx, box.ID)
+	if err != nil {
+		reportAPIError(env, "tnt box start", err)
+		return ExitError
+	}
+
+	if g.output == "json" {
+		return reportJSON(env, started)
+	}
+	if alreadyRunning {
+		fmt.Fprintf(env.Stdout, "Box %s is already running (id=%s, state=%s)\n",
+			started.Name, started.ID, boxState(started.State))
+		return ExitOK
+	}
+	fmt.Fprintf(env.Stdout, "Box %s started (id=%s, state=%s)\n",
+		started.Name, started.ID, boxState(started.State))
+	return ExitOK
+}
+
+// boxStop puts a sandbox to sleep by hand.
+//
+// The container stops and the files are kept: the box is asleep, not
+// gone, and the next start brings it back.
+func boxStop(ctx context.Context, g *globals, args []string, env *Env) int {
+	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box stop: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box stop: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetFlag(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box stop: %v\n", err)
+		return ExitUsage
+	}
+	if len(args) != 1 {
+		fmt.Fprintln(env.Stderr, "tnt box stop: expected exactly one box")
+		return ExitUsage
+	}
+
+	conn, err := g.connect(ctx, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box stop: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+
+	box, err := resolveBox(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt box stop", err)
+		return ExitError
+	}
+
+	// A box that is already asleep stays asleep: there is nothing to
+	// stop.
+	alreadyAsleep := box.State == api.BoxStateSuspend
+
+	stopped, err := conn.client.StopBox(ctx, box.ID)
+	if err != nil {
+		reportAPIError(env, "tnt box stop", err)
+		return ExitError
+	}
+
+	if g.output == "json" {
+		return reportJSON(env, stopped)
+	}
+	if alreadyAsleep {
+		fmt.Fprintf(env.Stdout, "Box %s is already asleep (id=%s, state=%s)\n",
+			stopped.Name, stopped.ID, boxState(stopped.State))
+		return ExitOK
+	}
+	fmt.Fprintf(env.Stdout, "Box %s stopped (id=%s, state=%s)\n",
+		stopped.Name, stopped.ID, boxState(stopped.State))
+	return ExitOK
+}
+
+// boxState is what a box's state reads as when it is not known.
+func boxState(state string) string {
+	if state == "" {
+		return "unknown"
+	}
+	return state
 }
 
 // boxCreate creates a sandbox.
@@ -428,13 +557,7 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 		return ExitUsage
 	}
 	if len(args) < 1 || len(args) > 2 {
-		fmt.Fprintln(env.Stderr, "tnt box port-forward: usage: tnt box port-forward <box-name> [LOCAL_PORT:]REMOTE_PORT")
-		return ExitUsage
-	}
-
-	name := args[0]
-	if err := gateway.ValidateBoxName(name); err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
+		fmt.Fprintln(env.Stderr, "tnt box port-forward: usage: tnt box port-forward <box> [LOCAL_PORT:]REMOTE_PORT")
 		return ExitUsage
 	}
 
@@ -464,15 +587,21 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 	}
 	defer conn.close()
 
-	// The client asks the platform for a way in: the platform tells the
-	// machine carrying the box to publish that port, and answers with
-	// the name to use.
-	publish, err := conn.client.CreatePublish(ctx, name, spec.RemotePort)
+	box, err := resolveBox(ctx, conn.client, args[0])
 	if err != nil {
 		reportAPIError(env, "tnt box port-forward", err)
 		return ExitError
 	}
-	defer conn.client.DeletePublish(ctx, name, publish.ID)
+
+	// The client asks the platform for a way in: the platform tells the
+	// machine carrying the box to publish that port, and answers with
+	// the name to use.
+	publish, err := conn.client.CreatePublish(ctx, box.ID, spec.RemotePort)
+	if err != nil {
+		reportAPIError(env, "tnt box port-forward", err)
+		return ExitError
+	}
+	defer conn.client.DeletePublish(ctx, box.ID, publish.ID)
 
 	dialer, cleanup, err := g.openTunnel(ctx, env, conn, g.gatewayAddress(publish.Gateway))
 	if err != nil {
@@ -484,7 +613,7 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 	// The real local port matters when the user asked for an automatic one.
 	local := listener.Addr().(*net.TCPAddr).Port
 	fmt.Fprintf(env.Stdout, "Forwarding from %s -> %s:%d\n",
-		net.JoinHostPort(spec.Host(), strconv.Itoa(local)), name, spec.RemotePort)
+		net.JoinHostPort(spec.Host(), strconv.Itoa(local)), box.Name, spec.RemotePort)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -542,13 +671,7 @@ func boxSSHProxy(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 	if len(args) < 1 || len(args) > 2 {
-		fmt.Fprintln(env.Stderr, "tnt box ssh-proxy: usage: tnt box ssh-proxy <box-name> [port]")
-		return ExitUsage
-	}
-
-	name := args[0]
-	if err := gateway.ValidateBoxName(name); err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
+		fmt.Fprintln(env.Stderr, "tnt box ssh-proxy: usage: tnt box ssh-proxy <box> [port]")
 		return ExitUsage
 	}
 
@@ -571,15 +694,21 @@ func boxSSHProxy(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	defer platformConn.close()
 
-	// The client asks the platform for a way in: the platform tells the
-	// machine carrying the box to publish that port, and answers with
-	// the name to use.
-	publish, err := platformConn.client.CreatePublish(ctx, name, remotePort)
+	box, err := resolveBox(ctx, platformConn.client, args[0])
 	if err != nil {
 		reportAPIError(env, "tnt box ssh-proxy", err)
 		return ExitError
 	}
-	defer platformConn.client.DeletePublish(ctx, name, publish.ID)
+
+	// The client asks the platform for a way in: the platform tells the
+	// machine carrying the box to publish that port, and answers with
+	// the name to use.
+	publish, err := platformConn.client.CreatePublish(ctx, box.ID, remotePort)
+	if err != nil {
+		reportAPIError(env, "tnt box ssh-proxy", err)
+		return ExitError
+	}
+	defer platformConn.client.DeletePublish(ctx, box.ID, publish.ID)
 
 	dialer, cleanup, err := g.openTunnel(ctx, env, platformConn, g.gatewayAddress(publish.Gateway))
 	if err != nil {

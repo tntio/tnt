@@ -130,7 +130,18 @@
     假如 我有一个 project
     当 我执行 "tnt box delete ghost"
     那么 退出码应该是 1
-    并且 错误输出应该包含 does not exist
+    并且 错误输出应该包含 no box matches
+
+  场景: 名字指向好几个沙箱时报错
+    假如 我有一个 project
+    并且 我创建了机群 team
+    并且 我已经创建了沙箱 web
+    并且 平台把 project other 加进机群 team
+    并且 另一个 project 创建了沙箱 web
+    当 我用另一个 project 执行 "tnt box delete web"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 names 2 boxes
+    并且 错误输出应该包含 use the id
 
   场景: 只有入网命令接受 --fleet
     假如 我有一个 project

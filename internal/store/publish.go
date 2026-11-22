@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"sort"
-	"strings"
 	"time"
 
 	"tnthub.com/tnt/internal/api"
@@ -38,7 +37,9 @@ type Publish struct {
 //
 // The account has to own the box: a publish is a way in, and the platform
 // does not hand those out for boxes it does not own.
-func (b *Backend) CreatePublish(ctx context.Context, boxName string, port int) (*Publish, error) {
+//
+// The box is named by its id.
+func (b *Backend) CreatePublish(ctx context.Context, boxID string, port int) (*Publish, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -53,22 +54,17 @@ func (b *Backend) CreatePublish(ctx context.Context, boxName string, port int) (
 			"port %d is out of range — a published port is between 1 and 65535", port)
 	}
 
-	name := strings.TrimSpace(boxName)
-	if name == "" {
-		return nil, api.NewFault(400, "bad_request", "the box name is required")
-	}
-
 	var box Box
 	found := false
-	for _, b := range b.store.data.Boxes {
-		if b.Project == owner.ID && b.Name == name {
-			box = b
+	for _, candidate := range b.store.data.Boxes {
+		if candidate.Project == owner.ID && candidate.ID == boxID {
+			box = candidate
 			found = true
 			break
 		}
 	}
 	if !found {
-		return nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", name)
+		return nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
 	}
 
 	id, err := randomID("pub-", 6)
@@ -121,7 +117,9 @@ func (b *Backend) DeletePublish(ctx context.Context, id string) error {
 //
 // A publish is one client's way in, so the list is per account: two
 // clients asking for the same port hold two publishes.
-func (b *Backend) ListPublishes(ctx context.Context, boxName string) ([]api.Publish, error) {
+//
+// The box is named by its id.
+func (b *Backend) ListPublishes(ctx context.Context, boxID string) ([]api.Publish, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -134,14 +132,14 @@ func (b *Backend) ListPublishes(ctx context.Context, boxName string) ([]api.Publ
 	var box Box
 	found := false
 	for _, candidate := range b.store.data.Boxes {
-		if candidate.Project == owner.ID && candidate.Name == boxName {
+		if candidate.Project == owner.ID && candidate.ID == boxID {
 			box = candidate
 			found = true
 			break
 		}
 	}
 	if !found {
-		return nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxName)
+		return nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
 	}
 
 	publishes := []api.Publish{}

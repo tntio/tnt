@@ -45,17 +45,19 @@ func startTestGateway(t *testing.T) *testGateway {
 	newTestProject(t, db, "tok_abc")
 
 	backend := testBackend(t, db, "tok_abc")
-	if _, err := backend.CreateFleet(ctx, "team", api.FleetSettings{}); err != nil {
+	fleet, err := backend.CreateFleet(ctx, "team", api.FleetSettings{})
+	if err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
 	// The box runs on a machine in the pool.
-	if _, err := backend.RegisterNode(ctx, "team", "web-01", false); err != nil {
+	if _, err := backend.RegisterNode(ctx, fleet.ID, "web-01", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
-	if _, err := backend.CreateBox(ctx, "web"); err != nil {
+	box, err := backend.CreateBox(ctx, "web")
+	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
-	publish, err := backend.CreatePublish(ctx, "web", 22)
+	publish, err := backend.CreatePublish(ctx, box.ID, 22)
 	if err != nil {
 		t.Fatalf("CreatePublish failed: %v", err)
 	}
@@ -98,11 +100,11 @@ func startTestGateway(t *testing.T) *testGateway {
 		return tlsConfig, nil
 	})
 	publisher.SetGateway(ln.Addr().String())
-	box, ok := db.BoxByID(publish.Box)
+	carried, ok := db.BoxByID(publish.Box)
 	if !ok {
 		t.Fatalf("the box %s is not in the database", publish.Box)
 	}
-	publisher.SetNodeID(box.Node)
+	publisher.SetNodeID(carried.Node)
 	// The address is a resolver, because a box that was restarted has
 	// another address and the machine is asked again.
 	resolver := func(ctx context.Context, refresh bool) (string, error) {

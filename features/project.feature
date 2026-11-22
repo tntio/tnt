@@ -50,11 +50,20 @@
     并且 输出应该包含 Now using project other
     并且 当前 project 应该是 other
 
+  场景: project 可以用 id 指名
+    假如 我有一个 project
+    并且 我有另一个 project
+    并且 我记下 project other 的 id
+    当 我执行 "tnt project use 记下的 project id"
+    那么 退出码应该是 0
+    并且 输出应该包含 Now using project other
+    并且 当前 project 应该是 other
+
   场景: 切换到不存在的 project
     假如 我有一个 project
     当 我执行 "tnt project use nope"
     那么 退出码应该是 2
-    并且 错误输出应该包含 no project named nope
+    并且 错误输出应该包含 no project matches
 
   场景: 忘掉一个 project 只动本地
     假如 我有一个 project
@@ -69,7 +78,7 @@
     假如 我有一个 project
     当 我执行 "tnt project forget nope"
     那么 退出码应该是 2
-    并且 错误输出应该包含 no project named nope
+    并且 错误输出应该包含 no project matches
 
   场景: rotate 换掉密钥，id 不变
     假如 我有一个 project

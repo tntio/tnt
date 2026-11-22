@@ -570,7 +570,9 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 // The project may always delete its own box. Everybody else needs access
 // to the fleet the box lives in — that is the whole point of a fleet: it
 // is a shared place, and the accounts that may use it may clear it out.
-func (b *Backend) DeleteBox(ctx context.Context, name string) (Box, []Publish, error) {
+//
+// The box is named by its id.
+func (b *Backend) DeleteBox(ctx context.Context, boxID string) (Box, []Publish, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -580,33 +582,21 @@ func (b *Backend) DeleteBox(ctx context.Context, name string) (Box, []Publish, e
 		return Box{}, nil, err
 	}
 
-	idx := -1
-	for i, box := range b.store.data.Boxes {
-		if box.Project == owner.ID && box.Name == name {
-			idx = i
-			break
-		}
-	}
+	idx := b.store.boxIndex(boxID)
 	if idx < 0 {
+		return Box{}, nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
+	}
+	if b.store.data.Boxes[idx].Project != owner.ID {
 		// The box may belong to somebody else but sit in a fleet the
-		// caller may use. That is a delete the caller is allowed to make.
-		for i, box := range b.store.data.Boxes {
-			if box.Name != name {
-				continue
-			}
-			fleet, ok := b.store.fleetByID(box.Fleet)
-			if !ok {
-				continue
-			}
-			if _, allowed := b.store.fleetAccess(fleet, owner); !allowed {
-				continue
-			}
-			idx = i
-			break
+		// caller may use. That is a delete the caller is allowed to
+		// make.
+		fleet, ok := b.store.fleetByID(b.store.data.Boxes[idx].Fleet)
+		if !ok {
+			return Box{}, nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
 		}
-	}
-	if idx < 0 {
-		return Box{}, nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", name)
+		if _, allowed := b.store.fleetAccess(fleet, owner); !allowed {
+			return Box{}, nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
+		}
 	}
 
 	deleted := b.store.data.Boxes[idx]
@@ -662,6 +652,55 @@ func (b *Backend) ListBoxes(ctx context.Context) ([]api.Box, error) {
 
 	sort.Slice(boxes, func(i, j int) bool { return boxes[i].Name < boxes[j].Name })
 	return boxes, nil
+}
+
+// ListUsableBoxes returns the boxes the caller may act on.
+//
+// It is the list a client resolves a name against: the caller's own
+// boxes, and the boxes in the fleets the caller may use. A fleet is a
+// shared place, and the accounts that may use it may act on the boxes in
+// it.
+//
+// A box may be in both halves of the list — a box of the caller's own in
+// a fleet it may use — and it comes back once.
+func (b *Backend) ListUsableBoxes(ctx context.Context) ([]api.Box, error) {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	owner, err := b.store.projectByID(b.project)
+	if err != nil {
+		return nil, err
+	}
+
+	boxes := []api.Box{}
+	seen := map[string]bool{}
+	for _, box := range b.store.data.Boxes {
+		if seen[box.ID] {
+			continue
+		}
+		if box.Project != owner.ID && !b.store.mayUseBox(owner, box) {
+			continue
+		}
+		seen[box.ID] = true
+		boxes = append(boxes, b.store.boxView(owner, box))
+	}
+
+	sort.Slice(boxes, func(i, j int) bool { return boxes[i].Name < boxes[j].Name })
+	return boxes, nil
+}
+
+// mayUseBox says whether a project may act on a box it does not own.
+//
+// The box has to be in a fleet the project may use. The caller holds the
+// lock.
+func (s *Store) mayUseBox(project Project, box Box) bool {
+	fleet, ok := s.fleetByID(box.Fleet)
+	if !ok {
+		return false
+	}
+	_, allowed := s.fleetAccess(fleet, project)
+	return allowed
 }
 
 // AllFleets returns every fleet the platform knows about.

@@ -19,6 +19,52 @@
     那么 退出码应该是 1
     并且 错误输出应该包含 already exists
 
+  场景: 手动启动沙箱
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt box stop web"
+    并且 我执行 "tnt box start web"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web started
+    并且 输出应该包含 state=running
+
+  场景: 手动停止沙箱
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt box stop web"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web stopped
+    并且 输出应该包含 state=suspend
+
+  场景: 已经在跑的沙箱不用再启动
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt box start web"
+    那么 退出码应该是 0
+    并且 输出应该包含 already running
+
+  场景: 已经在睡的沙箱不用再停
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    并且 我执行 "tnt box stop web"
+    当 我执行 "tnt box stop web"
+    那么 退出码应该是 0
+    并且 输出应该包含 already asleep
+
+  场景: 沙箱可以用 id 指名
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    并且 我记下沙箱 web 的 id
+    当 我执行 "tnt box events 记下的沙箱 id"
+    那么 退出码应该是 0
+    并且 输出应该包含 created
+
+  场景: 指名不存在的沙箱会报错
+    假如 我有一个 project
+    当 我执行 "tnt box start ghost"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 no box matches
+
   场景: 列出已有的沙箱
     假如 我有一个 project
     并且 我已经创建了沙箱 web
@@ -75,7 +121,7 @@
     假如 我有一个 project
     当 我执行 "tnt box events ghost"
     那么 退出码应该是 1
-    并且 错误输出应该包含 box_not_found
+    并且 错误输出应该包含 no box matches
 
   场景: 没人连着的沙箱没有连接
     假如 我有一个 project
@@ -88,13 +134,13 @@
     假如 我有一个 project
     当 我执行 "tnt box connections ghost"
     那么 退出码应该是 1
-    并且 错误输出应该包含 box_not_found
+    并且 错误输出应该包含 no box matches
 
   场景: 沙箱事件需要一个名字
     假如 我有一个 project
     当 我执行 "tnt box events"
     那么 退出码应该是 2
-    并且 错误输出应该包含 expected exactly one box name
+    并且 错误输出应该包含 expected exactly one box
 
   场景: 沙箱列表不接受参数
     假如 我有一个 project
@@ -117,7 +163,7 @@
     假如 我有一个 project
     当 我执行 "tnt box create"
     那么 退出码应该是 2
-    并且 错误输出应该包含 expected exactly one box name
+    并且 错误输出应该包含 expected exactly one box
 
   场景: box 命令不再认 --token
     假如 我有一个 project

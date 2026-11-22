@@ -92,23 +92,25 @@ var serverRoutes = []string{
 	"DELETE /projects/{id}/certificates",
 	"GET /boxes",
 	"POST /boxes",
-	"DELETE /boxes/{name}",
+	"DELETE /boxes/{id}",
+	"POST /boxes/{id}/start",
+	"POST /boxes/{id}/stop",
 	"GET /fleets",
 	"POST /fleets",
-	"GET /fleets/{name}",
-	"PATCH /fleets/{name}",
-	"DELETE /fleets/{name}",
-	"GET /fleets/{name}/members",
-	"POST /fleets/{name}/members",
-	"DELETE /fleets/{name}/members/{id}",
-	"GET /fleets/{name}/nodes",
-	"POST /fleets/{name}/nodes",
-	"DELETE /fleets/{name}/nodes/{id}",
-	"GET /boxes/{name}/publishes",
-	"POST /boxes/{name}/publishes",
-	"DELETE /boxes/{name}/publishes/{id}",
-	"GET /boxes/{name}/events",
-	"GET /boxes/{name}/connections",
+	"GET /fleets/{id}",
+	"PATCH /fleets/{id}",
+	"DELETE /fleets/{id}",
+	"GET /fleets/{id}/members",
+	"POST /fleets/{id}/members",
+	"DELETE /fleets/{id}/members/{id}",
+	"GET /fleets/{id}/nodes",
+	"POST /fleets/{id}/nodes",
+	"DELETE /fleets/{id}/nodes/{id}",
+	"GET /boxes/{id}/publishes",
+	"POST /boxes/{id}/publishes",
+	"DELETE /boxes/{id}/publishes/{id}",
+	"GET /boxes/{id}/events",
+	"GET /boxes/{id}/connections",
 	"GET /nodes/connect",
 }
 
@@ -157,6 +159,10 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 	var rotated *testKey
 	// The publish the platform opened, used by the delete below.
 	publishID := ""
+	// The fleet and the box the platform made: the API takes ids, so
+	// the paths below name them by id.
+	fleetID := ""
+	boxID := ""
 	// The project and the machine the platform registered, used by the
 	// deletes below.
 	selfID := ""
@@ -240,35 +246,35 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			},
 		},
 		{
-			method: "GET", path: "/fleets/{name}", want: 200,
+			method: "GET", path: "/fleets/{id}", want: 200,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodGet, base+"/fleets/team", project, nil)
+				return request(t, http.MethodGet, base+"/fleets/"+fleetID, project, nil)
 			},
 		},
 		{
 			// Public is a property of the fleet, so it is a PATCH on the
 			// fleet itself — there is no `join` verb.
-			method: "PATCH", path: "/fleets/{name}", want: 200,
+			method: "PATCH", path: "/fleets/{id}", want: 200,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodPatch, base+"/fleets/team", project, map[string]bool{"public": true})
+				return request(t, http.MethodPatch, base+"/fleets/"+fleetID, project, map[string]bool{"public": true})
 			},
 		},
 		{
-			method: "POST", path: "/fleets/{name}/members", want: 201,
+			method: "POST", path: "/fleets/{id}/members", want: 201,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodPost, base+"/fleets/team/members", project, map[string]string{"account": ""})
+				return request(t, http.MethodPost, base+"/fleets/"+fleetID+"/members", project, map[string]string{"account": ""})
 			},
 		},
 		{
-			method: "GET", path: "/fleets/{name}/members", want: 200,
+			method: "GET", path: "/fleets/{id}/members", want: 200,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodGet, base+"/fleets/team/members", project, nil)
+				return request(t, http.MethodGet, base+"/fleets/"+fleetID+"/members", project, nil)
 			},
 		},
 		{
-			method: "POST", path: "/fleets/{name}/nodes", want: 201,
+			method: "POST", path: "/fleets/{id}/nodes", want: 201,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				status, body := request(t, http.MethodPost, base+"/fleets/team/nodes", project, map[string]string{"host": "web-01"})
+				status, body := request(t, http.MethodPost, base+"/fleets/"+fleetID+"/nodes", project, map[string]string{"host": "web-01"})
 				if status == http.StatusCreated {
 					// The record is not the machine: the machine is
 					// the connection. Start the real one, so the
@@ -279,9 +285,9 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			},
 		},
 		{
-			method: "GET", path: "/fleets/{name}/nodes", want: 200,
+			method: "GET", path: "/fleets/{id}/nodes", want: 200,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodGet, base+"/fleets/team/nodes", project, nil)
+				return request(t, http.MethodGet, base+"/fleets/"+fleetID+"/nodes", project, nil)
 			},
 		},
 		{
@@ -296,6 +302,19 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 				return request(t, http.MethodGet, base+"/boxes", project, nil)
 			},
 		},
+		{
+			// The box is put to sleep and started again by hand.
+			method: "POST", path: "/boxes/{id}/stop", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodPost, base+"/boxes/"+boxID+"/stop", project, nil)
+			},
+		},
+		{
+			method: "POST", path: "/boxes/{id}/start", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodPost, base+"/boxes/"+boxID+"/start", project, nil)
+			},
+		},
 
 		{
 			// The control channel is a WebSocket upgrade: a plain GET
@@ -306,13 +325,13 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			},
 		},
 		{
-			method: "POST", path: "/boxes/{name}/publishes", want: 201,
+			method: "POST", path: "/boxes/{id}/publishes", want: 201,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
 				// The machine's connection is a moment behind the
 				// record, so the publish is retried while it settles.
 				deadline := time.Now().Add(5 * time.Second)
 				for {
-					status, body := request(t, http.MethodPost, base+"/boxes/web/publishes", project, map[string]any{
+					status, body := request(t, http.MethodPost, base+"/boxes/"+boxID+"/publishes", project, map[string]any{
 						"port": 22,
 					})
 					if status != http.StatusConflict || time.Now().After(deadline) {
@@ -323,53 +342,53 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			},
 		},
 		{
-			method: "GET", path: "/boxes/{name}/publishes", want: 200,
+			method: "GET", path: "/boxes/{id}/publishes", want: 200,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodGet, base+"/boxes/web/publishes", project, nil)
+				return request(t, http.MethodGet, base+"/boxes/"+boxID+"/publishes", project, nil)
 			},
 		},
 		{
-			method: "GET", path: "/boxes/{name}/events", want: 200,
+			method: "GET", path: "/boxes/{id}/events", want: 200,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodGet, base+"/boxes/web/events", project, nil)
+				return request(t, http.MethodGet, base+"/boxes/"+boxID+"/events", project, nil)
 			},
 		},
 		{
 			// The connections are the gateway's picture of who is in
 			// the box right now. Nobody is, in this test.
-			method: "GET", path: "/boxes/{name}/connections", want: 200,
+			method: "GET", path: "/boxes/{id}/connections", want: 200,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodGet, base+"/boxes/web/connections", project, nil)
+				return request(t, http.MethodGet, base+"/boxes/"+boxID+"/connections", project, nil)
 			},
 		},
 		{
-			method: "DELETE", path: "/boxes/{name}/publishes/{id}", want: 200,
+			method: "DELETE", path: "/boxes/{id}/publishes/{id}", want: 200,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodDelete, base+"/boxes/web/publishes/"+publishID, project, nil)
+				return request(t, http.MethodDelete, base+"/boxes/"+boxID+"/publishes/"+publishID, project, nil)
 			},
 		},
 		{
-			method: "DELETE", path: "/boxes/{name}", want: 200,
+			method: "DELETE", path: "/boxes/{id}", want: 200,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodDelete, base+"/boxes/web", project, nil)
+				return request(t, http.MethodDelete, base+"/boxes/"+boxID, project, nil)
 			},
 		},
 		{
-			method: "DELETE", path: "/fleets/{name}/nodes/{id}", want: 200,
+			method: "DELETE", path: "/fleets/{id}/nodes/{id}", want: 200,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodDelete, base+"/fleets/team/nodes/"+nodeID, project, nil)
+				return request(t, http.MethodDelete, base+"/fleets/"+fleetID+"/nodes/"+nodeID, project, nil)
 			},
 		},
 		{
-			method: "DELETE", path: "/fleets/{name}/members/{id}", want: 200,
+			method: "DELETE", path: "/fleets/{id}/members/{id}", want: 200,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodDelete, base+"/fleets/team/members/"+selfID, project, nil)
+				return request(t, http.MethodDelete, base+"/fleets/"+fleetID+"/members/"+selfID, project, nil)
 			},
 		},
 		{
-			method: "DELETE", path: "/fleets/{name}", want: 200,
+			method: "DELETE", path: "/fleets/{id}", want: 200,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodDelete, base+"/fleets/team", project, nil)
+				return request(t, http.MethodDelete, base+"/fleets/"+fleetID, project, nil)
 			},
 		},
 		{
@@ -431,9 +450,33 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			projectID = p.ID
 		}
 
+		// The fleet the platform just made — the paths below name it
+		// by its id.
+		if o.method == "POST" && o.path == "/fleets" {
+			var made struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(body, &made); err != nil {
+				t.Fatalf("解析 fleet 失败: %v\n%s", err, body)
+			}
+			fleetID = made.ID
+		}
+
+		// The box the platform just made — the paths below name it by
+		// its id.
+		if o.method == "POST" && o.path == "/boxes" {
+			var made struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(body, &made); err != nil {
+				t.Fatalf("解析 box 失败: %v\n%s", err, body)
+			}
+			boxID = made.ID
+		}
+
 		// The machine the platform just registered — the delete below
 		// needs its id, not its host name.
-		if o.method == "POST" && o.path == "/fleets/{name}/nodes" {
+		if o.method == "POST" && o.path == "/fleets/{id}/nodes" {
 			var node struct {
 				ID string `json:"id"`
 			}
@@ -445,7 +488,7 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 
 		// The publish the platform just opened — the delete below needs
 		// its id.
-		if o.method == http.MethodPost && o.path == "/boxes/{name}/publishes" {
+		if o.method == http.MethodPost && o.path == "/boxes/{id}/publishes" {
 			var opened struct {
 				ID string `json:"id"`
 			}

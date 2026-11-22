@@ -99,8 +99,9 @@ func newFleet(t *testing.T, s *Server, token, name string) string {
 	if code != http.StatusCreated {
 		t.Fatalf("create fleet: status = %d, want 201\nbody: %v", code, out)
 	}
+	fleet, _ := out["id"].(string)
 
-	code, out = do(t, s, http.MethodPost, "/api/v1/fleets/"+name+"/nodes", token, `{"host":"web-01"}`)
+	code, out = do(t, s, http.MethodPost, "/api/v1/fleets/"+fleet+"/nodes", token, `{"host":"web-01"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("register node: status = %d, want 201\nbody: %v", code, out)
 	}
@@ -235,6 +236,62 @@ func TestListBoxes(t *testing.T) {
 	}
 	if box["state"] != "running" {
 		t.Errorf("box = %v, want the state running", box)
+	}
+}
+
+// TestStartStopBox_手动启停 is the box going up and down by hand.
+//
+// The box is asleep, and somebody says it should be running: the platform
+// puts it on a machine and tells that machine to boot it.
+func TestStartStopBox_手动启停(t *testing.T) {
+	s, _ := newTestServer(t)
+	token := newProject(t, s)
+	newFleet(t, s, token, "test")
+
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create box: status = %d, want 201\nbody: %v", code, out)
+	}
+	id, _ := out["id"].(string)
+	if id == "" {
+		t.Fatalf("no id in the response: %v", out)
+	}
+
+	// Put it to sleep.
+	code, out = do(t, s, http.MethodPost, "/api/v1/boxes/"+id+"/stop", token, "")
+	if code != http.StatusOK {
+		t.Fatalf("stop box: status = %d, want 200\nbody: %v", code, out)
+	}
+	if out["state"] != api.BoxStateSuspend {
+		t.Errorf("box = %v, want the state %q", out, api.BoxStateSuspend)
+	}
+
+	// And start it again.
+	code, out = do(t, s, http.MethodPost, "/api/v1/boxes/"+id+"/start", token, "")
+	if code != http.StatusOK {
+		t.Fatalf("start box: status = %d, want 200\nbody: %v", code, out)
+	}
+	if out["state"] != api.BoxStateRunning {
+		t.Errorf("box = %v, want the state %q", out, api.BoxStateRunning)
+	}
+}
+
+// TestStartStopBox_别人的箱子不关 is a box that is not the caller's.
+func TestStartStopBox_别人的箱子不关(t *testing.T) {
+	s, _ := newTestServer(t)
+	tokenA := newProject(t, s)
+	tokenB := newProject(t, s)
+	newFleet(t, s, tokenA, "test")
+
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", tokenA, `{"name":"web"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create box: status = %d, want 201\nbody: %v", code, out)
+	}
+	id, _ := out["id"].(string)
+
+	code, _ = do(t, s, http.MethodPost, "/api/v1/boxes/"+id+"/stop", tokenB, "")
+	if code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404 — the box is not the caller's", code)
 	}
 }
 

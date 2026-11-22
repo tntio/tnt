@@ -34,12 +34,18 @@ func postPublish(t *testing.T, ts *httptest.Server, statePath, project, box stri
 	if err != nil {
 		t.Fatalf("encode the request: %v", err)
 	}
-	path := "/api/v1/boxes/" + box + "/publishes"
+
+	// The box is named by its id: the platform's API takes ids.
+	p := loadTestProject(t, statePath, project)
+	carried, found := store.NewStore(statePath).BoxByProject(p.id, box)
+	if !found {
+		t.Fatalf("there is no box named %q", box)
+	}
+	path := "/api/v1/boxes/" + carried.ID + "/publishes"
 	req, err := http.NewRequest(http.MethodPost, ts.URL+path, strings.NewReader(string(body)))
 	if err != nil {
 		t.Fatalf("build the request: %v", err)
 	}
-	p := loadTestProject(t, statePath, project)
 	sig, err := sign.Sign(p.key, p.id, http.MethodPost, path, body)
 	if err != nil {
 		t.Fatalf("sign the request: %v", err)
