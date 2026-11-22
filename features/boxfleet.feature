@@ -36,14 +36,14 @@
 
   场景: 只有一个机群时直接用它
     假如 我有一个 project
-    并且 我创建了机群 pool
+    并且 我有权限使用机群 pool
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 fleet=pool
 
   场景: 非 public 的机群优先于 public 的机群
     假如 我有一个 project
-    并且 我创建了机群 mine
+    并且 我有权限使用机群 mine
     并且 另一个 project 创建了机群 theirs
     并且 平台把机群 theirs 设置成公开
     并且 我给机群 theirs 加一台机器
@@ -53,8 +53,8 @@
 
   场景: 多个非 public 的机群选最新创建的
     假如 我有一个 project
-    并且 我创建了机群 one
-    并且 我创建了机群 two
+    并且 我有权限使用机群 one
+    并且 我有权限使用机群 two
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 fleet=two
@@ -73,11 +73,29 @@
     假如 我有一个 project
     并且 我创建了机群 pool
     并且 我创建了空机群 empty
+    并且 我有权限使用机群 pool
+    并且 我有权限使用机群 empty
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 fleet=empty
     并且 输出应该包含 waiting_capacity
     并且 输出不应该包含 fleet=pool
+
+  场景: 自己建的机群也得有用权才能放箱子
+    假如 我有一个 project
+    并且 我创建了机群 pool
+    当 我执行 "tnt box create web"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 no_permission
+    并且 错误输出应该包含 member list
+
+  场景: 别人建的机群也能放箱子
+    假如 我有一个 project
+    并且 另一个 project 创建了机群 pool
+    并且 我有权限使用机群 pool
+    当 我执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
 
   场景: 普通用户不选机群，平台替他挑一个能放箱子的
     假如 我有一个 project
@@ -153,7 +171,7 @@
 
   场景: 箱子删了机器就把箱子收走
     假如 我有一个 project
-    并且 我创建了机群 pool
+    并且 我有权限使用机群 pool
     并且 我把机器接入机群 pool
     并且 我启动 "tnt fleet node --sandbox stub"
     并且 节点已经连上平台

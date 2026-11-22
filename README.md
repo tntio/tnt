@@ -56,7 +56,9 @@ not change anything observable from the command line:
   platform keeps the public half and checks every request against it.
 - The same key always names the same project: the id is derived from it.
 - A box belongs to the project that created it.
-- A box lives in exactly one fleet, and the fleet decides who may use it.
+- A box lives in exactly one fleet, and the fleet decides who may use it:
+  its members, and everybody when it is public. Creating a fleet grants
+  nothing.
 - A request that is not signed — or whose signature does not match — is
   rejected.
 - The fleet commands are for the system project, and the platform says so.
@@ -343,9 +345,9 @@ tnt fleet create <name>            Create a fleet. --idle-minutes <n> says
                                     --cpus and --memory-mib say how big
                                     they are; --oversubscription-ratio <f>
                                     says how full a machine may get.
-tnt fleet list                     List the fleets you can use.
+tnt fleet list                     List the fleets you manage.
 tnt fleet join <name>              Put yourself on a fleet's member list.
-tnt fleet delete <name>            Delete a fleet you own.
+tnt fleet delete <name>            Delete a fleet you manage.
 tnt fleet connect [--fleet <f>]     Join this machine to a fleet as a node.
                                     --fleet-dir <dir> says where the
                                     boxes live; the fleet may have more
@@ -495,9 +497,14 @@ the pool — so a box is placed on a **node**, and the node belongs to a
 fleet.
 
 The fleet is also the unit of access: it decides who may place work on
-those machines. The platform refuses to create a box when the account may
-use no fleet at all — but a fleet with no machine in it is not a refusal:
-the box waits for one.
+those machines. The right to use it is a **membership** — or the fleet
+being **public** — and nothing else. Creating a fleet grants nothing, not
+even to the system project: it manages the fleets, and it uses one the way
+anybody else does.
+
+The platform refuses to create a box when the account may use no fleet at
+all — but a fleet with no machine in it is not a refusal: the box waits
+for one.
 
 The fleet is a **system-project concept**. An ordinary project never
 sees it, never picks it, and is never told which fleet or which machine
@@ -511,10 +518,18 @@ Fleet pool created (id=flt_25671f528c0a)
 $ tnt fleet connect --fleet pool
 Connected to fleet pool as node nod_b2b2cc831d3d (host=web-01)
 
+$ tnt fleet join pool
+Joined fleet pool (id=flt_25671f528c0a)
+
 $ tnt fleet list
 NAME  ID                ACCESS         MEMBERS  NODES  BOXES
-pool  flt_25671f528c0a  system        0        1      1
+pool  flt_25671f528c0a  member        1        1      1
 ```
+
+The `ACCESS` column says what the account may do with the fleet: `member`
+(it is on the member list), `public` (the fleet is open to everybody), or
+`none` (it may not put boxes there). A fleet that was just created says
+`none` — the creator is not a member of it until it joins.
 
 The shape is the one Loop uses: a managed fleet is a pool of nodes, and
 the things that run are placed on a node of that pool.
@@ -586,7 +601,8 @@ up.
 Fleets are the platform's layer — pools of machines that decide who may
 put work on them — so `tnt fleet …` is for **the system project** only:
 the one project that is tnt itself. Everybody else gets *usage rights*,
-which the system project hands out.
+which the system project hands out — and the system project needs them
+for itself too.
 
 A project is a key pair, not a user: there is no login, no password and
 no account. The public key is the whole credential, the id is derived from
@@ -635,7 +651,7 @@ Two things follow from the rule:
 
 | Right | Who has it |
 |---|---|
-| Put **their own** boxes on the fleet's machines | The members, everybody when it is public, and the system project |
+| Put **their own** boxes on the fleet's machines | The members, and everybody when it is public — **nobody else, the system project included** |
 | See or delete a box of another project | **Nobody** — a project is the unit of isolation |
 | Manage the fleet (members, machines, delete) | **The system project** — a fleet has no owner |
 | Run `tnt fleet …` at all | **Only the system project** |
@@ -643,8 +659,10 @@ Two things follow from the rule:
 | Choose the fleet or the machine for a new box | **Nobody** — the platform picks |
 
 A fleet belongs to the platform, not to whoever created it. The system
-project may change its member list, take its machines out, or delete it —
-and it may use every fleet.
+project may change its member list, take its machines out, or delete it.
+Creating one is not a right to use it: the system project puts itself on
+the member list like anybody else, and until it does, it may manage the
+fleet but not put a box on it.
 
 ### Two ways into a fleet
 
@@ -653,9 +671,11 @@ a project     →  it is on the fleet's member list
 everybody     →  the fleet is public
 ```
 
-What a membership gives is the right to put **your own** boxes on those
-machines. It is not a way into the boxes other projects put there: those
-stay theirs, and nobody else may see or delete them.
+That is the whole list. There is no third way: not having created the
+fleet, not being the platform's own project. A membership is the right to
+put **your own** boxes on those machines. It is not a way into the boxes
+other projects put there: those stay theirs, and nobody else may see or
+delete them.
 
 `tnt fleet join <name>` is the self-service half of the member list: it
 POSTs to `/fleets/{name}/members` with the caller's own project. With the
@@ -667,9 +687,9 @@ may run the fleet commands at all.
 changed with `PATCH /fleets/{name}` and the fleet keeps its member list
 either way.
 
-The `ACCESS` column of `tnt fleet list` says why a project may use a
-fleet: `member` (on the list), `public` (everybody), or `system` (the
-platform's own project, for which every fleet is usable).
+The `ACCESS` column of `tnt fleet list` says what the account may do
+with the fleet: `member` (on the list), `public` (everybody), or `none`
+(neither — it may manage the fleet, but not use it).
 
 ### Placing a box: the platform picks the fleet and the machine
 
@@ -690,7 +710,8 @@ has no room, the box waits there: it does not fall back to another fleet.
 |---|---|
 | The project may use no fleet | `no_permission` — `you do not have permission to create boxes — ask the system project for access` |
 | Several fleets | A non-public one first, the newest of those; public only when there is no non-public fleet |
-| The system project has no fleet | `no_fleet` — `no fleet is available — create one with tnt fleet create` |
+| There is no fleet at all | `no_fleet` — `no fleet is available — create one with tnt fleet create` |
+| The system project is on no member list | `no_permission` — `you are not on the member list of any fleet, and no fleet is public — put your project on a member list to use one` |
 | The chosen fleet has no machine | The box is created in **`waiting_capacity`**, and the platform puts it on a machine as soon as one comes up |
 | Every machine of the chosen fleet is full | The box is created in **`waiting_capacity`**, and the platform puts it on a machine as soon as one has room |
 
@@ -761,6 +782,9 @@ CREATE TABLE projects (
 - `system: 1` — the platform's own project: it may run the fleet commands.
 - `system: 0` — an ordinary project: it gets usage rights, nothing more.
 
+`system` says what the project may **manage**, not what it may **use**:
+the usage rights are in the fleet's member list.
+
 Only the `id` is identity, and the id is derived from the public key: the
 same key always names the same project. `name` is what the project is
 called — a label, and **not unique**. A box name is a label too, and it
@@ -806,8 +830,9 @@ CREATE TABLE fleet_members (
 - `cpus` and `memory_mib` — how much of the machine each box of the fleet
   gets. Zero means the container runtime's own default.
 
-The system project may use every fleet whether it is on the list or not,
-so the list is about ordinary projects.
+The list is the whole of it: a project that is not on it may not use the
+fleet — the system project included. Being the platform's own project
+says what it may manage, not what it may use.
 
 **The machines.**
 
@@ -914,8 +939,9 @@ copied here, so renaming a box does not leave a stale name behind.
 
 `tnt fleet join <name>` puts **your** project on the fleet's member list:
 `POST /fleets/{name}/members` with an empty project. The system project may
-join any fleet — there is no ownership to get in the way. Joining a fleet
-you already joined succeeds and changes nothing.
+join any fleet — there is no ownership to get in the way — and it has to
+join one to put its own boxes there. Joining a fleet you already joined
+succeeds and changes nothing.
 
 To add somebody else, name their project id in the body:
 

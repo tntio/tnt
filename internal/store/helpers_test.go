@@ -64,6 +64,30 @@ func fleetIDOf(t *testing.T, b *Backend, name string) string {
 	return ""
 }
 
+// joinFleet puts the calling project on a fleet's member list.
+//
+// That is the right to put its own boxes on the fleet's machines. Creating
+// the fleet is not what grants it: the member list is.
+func joinFleet(t *testing.T, b *Backend, name string) {
+	t.Helper()
+	if _, err := b.AddMember(context.Background(), fleetIDOf(t, b, name), ""); err != nil {
+		t.Fatalf("AddMember failed: %v", err)
+	}
+}
+
+// usableFleet makes a fleet the account may put boxes on.
+//
+// It is the fleet and the right to use it: the account goes on the member
+// list, because that is what every test that places a box needs. A test
+// that is about the rule itself — what a membership gives and what
+// creating a fleet does not — makes the two steps apart.
+func usableFleet(t *testing.T, b *Backend, name string) *api.Fleet {
+	t.Helper()
+	fleet := createFleet(t, b, name)
+	joinFleet(t, b, name)
+	return fleet
+}
+
 // boxIDOf is the id of the box with that name.
 //
 // The API takes a box by its id; the tests talk about boxes by name, so
@@ -110,6 +134,7 @@ func aBox(t *testing.T, st *Store, name string) aBoxFixture {
 	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "machine-1", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
+	joinFleet(t, backend, "team")
 	box, err := backend.CreateBox(context.Background(), name)
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)

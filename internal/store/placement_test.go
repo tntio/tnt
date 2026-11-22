@@ -52,7 +52,7 @@ func TestNodeLoad_负载是箱子和机器的比例(t *testing.T) {
 // default.
 func TestPickNode_最闲的机器先接箱子(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 
 	// Two machines: the first one is carrying a box, the second one is
 	// empty.
@@ -91,7 +91,7 @@ func TestPickNode_最闲的机器先接箱子(t *testing.T) {
 // fleet's least loaded machine.
 func TestPlaceBox_机器没了就换个机器(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 
 	// Two machines. The box is put on the first one.
 	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", true); err != nil {
@@ -139,7 +139,7 @@ func TestPlaceBox_机器没了就换个机器(t *testing.T) {
 // moved.
 func TestPlaceBox_箱子换机器不会睡着(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 
 	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
@@ -185,7 +185,7 @@ func TestPlaceBox_箱子换机器不会睡着(t *testing.T) {
 // its files are on that machine.
 func TestPlaceBox_机器还在就不动(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 
 	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
@@ -216,7 +216,7 @@ func TestPlaceBox_机器还在就不动(t *testing.T) {
 // that a box went to sleep.
 func TestReportState_箱子的状态记下来了(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
 
 	box, err := backend.CreateBox(context.Background(), "web")

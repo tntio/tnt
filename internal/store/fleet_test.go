@@ -152,8 +152,9 @@ func TestCreateFleet(t *testing.T) {
 	if !strings.HasPrefix(fleet.ID, "flt_") {
 		t.Errorf("ID = %q, want it to start with flt_", fleet.ID)
 	}
-	if fleet.Access != api.AccessSystem {
-		t.Errorf("Access = %q, want %q", fleet.Access, api.AccessSystem)
+	if fleet.Access != api.AccessNone {
+		t.Errorf("Access = %q, want %q — creating a fleet grants no usage right",
+			fleet.Access, api.AccessNone)
 	}
 	if fleet.Members != 0 {
 		t.Errorf("Members = %d, want an empty roster", fleet.Members)
@@ -211,6 +212,7 @@ func TestCreateBox_只有一个机群时直接用它(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 	addMachine(t, b, "team")
+	joinFleet(t, b, "team")
 
 	box, err := b.CreateBox(context.Background(), "web")
 	if err != nil {
@@ -224,6 +226,7 @@ func TestCreateBox_只有一个机群时直接用它(t *testing.T) {
 func TestCreateBox_非public优先(t *testing.T) {
 	store, mine := newFleetBackend(t, "tok_abc")
 	createFleet(t, mine, "mine")
+	joinFleet(t, mine, "mine")
 
 	// Another account's fleet, opened to everybody — and created after
 	// the first one, so it is the newest. It still loses: a non-public
@@ -278,7 +281,9 @@ func TestCreateBox_选中的机群没容量也不换机群(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "roomy")
 	addMachine(t, b, "roomy")
+	joinFleet(t, b, "roomy")
 	createFleet(t, b, "empty") // newer, and no machine
+	joinFleet(t, b, "empty")
 
 	box, err := b.CreateBox(context.Background(), "web")
 	if err != nil {
@@ -298,6 +303,9 @@ func TestCreateBox_自己的多个机群也选最新的(t *testing.T) {
 	createFleet(t, b, "two")
 	createFleet(t, b, "three")
 	addMachine(t, b, "three")
+	joinFleet(t, b, "one")
+	joinFleet(t, b, "two")
+	joinFleet(t, b, "three")
 
 	box, err := b.CreateBox(context.Background(), "web")
 	if err != nil {
@@ -409,6 +417,7 @@ func TestDeleteFleet_还有沙箱时不能删(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 	addMachine(t, b, "team")
+	joinFleet(t, b, "team")
 	if _, err := b.CreateBox(context.Background(), "web"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
@@ -531,6 +540,7 @@ func TestDeleteBox_机群里的其他人不能删(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 	addMachine(t, owner, "team")
+	joinFleet(t, owner, "team")
 	if _, err := owner.CreateBox(context.Background(), "web"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
@@ -586,14 +596,31 @@ func TestRegisterNode_同一台机器只登记一次(t *testing.T) {
 	}
 }
 
-func TestCreateBox_管理员不用入群也能用(t *testing.T) {
+// TestCreateBox_管理员也得有用权 is the rule.
+//
+// The system project manages the fleets — it creates them, it puts the
+// machines in them — but using one is a separate thing: it has to be on
+// the member list, like anybody else. Creating a fleet is not what grants
+// the right.
+func TestCreateBox_管理员也得有用权(t *testing.T) {
 	store, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 	addMachine(t, b, "team")
 
 	// The second system project is on no member list, and the fleet is not
-	// public — but fleets are the platform's, and the system project use them.
+	// public: it may manage the fleet, but it may not put a box on it.
 	other := secondSystem(t, store, "tok_other")
+	_, err := other.CreateBox(context.Background(), "web")
+	if err == nil {
+		t.Fatal("a system project with no usage right should have been refused")
+	}
+	fault, _ := api.AsFault(err)
+	if fault == nil || fault.Code != api.CodeNoPermission {
+		t.Fatalf("error = %v, want a no_permission fault", err)
+	}
+
+	// On the member list, it may.
+	joinFleet(t, other, "team")
 	box, err := other.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)

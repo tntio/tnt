@@ -89,7 +89,7 @@
 
   场景: 新建的沙箱会被机器启动
     假如 我有一个 project
-    并且 我创建了机群 pool
+    并且 我有权限使用机群 pool
     并且 我把机器接入机群 pool
     当 我启动 "tnt fleet node --sandbox stub"
     并且 机群 pool 里的节点状态应该是 ready
@@ -101,7 +101,7 @@
 
   场景: 新建的沙箱会记下它起来了
     假如 我有一个 project
-    并且 我创建了机群 pool
+    并且 我有权限使用机群 pool
     并且 我把机器接入机群 pool
     当 我启动 "tnt fleet node --sandbox stub"
     并且 机群 pool 里的节点状态应该是 ready

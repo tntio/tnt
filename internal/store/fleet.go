@@ -20,6 +20,11 @@ import (
 // A member is a project id. Members are added and removed by the system
 // project, either through the API or through `tnt fleet join` for its own
 // project.
+//
+// Managing a fleet and using one are two different things. The system
+// project manages every fleet — that is what it is for — but it uses one
+// the way anybody else does: by being on its member list, or by the fleet
+// being public. Creating a fleet grants nothing.
 type Fleet struct {
 	// ID is the fleet's identifier.
 	ID string
@@ -601,11 +606,10 @@ func (s *Store) registerNodeLocked(project Project, fleet Fleet, host string, cp
 		return Node{}, err
 	}
 
-	if _, ok := s.fleetAccess(fleet, project); !ok {
-		return Node{}, api.NewFault(403, api.CodeFleetForbidden,
-			"you are not allowed to use fleet %q", fleet.Name)
-	}
-
+	// The machines of a fleet are the platform's business: putting one
+	// in it is managing the fleet, and managing is what the system
+	// project does. It is not a usage right — the boxes that run there
+	// belong to the projects that have one.
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return Node{}, api.NewFault(400, "bad_request", "the node host is required")
@@ -905,10 +909,6 @@ func (b *Backend) ListNodes(ctx context.Context, fleetID string) ([]api.Node, er
 	if !ok {
 		return nil, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetID)
 	}
-	if _, ok := b.store.fleetAccess(fleet, caller); !ok {
-		return nil, api.NewFault(403, api.CodeFleetForbidden,
-			"you are not allowed to use fleet %q", fleet.Name)
-	}
 
 	nodes := []api.Node{}
 	for _, node := range b.store.data.Nodes {
@@ -947,8 +947,14 @@ func (s *Store) pickFleet(project Project) (Fleet, error) {
 
 	if !found {
 		if project.System {
-			return Fleet{}, api.NewFault(409, api.CodeNoFleet,
-				"no fleet is available — create one with `tnt fleet create`")
+			if len(s.data.Fleets) == 0 {
+				return Fleet{}, api.NewFault(409, api.CodeNoFleet,
+					"no fleet is available — create one with `tnt fleet create`")
+			}
+			// There are fleets, and this project may use none of them:
+			// it created them, but creating grants nothing.
+			return Fleet{}, api.NewFault(403, api.CodeNoPermission,
+				"you are not on the member list of any fleet, and no fleet is public — put your project on a member list to use one")
 		}
 		// The account is not in any fleet. Saying "no fleet" would tell
 		// it about a concept it is not supposed to know, so the platform
@@ -1595,22 +1601,21 @@ func (s *Store) boxView(project Project, box Box) api.Box {
 	return view
 }
 
-// fleetAccess says how the user may use the fleet.
+// fleetAccess says how the project may use the fleet.
 //
-// Membership and the public flag are the only grants. The system project
-// may use every fleet as well — fleets have no owner, and a project that
-// could manage a fleet but not put a box in it would be a strange thing —
-// but that is reported last, so a listing still says "member" or "public"
-// when that is the more specific reason.
+// Membership and the public flag are the only grants. Nothing else is:
+// creating the fleet grants nothing, and being the system project grants
+// nothing either — the system project manages the fleets, but it puts its
+// own boxes on a fleet's machines on the same terms as anybody else.
+//
+// The answer is the reason, so a listing can say why: "member" (on the
+// list) or "public" (everybody).
 func (s *Store) fleetAccess(fleet Fleet, project Project) (string, bool) {
 	if containsID(fleet.Members, project.ID) {
 		return api.AccessMember, true
 	}
 	if fleet.Public {
 		return api.AccessPublic, true
-	}
-	if project.System {
-		return api.AccessSystem, true
 	}
 	return "", false
 }
@@ -1664,10 +1669,17 @@ func (s *Store) countBoxes(fleetID string) int {
 }
 
 // fleetView projects a fleet for the API.
+//
+// The system project manages every fleet, so it sees them all — but
+// seeing is not using: a fleet it is not a member of is reported as
+// "none", which says that it may not put a box there.
 func (s *Store) fleetView(fleet Fleet, project Project) (*api.Fleet, bool) {
 	access, ok := s.fleetAccess(fleet, project)
 	if !ok {
-		return nil, false
+		if !project.System {
+			return nil, false
+		}
+		access = api.AccessNone
 	}
 
 	view := &api.Fleet{

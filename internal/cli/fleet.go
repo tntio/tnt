@@ -18,7 +18,9 @@ import (
 // another project's boxes.
 //
 // A fleet has no owner: it belongs to the platform, and the system project
-// manages it.
+// manages it. Managing a fleet and using one are two different things:
+// the system project manages every fleet, and it uses one only when it
+// is on the member list or the fleet is public.
 //
 // The whole group belongs to the system project, and Run only gets here for
 // one: for anybody else `tnt fleet` is an unknown command.
@@ -120,7 +122,12 @@ func fleetCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	return ExitOK
 }
 
-// fleetList lists the fleets the current account can use.
+// fleetList lists the fleets the current account manages.
+//
+// The system project manages them all: it creates them, puts machines in
+// them and takes them away. What it may not do is use them for its own
+// boxes unless it is on the member list — that is what the ACCESS column
+// says.
 func fleetList(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet list: %v\n", err)
@@ -167,6 +174,7 @@ func fleetList(ctx context.Context, g *globals, args []string, env *Env) int {
 	// NODES is the size of the pool — the machines serving it — and
 	// BOXES is the work running on them. There is no owner column: a
 	// fleet belongs to the platform, and the system project manages it.
+	// ACCESS says whether this project may put its own boxes there.
 	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "NAME\tID\tACCESS\tMEMBERS\tNODES\tBOXES")
 	for _, f := range fleets {
@@ -227,7 +235,10 @@ func fleetDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 	return ExitOK
 }
 
-// fleetJoin joins the current account to a fleet.
+// fleetJoin puts the current account on a fleet's member list.
+//
+// That is the right to put its own boxes on the fleet's machines — the
+// same right the member list gives anybody else.
 func fleetJoin(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet join: %v\n", err)

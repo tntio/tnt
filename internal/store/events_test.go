@@ -13,7 +13,7 @@ import (
 // platform tells a machine to boot it right away.
 func TestCreateBox_新箱子是跑着的(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
 
 	box, err := backend.CreateBox(context.Background(), "web")
@@ -30,7 +30,7 @@ func TestCreateBox_新箱子是跑着的(t *testing.T) {
 // platform where its box is.
 func TestReportState_机器说的就是箱子的状态(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
 
 	box, err := backend.CreateBox(context.Background(), "web")
@@ -61,7 +61,7 @@ func TestReportState_机器说的就是箱子的状态(t *testing.T) {
 // looking at the box has to be able to see why it is not running.
 func TestReportState_起不来的箱子说清楚为什么(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
 
 	box, err := backend.CreateBox(context.Background(), "web")
@@ -95,7 +95,7 @@ func TestReportState_起不来的箱子说清楚为什么(t *testing.T) {
 // it does not understand.
 func TestReportState_不认识的状态不收(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
 
 	box, err := backend.CreateBox(context.Background(), "web")
@@ -117,7 +117,7 @@ func TestReportState_不认识的状态不收(t *testing.T) {
 // on another machine now: what it says is about the past.
 func TestReportState_别人的箱子不管(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
 
 	box, err := backend.CreateBox(context.Background(), "web")
@@ -140,7 +140,7 @@ func TestReportState_别人的箱子不管(t *testing.T) {
 // event comes first.
 func TestBoxEvents_由新到旧(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
 
 	box, err := backend.CreateBox(context.Background(), "web")
@@ -174,7 +174,7 @@ func TestBoxEvents_由新到旧(t *testing.T) {
 // end.
 func TestBoxEvents_只留最近的几条(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
 
 	box, err := backend.CreateBox(context.Background(), "web")
@@ -206,7 +206,7 @@ func TestBoxEvents_只留最近的几条(t *testing.T) {
 // nothing should find out why.
 func TestRecordEvent_平台自己写的一行(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
 
 	box, err := backend.CreateBox(context.Background(), "web")

@@ -68,6 +68,8 @@ func Test端到端(t *testing.T) {
 	e.t.Log("project 建好了，id 拿到了")
 	e.createFleet()
 	e.t.Log("机群 team 建好了")
+	e.useFleet()
+	e.t.Log("project 上了机群的成员名单")
 	e.joinFleet()
 	e.t.Log("机器接进了机群")
 	e.runNode()
@@ -252,6 +254,22 @@ func (e *e2e) createFleet() {
 	}
 	if !strings.Contains(out, "Fleet team created") {
 		e.t.Fatalf("建机群没有报出机群:\n%s", out)
+	}
+}
+
+// useFleet puts the project on the fleet's member list.
+//
+// That is the right to put its own boxes on the machines of the fleet:
+// creating the fleet is not what grants it.
+func (e *e2e) useFleet() {
+	e.t.Helper()
+
+	out, errOut, code := e.run("fleet", "join", "team")
+	if code != 0 {
+		e.t.Fatalf("加入机群失败 (exit=%d)\n%s\n%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "Joined fleet team") {
+		e.t.Fatalf("加入机群没有报出:\n%s", out)
 	}
 }
 

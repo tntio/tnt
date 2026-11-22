@@ -44,7 +44,7 @@
     那么 退出码应该是 2
     并且 错误输出应该包含 lowercase letters
 
-  场景: 列出能用的机群
+  场景: 列出管理的机群
     假如 我有一个 project
     并且 我创建了机群 pool
     当 我执行 "tnt fleet list"
@@ -52,7 +52,15 @@
     并且 输出应该包含 NAME
     并且 输出应该包含 ACCESS
     并且 输出应该包含 pool
-    并且 输出应该包含 system
+    并且 输出应该包含 none
+
+  场景: 上了名单就是成员
+    假如 我有一个 project
+    并且 我创建了机群 pool
+    并且 我执行 "tnt fleet join pool"
+    当 我执行 "tnt fleet list"
+    那么 退出码应该是 0
+    并且 输出应该包含 member
 
   场景: 没有机群时列出空列表
     假如 我有一个 project
@@ -139,6 +147,13 @@
     并且 输出应该包含 tnt fleet create
     并且 输出应该包含 tnt fleet list
 
+  场景: 建机群不给使用权
+    假如 我有一个 project
+    并且 我创建了机群 pool
+    当 我执行 "tnt box create web"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 no_permission
+
   场景: 加入自己的机群
     假如 我有一个 project
     并且 我创建了机群 pool
@@ -209,4 +224,4 @@
     当 我执行 "tnt fleet list --json"
     那么 退出码应该是 0
     并且 输出应该包含 "name": "pool"
-    并且 输出应该包含 "access": "system"
+    并且 输出应该包含 "access": "none"

@@ -16,8 +16,10 @@ import (
 // exactly one fleet.
 //
 // The fleet decides who may place boxes on those machines: its members,
-// everybody when it is public, and the system project. It has no owner —
-// fleets are the platform's layer, and the system project manages them.
+// and everybody when it is public. Nothing else does — not even the
+// system project, which manages the fleets but uses one on the same
+// terms as anybody else. It has no owner: fleets are the platform's
+// layer.
 //
 // A fleet is not a way into another project's boxes. The boxes on those
 // machines stay theirs: a project is the unit of isolation.
@@ -27,7 +29,7 @@ type Fleet struct {
 	// Name is the fleet's name, unique across the platform.
 	Name string `json:"name"`
 	// Access says how the caller may use this fleet: "member", "public"
-	// or "system".
+	// or "none".
 	Access string `json:"access"`
 	// Public reports whether everybody may use the fleet.
 	Public bool `json:"public"`
@@ -104,15 +106,19 @@ type Node struct {
 }
 
 // Fleet access levels, as the platform reports them.
+//
+// They say what the caller may do with the fleet — put its own boxes on
+// the machines — and nothing else.
 const (
 	// AccessMember means the caller is on the fleet's member list.
 	AccessMember = "member"
 	// AccessPublic means the fleet is open to everybody.
 	AccessPublic = "public"
-	// AccessSystem means the caller may use the fleet because it is the
-	// system project. Fleets have no owner, and the system project can
-	// use every fleet.
-	AccessSystem = "system"
+	// AccessNone means the caller may not use the fleet: it is not on
+	// the member list, and the fleet is not public. The system project
+	// sees it all the same — it manages the fleets — but managing one
+	// is not using it.
+	AccessNone = "none"
 )
 
 // CreateFleet creates a fleet owned by the current account.
@@ -136,6 +142,9 @@ func (c *Client) CreateFleet(ctx context.Context, name string, settings FleetSet
 //
 // The platform may answer with a bare array or with an envelope; both are
 // accepted, for the same reason the box list accepts both.
+//
+// Only the system project may list fleets: it manages them. The access
+// each one carries says whether the caller may put boxes on it.
 func (c *Client) ListFleets(ctx context.Context) ([]Fleet, error) {
 	var raw json.RawMessage
 	if err := c.do(ctx, http.MethodGet, pathListFleets, nil, &raw); err != nil {

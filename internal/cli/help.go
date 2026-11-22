@@ -244,11 +244,18 @@ Flags:
   --memory-mib <n>              How much memory each box gets, in MiB
   --oversubscription-ratio <f>  How full a machine may get (default 1.0)`)
 	case "fleet list":
-		writeHelp(w, "tnt fleet list", "List the fleets you can use.", `  tnt fleet list`)
+		writeHelp(w, "tnt fleet list", "List the fleets you manage.", `  tnt fleet list
+
+The ACCESS column says what you may do with the fleet: member (your
+project is on its member list), public (everybody may use it), or none
+(neither — you manage the fleet, but you may not put boxes on it).`)
 	case "fleet join":
-		writeHelp(w, "tnt fleet join", "Put yourself on a fleet's member list.", `  tnt fleet join <fleet-name>`)
+		writeHelp(w, "tnt fleet join", "Put yourself on a fleet's member list.", `  tnt fleet join <fleet-name>
+
+That is the right to put your own boxes on the fleet's machines. Creating
+a fleet grants nothing.`)
 	case "fleet delete":
-		writeHelp(w, "tnt fleet delete", "Delete a fleet you own.", `  tnt fleet delete <fleet-name>`)
+		writeHelp(w, "tnt fleet delete", "Delete a fleet you manage.", `  tnt fleet delete <fleet-name>`)
 	case "fleet connect":
 		writeHelp(w, "tnt fleet connect", "Join this machine to a fleet as a node.", `  tnt fleet connect [--fleet <fleet>] [--fleet-dir <dir>]
 
@@ -388,16 +395,17 @@ Usage:
 
 Commands:
   tnt fleet create <fleet-name>    Create a fleet
-  tnt fleet list                   List the fleets you can use
-  tnt fleet join <fleet-name>      Join a fleet
-  tnt fleet delete <fleet-name>    Delete a fleet you own
+  tnt fleet list                   List the fleets you manage
+  tnt fleet join <fleet-name>      Put your project on a fleet's member list
+  tnt fleet delete <fleet-name>    Delete a fleet you manage
   tnt fleet connect                Join this machine to a fleet as a node
   tnt fleet disconnect             Take this machine out of the fleet
   tnt fleet node                   Hold the node connection open
   tnt fleet service <action>       Manage the fleet node service
 
-A fleet is a pool of machines. Joining one says your project may put its
-own boxes on those machines — it is not a way into anybody else's boxes.
+A fleet is a pool of machines. Being on its member list says your project
+may put its own boxes on those machines — it is not a way into anybody
+else's boxes. Creating a fleet grants nothing: joining one does.
 
 The fleet commands are the system project' tools.
 `)

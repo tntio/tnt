@@ -20,6 +20,7 @@ func setupPublish(t *testing.T) *Backend {
 	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
+	joinFleet(t, backend, "team")
 	if _, err := backend.CreateBox(context.Background(), "web"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}

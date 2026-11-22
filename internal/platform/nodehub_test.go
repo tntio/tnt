@@ -28,8 +28,14 @@ func startHub(t *testing.T) (*Server, *httptest.Server, string) {
 	db := store.NewStore(statePath)
 	newTestProject(t, db, "tok_abc")
 	backend := testBackend(t, db, "tok_abc")
-	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
+	fleet, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{})
+	if err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
+	}
+	// The account may put its own boxes on the machines of the fleet: it
+	// is on the member list.
+	if _, err := backend.AddMember(context.Background(), fleet.ID, ""); err != nil {
+		t.Fatalf("AddMember failed: %v", err)
 	}
 
 	srv := NewLocalServer(statePath)

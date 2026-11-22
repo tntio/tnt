@@ -183,12 +183,16 @@ func TestWelcome_机群告诉机器箱子多大(t *testing.T) {
 	db := store.NewStore(statePath)
 	newTestProject(t, db, "tok_abc")
 	backend := storeBackend(t, statePath, "tok_abc")
-	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{
+	fleet, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{
 		IdleMinutes: 5,
 		CPUs:        2,
 		MemoryMiB:   1024,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
+	}
+	if _, err := backend.AddMember(context.Background(), fleet.ID, ""); err != nil {
+		t.Fatalf("AddMember failed: %v", err)
 	}
 
 	srv := NewLocalServer(statePath)

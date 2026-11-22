@@ -24,6 +24,7 @@ func newTestBackend(t *testing.T) (*Store, *Backend) {
 	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "test"), "web-01", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
+	joinFleet(t, backend, "test")
 	return store, backend
 }
 
@@ -184,6 +185,7 @@ func TestBoxByProject_别的账号看不到(t *testing.T) {
 	if _, err := other.RegisterNode(context.Background(), fleetIDOf(t, other, "theirs"), "web-02", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
+	joinFleet(t, other, "theirs")
 	if _, err := other.CreateBox(context.Background(), "mine"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
@@ -330,6 +332,7 @@ func TestListBoxes_只列自己的(t *testing.T) {
 	if _, err := other.RegisterNode(context.Background(), fleetIDOf(t, other, "theirs"), "web-02", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
+	joinFleet(t, other, "theirs")
 	if _, err := other.CreateBox(context.Background(), "theirs"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}

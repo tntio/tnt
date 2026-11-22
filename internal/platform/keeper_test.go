@@ -24,8 +24,12 @@ func startKeeperHub(t *testing.T) (*Server, *httptest.Server, string) {
 	db := store.NewStore(statePath)
 	newTestProject(t, db, "tok_abc")
 	backend := testBackend(t, db, "tok_abc")
-	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{IdleMinutes: 1}); err != nil {
+	fleet, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{IdleMinutes: 1})
+	if err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
+	}
+	if _, err := backend.AddMember(context.Background(), fleet.ID, ""); err != nil {
+		t.Fatalf("AddMember failed: %v", err)
 	}
 
 	srv := NewLocalServer(statePath)

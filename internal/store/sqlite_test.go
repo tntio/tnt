@@ -128,6 +128,7 @@ func TestStore_两个进程各写各的(t *testing.T) {
 	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "machine-1", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
+	joinFleet(t, backend, "team")
 	box, err := backend.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
@@ -204,6 +205,7 @@ func TestStore_事件跟着箱子(t *testing.T) {
 	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
+	joinFleet(t, backend, "team")
 	box, err := backend.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)

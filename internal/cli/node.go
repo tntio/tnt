@@ -366,9 +366,10 @@ func nodeFleet(ctx context.Context, client *api.Client, requested string) (*api.
 		return nil, fmt.Errorf("no fleet matches %q", requested)
 	}
 
-	// A machine serves a fleet the account is a member of. An
-	// system project may serve any fleet, but only by naming it: "the
-	// fleet I joined" is still what an unnamed fleet means.
+	// A machine serves a fleet the account is a member of. The system
+	// project manages every fleet and may put a machine into any of
+	// them, but only by naming it: "the fleet I joined" is still what
+	// an unnamed fleet means.
 	joined := []api.Fleet{}
 	for _, f := range fleets {
 		if f.Access == api.AccessMember {

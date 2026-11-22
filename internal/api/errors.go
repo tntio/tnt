@@ -63,8 +63,6 @@ const (
 	CodeSystemRequired = "system_required"
 	// CodeFleetNotFound means the fleet does not exist.
 	CodeFleetNotFound = "fleet_not_found"
-	// CodeFleetForbidden means the caller may not do that to the fleet.
-	CodeFleetForbidden = "fleet_forbidden"
 	// CodeFleetExists means a fleet of that name is already there.
 	CodeFleetExists = "fleet_exists"
 	// CodeFleetNotEmpty means the fleet still holds boxes.
@@ -109,12 +107,12 @@ const (
 	// box waits for one that has room, and the client is told at once
 	// instead of waiting with the platform.
 	CodeWaitingCapacity = "waiting_capacity"
-	// CodeNoFleet means the caller may use no fleet at all. Only the
-	// system project ever sees it: an ordinary project is not told that
-	// fleets exist.
+	// CodeNoFleet means there is no fleet at all. Only the system project
+	// ever sees it: an ordinary project is not told that fleets exist.
 	CodeNoFleet = "no_fleet"
 	// CodeNoPermission means the account is not allowed to do that at all.
-	// It is what an ordinary project is told when it has no fleet to use.
+	// It is what an ordinary project is told when it has no fleet to use,
+	// and what the system project is told when it is on no member list.
 	CodeNoPermission = "no_permission"
 	// CodeBoxNotFound means the box does not exist.
 	CodeBoxNotFound = "box_not_found"

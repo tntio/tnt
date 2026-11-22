@@ -15,6 +15,7 @@ func newFleet(t *testing.T, b *Backend, name string, settings api.FleetSettings)
 	if err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
+	joinFleet(t, b, name)
 	return fleet
 }
 
@@ -27,7 +28,7 @@ func newFleet(t *testing.T, b *Backend, name string, settings api.FleetSettings)
 // the box exists, and the platform puts it on a machine when one has room.
 func TestCreateBox_机器满了箱子就等着(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
 
 	for i := 0; i < 4; i++ {
@@ -64,7 +65,7 @@ func TestCreateBox_机器满了箱子就等着(t *testing.T) {
 // up.
 func TestCreateBox_机群里没有机器箱子就等着(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 
 	box, err := backend.CreateBox(context.Background(), "web")
 	if err != nil {
@@ -136,7 +137,7 @@ func TestCreateBox_超卖比让机器多接箱子(t *testing.T) {
 // for a machine that may never have room.
 func TestPlaceBox_没有房间就等着(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
 
 	// Fill the machine.
@@ -173,7 +174,7 @@ func TestPlaceBox_没有房间就等着(t *testing.T) {
 // it is on its way up: the box is running again, not asleep.
 func TestPromoteWaitingBox_有房间了就上位(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
 
 	boxes := []*api.Box{}
@@ -216,7 +217,7 @@ func TestPromoteWaitingBox_有房间了就上位(t *testing.T) {
 // puts them on a machine again.
 func TestReclaimNodeBoxes_机器掉了箱子收回来(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
 
 	box, err := backend.CreateBox(context.Background(), "web")
@@ -262,7 +263,7 @@ func TestReclaimNodeBoxes_机器掉了箱子收回来(t *testing.T) {
 // machine restarted, or its container went with it.
 func TestReclaimBox_机器说没有这个箱子就收回(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
 
 	box, err := backend.CreateBox(context.Background(), "web")

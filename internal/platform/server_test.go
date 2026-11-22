@@ -93,6 +93,9 @@ func newProject(t *testing.T, s *Server) string {
 //
 // The fleet comes with a machine in it: a fleet is a pool of machines, and
 // a box runs on one of them.
+//
+// The account goes on the member list too: that is the right to put its
+// own boxes there, and creating the fleet is not what grants it.
 func newFleet(t *testing.T, s *Server, token, name string) string {
 	t.Helper()
 	code, out := do(t, s, http.MethodPost, "/api/v1/fleets", token, `{"name":"`+name+`"}`)
@@ -104,6 +107,11 @@ func newFleet(t *testing.T, s *Server, token, name string) string {
 	code, out = do(t, s, http.MethodPost, "/api/v1/fleets/"+fleet+"/nodes", token, `{"host":"web-01"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("register node: status = %d, want 201\nbody: %v", code, out)
+	}
+
+	code, out = do(t, s, http.MethodPost, "/api/v1/fleets/"+fleet+"/members", token, `{}`)
+	if code != http.StatusCreated {
+		t.Fatalf("join fleet: status = %d, want 201\nbody: %v", code, out)
 	}
 	return name
 }

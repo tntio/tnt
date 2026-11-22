@@ -189,6 +189,7 @@ func test身份(t *testing.T) {
 
 	// 还有箱子的 project 不能删。
 	e.createFleet()
+	e.useFleet()
 	e.joinFleet()
 	out, errOut, code = e.run("box", "create", "web")
 	e.wantCode(t, code, 0, "box create", out, errOut)
@@ -245,6 +246,10 @@ func test机群和沙箱(t *testing.T) {
 			t.Errorf("机群列表里没有 %q:\n%s", want, out)
 		}
 	}
+
+	// 上了成员名单，才有权在机群上放箱子。
+	out, errOut, code = e.run("fleet", "join", "team")
+	e.wantCode(t, code, 0, "fleet join", out, errOut)
 
 	// 接入机群：这台机器进了池子。
 	e.joinFleet()
@@ -339,6 +344,8 @@ func test机器和容量(t *testing.T) {
 	// 机群里没有机器沙箱就等着。
 	out, errOut, code = e.run("fleet", "create", "team")
 	e.wantCode(t, code, 0, "fleet create", out, errOut)
+	out, errOut, code = e.run("fleet", "join", "team")
+	e.wantCode(t, code, 0, "fleet join", out, errOut)
 	out, errOut, code = e.run("box", "create", "web")
 	e.wantCode(t, code, 0, "box create", out, errOut)
 	if !strings.Contains(out, "waiting_capacity") {

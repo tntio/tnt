@@ -572,6 +572,11 @@ func ensureFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fake
 		if err := ensureMachine(st, name); err != nil {
 			return "", err
 		}
+		// The account may put its own boxes on the machines of the
+		// fleet: it is on the member list.
+		if err := addMember(st, acting, name); err != nil {
+			return "", err
+		}
 		return name, nil
 	}
 
@@ -600,11 +605,10 @@ func ensureFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fake
 	return name, nil
 }
 
-// ensureNamedFleet makes a fleet with that name, with a machine in it.
+// ensureNamedFleet makes a fleet with that name, if it is not there yet.
 //
-// It is the same thing ensureFleet does, but with the name the scenario
-// cares about: a scenario that talks about a fleet by name wants that
-// name to be the fleet's.
+// A fleet that is already there is left alone — machines included: the
+// scenario that made it may have said what it should look like.
 func ensureNamedFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fakeGateway, gwTLS *tls.Config, name string) error {
 	// Creating a fleet is the system project's act, so the account
 	// acting here is appointed one.
@@ -624,7 +628,7 @@ func ensureNamedFleet(ctx context.Context, st *scenarioState, apiURL string, gw 
 	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &fleets); err == nil {
 		for _, f := range fleets {
 			if f.Name == name {
-				return ensureMachine(st, name)
+				return nil
 			}
 		}
 	}
@@ -637,6 +641,8 @@ func ensureNamedFleet(ctx context.Context, st *scenarioState, apiURL string, gw 
 	st.discard = false
 	st.mu.Unlock()
 
+	// A fleet is a pool of machines: put one in it, or it cannot take
+	// any work.
 	return ensureMachine(st, name)
 }
 
@@ -1673,6 +1679,9 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			// membership. Creating the fleet is not what grants it —
 			// the project is put on the member list, and that is what
 			// lets it place a box there.
+			//
+			// The fleet is made if it is not there: a scenario that
+			// wants to use a fleet needs one to use.
 			if err := ensureNamedFleet(ctx, st, apiURL, gw, gwTLS, name); err != nil {
 				return ctx, err
 			}

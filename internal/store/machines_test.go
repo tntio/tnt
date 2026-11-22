@@ -15,7 +15,7 @@ import (
 // machine until that is not a problem.
 func TestRegisterNode_机群只能有一台机器(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 
 	// The first machine keeps its boxes on its own disk.
 	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", false); err != nil {
@@ -48,7 +48,7 @@ func TestRegisterNode_机群只能有一台机器(t *testing.T) {
 // are the same wherever the box goes, and a second machine is allowed.
 func TestRegisterNode_共享目录的机器可以入伙(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 
 	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
@@ -74,7 +74,7 @@ func TestRegisterNode_共享目录的机器可以入伙(t *testing.T) {
 // itself.
 func TestRegisterNode_一台不共享就不许第二台(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 
 	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
@@ -100,7 +100,7 @@ func TestRegisterNode_一台不共享就不许第二台(t *testing.T) {
 // away.
 func TestRegisterNode_同一台机器回来不算第二台(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 
 	first, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", false)
 	if err != nil {
@@ -121,8 +121,8 @@ func TestRegisterNode_同一台机器回来不算第二台(t *testing.T) {
 // says nothing about this one.
 func TestRegisterNode_机群之间互不相干(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
-	createFleet(t, backend, "other")
+	usableFleet(t, backend, "team")
+	usableFleet(t, backend, "other")
 
 	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
@@ -143,8 +143,8 @@ func TestPlaceBox_箱子不跨机群(t *testing.T) {
 
 	// The newest fleet is the one a new box goes into, so the other
 	// fleet is made first.
-	createFleet(t, backend, "other")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "other")
+	usableFleet(t, backend, "team")
 
 	// Two machines of the fleet that holds the box, and one of the
 	// other fleet.
@@ -187,7 +187,7 @@ func TestPlaceBox_箱子不跨机群(t *testing.T) {
 // to one box's files.
 func TestPlaceBox_换机器了旧机器要放手(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 
 	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
@@ -227,7 +227,7 @@ func TestPlaceBox_换机器了旧机器要放手(t *testing.T) {
 // A box that stays where it is leaves nothing behind.
 func TestPlaceBox_箱子没换机器就不用放手(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
-	createFleet(t, backend, "team")
+	usableFleet(t, backend, "team")
 
 	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", true); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)

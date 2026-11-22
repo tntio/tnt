@@ -53,6 +53,10 @@ func startTestGateway(t *testing.T) *testGateway {
 	if _, err := backend.RegisterNode(ctx, fleet.ID, "web-01", false); err != nil {
 		t.Fatalf("RegisterNode failed: %v", err)
 	}
+	// And the account may use the pool: it is on the member list.
+	if _, err := backend.AddMember(ctx, fleet.ID, ""); err != nil {
+		t.Fatalf("AddMember failed: %v", err)
+	}
 	box, err := backend.CreateBox(ctx, "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)

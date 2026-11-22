@@ -7,13 +7,14 @@
   场景: 机群里没有机器沙箱就等着
     假如 我有一个 project
     并且 我创建了空机群 pool
+    并且 我有权限使用机群 pool
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 waiting_capacity
 
   场景: 沙箱落在机群的机器上
     假如 我有一个 project
-    并且 我创建了机群 pool
+    并且 我有权限使用机群 pool
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 fleet=pool
@@ -74,6 +75,7 @@
     假如 我有一个 project
     并且 我创建了空机群 pool
     并且 我给机群 pool 加两台机器
+    并且 我有权限使用机群 pool
     并且 我把机群 pool 里的机器 machine-a 标记为掉线
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
@@ -83,6 +85,7 @@
     假如 我有一个 project
     并且 我创建了空机群 pool
     并且 我给机群 pool 加两台机器
+    并且 我有权限使用机群 pool
     并且 我把机群 pool 里的机器 machine-a 标记为掉线
     并且 我把机群 pool 里的机器 machine-b 标记为掉线
     当 我执行 "tnt box create web"
@@ -91,7 +94,7 @@
 
   场景: 机器满了新箱子就等着
     假如 我有一个 project
-    并且 我创建了机群 pool
+    并且 我有权限使用机群 pool
     当 我执行 "tnt box create one"
     并且 我执行 "tnt box create two"
     并且 我执行 "tnt box create three"
@@ -105,6 +108,7 @@
   场景: 超卖比让一台机器接更多箱子
     假如 我有一个 project
     并且 我创建了超卖比是 2 的机群 pool
+    并且 我有权限使用机群 pool
     当 我执行 "tnt box create one"
     并且 我执行 "tnt box create two"
     并且 我执行 "tnt box create three"
