@@ -45,9 +45,6 @@ var upgrader = websocket.Upgrader{
 type NodeHub struct {
 	store  *store.Store
 	logger *log.Logger
-	// nonces remembers the nonces that have been used, so that a
-	// handshake cannot be replayed.
-	nonces *nonceSet
 
 	mu sync.Mutex
 	// nodes maps a node id to the connection that holds it open.
@@ -121,10 +118,9 @@ func (c *nodeConn) isPending(boxID string) bool {
 //
 // The nonce set is the platform's: the machine's handshake is signed like
 // any other request, and a nonce may only be spent once.
-func NewNodeHub(st *store.Store, nonces *nonceSet) *NodeHub {
+func NewNodeHub(st *store.Store) *NodeHub {
 	return &NodeHub{
 		store:   st,
-		nonces:  nonces,
 		nodes:   map[string]*nodeConn{},
 		waiting: map[string]chan error{},
 	}
@@ -417,7 +413,7 @@ func (h *NodeHub) releasePending(nc *nodeConn, nodeID string) {
 func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The machine proves which project it speaks for, the same way any
 	// other request does: with a signature over the handshake.
-	project, fault := verify(h.store, h.nonces, r)
+	project, fault := verify(h.store, r)
 	if fault != nil {
 		writeError(r, w, fault.Status, fault.Code, fault.Message)
 		return

@@ -2,11 +2,11 @@
 //
 // The platform API does not exist yet — https://tnthub.com/api/v1/ answers
 // 404 for every path. Until it does, the platform lives in this package: a
-// local file holding the projects and the boxes.
+// local database holding the projects and the boxes.
 //
-// The data lives in one JSON file next to the project config:
+// The data lives in one SQLite file next to the project config:
 //
-//	~/.config/tnt/state.json
+//	~/.config/tnt/state.db
 //
 // The rules mirror the platform's, so switching to the real API later does
 // not change any behaviour that is observable from the command line:
@@ -17,18 +17,18 @@
 //   - A box belongs to the project that created it.
 //
 // This package is server side. The client — the tnt command line — talks
-// to the platform over HTTP and never opens the state file itself.
+// to the platform over HTTP and never opens the database itself.
 package store
 
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io"
+	"log"
 	"sort"
 	"strings"
 	"sync"
@@ -103,12 +103,12 @@ type Box struct {
 	Events []api.Event `json:"events,omitempty"`
 }
 
-// state is the on-disk shape.
+// state is the shape of the data.
 //
 // The fleets and the nodes are the platform's other two collections. An
-// administrator edits this file by hand — to open a fleet to everybody, or
-// to put an account on its allow list — so every field has a plain,
-// readable name.
+// administrator edits them — to open a fleet to everybody, or to put a
+// project on its allow list — and the database is where they are: a
+// table, a row, a column an operator can flip.
 type state struct {
 	Projects []Project `json:"projects"`
 	Boxes    []Box     `json:"boxes"`
@@ -129,155 +129,171 @@ type state struct {
 	Connections []Connection `json:"connections"`
 }
 
-// Store is the local state.
+// Store is the platform's database.
+//
+// The data is held in memory while it is worked on and written back to
+// the database when it changes: the platform has a handful of fleets and
+// boxes, and the rules are easier to write down on a copy than on a set
+// of queries.
 type Store struct {
+	// path is where the database lives.
 	path string
+	// db is the open database.
+	db *sql.DB
+	// logger receives the store's own complaints. nil means no logging.
+	logger *log.Logger
 
-	mu   sync.Mutex
+	mu sync.Mutex
+	// data is the copy being worked on.
 	data state
+	// base is the copy the data came from: what the database held when
+	// it was read. The difference between the two is what a write has to
+	// write down.
+	base state
 }
 
-// NewStore opens (or creates) the local state at path.
+// NewStore opens (or creates) the database at path.
 //
 // The directory is made here, once: a write does not make it, so that a
-// process that is holding a stale path — the gateway writing to a state
-// file whose directory is gone — does not bring the directory back.
+// process that is holding a stale path — the gateway writing to a
+// database whose directory is gone — does not bring the directory back.
+//
+// A database that is still empty and a state file that is still there —
+// the JSON file the platform used to keep — means a platform that has
+// not moved yet. The file is read once, and then the database is the
+// truth.
 func NewStore(path string) *Store {
 	s := &Store{path: path}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		// A state file that cannot be written is a state file that
-		// cannot be served; the first write says so.
+
+	db, err := openDatabase(path)
+	if err != nil {
+		// A database that cannot be opened is a database that cannot be
+		// served; the first write says so.
+		s.db = nil
 		return s
+	}
+	s.db = db
+
+	if err := migrate(db); err != nil {
+		s.logf("could not bring the database up to date: %v", err)
+	}
+	if err := s.importLegacy(); err != nil {
+		s.logf("could not read the old state file: %v", err)
 	}
 	s.load()
 	return s
 }
 
+// logf writes a line to the platform's log.
+//
+// The store has no logger of its own: it is a library, and the platform
+// that uses it decides where the lines go. Until it says, they go to
+// nowhere.
+func (s *Store) logf(format string, args ...any) {
+	if s.logger == nil {
+		return
+	}
+	s.logger.Printf(format, args...)
+}
+
+// SetLogger sends the store's own complaints to w.
+//
+// The store has little to say — the database usually works — but when it
+// does not, the line has to go somewhere an operator will see.
+func (s *Store) SetLogger(w io.Writer) {
+	if w == nil {
+		s.logger = nil
+		return
+	}
+	s.logger = log.New(w, "", log.LstdFlags)
+}
+
+// load reads the database into memory.
+//
+// The caller must hold the lock.
 func (s *Store) load() {
 	s.reloadLocked()
 }
 
-// reloadLocked re-reads the state file.
+// reloadLocked re-reads the database.
 //
-// The file is shared with `tnt server`, which runs in another process, so
-// the in-memory copy can go stale under it. Every operation re-reads before
-// it looks at the data, so both sides see the same thing.
+// The database is shared with `tnt server`, which runs in another
+// process, so the in-memory copy can go stale under it. Every operation
+// re-reads before it looks at the data, so both sides see the same
+// thing.
 //
 // The caller must hold the lock.
 func (s *Store) reloadLocked() {
-	fresh, err := readState(s.path)
+	if s.db == nil {
+		return
+	}
+	fresh, err := loadState(s.db)
 	if err != nil {
-		// A corrupt state file is not fatal — keep what we have.
+		// A database that cannot be read is not fatal — keep what we
+		// have.
+		s.logf("could not read the database: %v", err)
 		return
 	}
 	s.data = fresh
+	s.base = cloneState(fresh)
 }
 
-// readState reads the state file.
+// save writes what changed to the database.
 //
-// A file that is not there yet is not an error: there is nothing in it.
-func readState(path string) (state, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return state{}, err
-	}
-	var fresh state
-	if err := json.Unmarshal(raw, &fresh); err != nil {
-		return state{}, err
-	}
-	return fresh, nil
-}
-
-// save writes the state file.
+// The platform writes the projects, the fleets, the machines, the boxes,
+// the publishes and the certificates. The connections are the gateway's,
+// and this does not touch them.
 //
-// The file is served by two processes: the platform writes the boxes, the
-// fleets and the nodes, and the gateway writes the connections. Each of
-// them writes its own part and keeps the other's, so the lock is what
-// stops one from rolling the other back.
+// The caller must hold the lock.
 func (s *Store) save() error {
-	unlock, err := lockState(s.path)
+	if s.db == nil {
+		return errNoDatabase
+	}
+	tx, err := s.db.Begin()
 	if err != nil {
+		return fmt.Errorf("start the write: %w", err)
+	}
+	defer tx.Rollback()
+
+	if err := writePlatform(tx, s.base, s.data); err != nil {
 		return err
 	}
-	defer unlock()
-
-	// The connections are the gateway's: this process does not write
-	// them, so whatever is on the disk is the truth.
-	if fresh, err := readState(s.path); err == nil {
-		s.data.Connections = fresh.Connections
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("write the database: %w", err)
 	}
-
-	return s.writeLocked()
+	s.base = cloneState(s.data)
+	return nil
 }
 
 // saveConnections writes the connections and nothing else.
 //
-// It is the gateway's half of the file: the other collections are read
-// fresh, so that recording a connection does not roll back the platform's
-// work.
+// It is the gateway's half of the database: the other collections are
+// left alone, so that recording a connection does not roll back the
+// platform's work.
+//
+// The caller must hold the lock.
 func (s *Store) saveConnections() error {
-	unlock, err := lockState(s.path)
+	if s.db == nil {
+		return errNoDatabase
+	}
+	tx, err := s.db.Begin()
 	if err != nil {
+		return fmt.Errorf("start the write: %w", err)
+	}
+	defer tx.Rollback()
+
+	if err := writeConnections(tx, s.base, s.data); err != nil {
 		return err
 	}
-	defer unlock()
-
-	fresh, err := readState(s.path)
-	if err != nil {
-		fresh = s.data
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("write the database: %w", err)
 	}
-	fresh.Connections = s.data.Connections
-	s.data = fresh
-
-	return s.writeLocked()
-}
-
-// writeLocked writes the state file.
-//
-// The caller holds the lock.
-func (s *Store) writeLocked() error {
-	// Keep the lists as [] rather than null — an empty list reads better
-	// in a file someone might open and edit.
-	if s.data.Projects == nil {
-		s.data.Projects = []Project{}
-	}
-	if s.data.Boxes == nil {
-		s.data.Boxes = []Box{}
-	}
-	if s.data.Fleets == nil {
-		s.data.Fleets = []Fleet{}
-	}
-	if s.data.Nodes == nil {
-		s.data.Nodes = []Node{}
-	}
-	if s.data.Publishes == nil {
-		s.data.Publishes = []Publish{}
-	}
-	if s.data.Certificates == nil {
-		s.data.Certificates = []Certificate{}
-	}
-	if s.data.Connections == nil {
-		s.data.Connections = []Connection{}
-	}
-
-	raw, err := json.MarshalIndent(s.data, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode state: %w", err)
-	}
-	raw = append(raw, '\n')
-
-	// The file is written in one piece: the other process reads it, and
-	// it must never see half of it.
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return fmt.Errorf("write state: %w", err)
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("write state: %w", err)
-	}
+	s.base = cloneState(s.data)
 	return nil
 }
+
+// errNoDatabase says the database could not be opened.
+var errNoDatabase = errors.New("the platform's database could not be opened")
 
 // Backend adapts the store to what the CLI needs from the platform.
 type Backend struct {
@@ -748,7 +764,7 @@ func (s *Store) ProjectByID(id string) (Project, bool) {
 	return Project{}, false
 }
 
-// Path returns the state file the store serves.
+// Path returns the database the store serves.
 //
 // The platform derives things that belong next to the data from it — the
 // certificate authority, for one — so the path is part of the store's

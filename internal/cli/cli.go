@@ -59,7 +59,7 @@ type Env struct {
 	Output string
 	// Store keeps the local projects and their keys.
 	Store *project.Store
-	// StatePath is the path of the platform's state file (projects, boxes).
+	// StatePath is the path of the platform's database (projects, boxes).
 	// The server owns the file; the client only passes the path on.
 	StatePath string
 	// ServiceDir is where the service files live — the unit files, the
@@ -96,8 +96,7 @@ func DefaultEnv() *Env {
 	}
 }
 
-// statePath returns the path of the local state file.
-// statePath returns the path of the state file.
+// statePath returns the path of the local database.
 //
 // The state file belongs to the platform server. The client passes the path
 // on but never opens the file itself.

@@ -76,7 +76,7 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 	fmt.Fprintf(env.Stdout, "tnt server listening on %s\n", listenAddr)
 	fmt.Fprintf(env.Stdout, "platform API base URL: http://%s%s\n", listenAddr, platform.APIPrefix)
 	fmt.Fprintf(env.Stdout, "gateway: %s\n", gatewayAddr)
-	fmt.Fprintf(env.Stdout, "state file: %s\n", statePath)
+	fmt.Fprintf(env.Stdout, "state database: %s\n", statePath)
 
 	// The channel is served next to the API: both go away together.
 	if err := srv.Serve(ctx, ln); err != nil {

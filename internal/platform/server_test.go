@@ -18,7 +18,7 @@ import (
 // newTestServer returns a server backed by a temporary state file.
 func newTestServer(t *testing.T) (*Server, *store.Store) {
 	t.Helper()
-	store := store.NewStore(filepath.Join(t.TempDir(), "state.json"))
+	store := store.NewStore(filepath.Join(t.TempDir(), "state.db"))
 	return NewServer(store), store
 }
 

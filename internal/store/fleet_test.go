@@ -18,7 +18,7 @@ func newFleetBackend(t *testing.T, name string) (*Store, *Backend) {
 // statePath returns a temporary state file path.
 func statePath(t *testing.T) string {
 	t.Helper()
-	return t.TempDir() + "/state.json"
+	return t.TempDir() + "/state.db"
 }
 
 // createFleet makes a fleet owned by the backend's account.

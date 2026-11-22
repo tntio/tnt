@@ -20,6 +20,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -387,16 +388,22 @@ const (
 // stateKey is the key the scenario state lives under.
 type stateKey struct{}
 
-// stateFile is the shape of the platform's state file.
+// platformDB opens the platform's database.
 //
-// The scenarios read and write it the way an administrator does — by hand,
-// with a text editor. The types come from the store so the file stays the
-// one the platform writes.
-type stateFile struct {
-	Projects []store.Project `json:"projects"`
-	Boxes    []store.Box     `json:"boxes"`
-	Fleets   []store.Fleet   `json:"fleets"`
-	Nodes    []store.Node    `json:"nodes"`
+// The scenarios are the administrator: they put a machine into a fleet,
+// take one out, open a fleet to everybody and appoint an administrator.
+// The database is where those things live now, and an administrator edits
+// it with SQL — the same way they would with any database.
+//
+// The platform reads the database fresh before every operation, so a
+// change takes effect without anything being restarted.
+func platformDB(path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		return nil, fmt.Errorf("open the database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	return db, nil
 }
 
 // createProject makes a project the way a person makes one.
@@ -448,32 +455,34 @@ func scenarioStore(st *scenarioState) *project.Store {
 	}
 }
 
-// editState reads the state file, hands it to mutate and writes it back.
+// fleetID is the id of the fleet with that name.
 //
-// This is the administrator's move. The platform reads the file fresh
-// before every operation, so the change takes effect without anything
-// being restarted.
-func editState(path string, mutate func(*stateFile)) error {
-	raw, err := os.ReadFile(path)
+// An empty answer means there is no fleet of that name.
+func fleetID(db *sql.DB, name string) (string, error) {
+	var id string
+	err := db.QueryRow(`SELECT id FROM fleets WHERE name = ?`, name).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
 	if err != nil {
-		return fmt.Errorf("read the state file: %v", err)
+		return "", fmt.Errorf("look at the fleets: %v", err)
 	}
+	return id, nil
+}
 
-	var state stateFile
-	if err := json.Unmarshal(raw, &state); err != nil {
-		return fmt.Errorf("parse the state file: %v", err)
+// projectID is the id of the project with that name.
+//
+// An empty answer means there is no project of that name.
+func projectID(db *sql.DB, name string) (string, error) {
+	var id string
+	err := db.QueryRow(`SELECT id FROM projects WHERE name = ?`, name).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", nil
 	}
-	mutate(&state)
-
-	out, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
-		return fmt.Errorf("encode the state file: %v", err)
+		return "", fmt.Errorf("look at the projects: %v", err)
 	}
-	out = append(out, '\n')
-	if err := os.WriteFile(path, out, 0o600); err != nil {
-		return fmt.Errorf("write the state file: %v", err)
-	}
-	return nil
+	return id, nil
 }
 
 // ensureFleet gives an account a fleet to put boxes in and returns its
@@ -562,25 +571,38 @@ func ensureMachine(st *scenarioState, fleet string) error {
 	seq := st.nodeSeq
 	st.mu.Unlock()
 
-	return editState(st.statePath, func(state *stateFile) {
-		for _, f := range state.Fleets {
-			if f.Name != fleet {
-				continue
-			}
-			for _, n := range state.Nodes {
-				if n.Fleet == f.ID {
-					return // the pool already has a machine
-				}
-			}
-			state.Nodes = append(state.Nodes, store.Node{
-				ID:       fmt.Sprintf("nod_test-%d", seq),
-				Fleet:    f.ID,
-				Host:     host,
-				State:    "ready",
-				LastSeen: time.Now().UTC().Format(time.RFC3339),
-			})
-		}
-	})
+	db, err := platformDB(st.statePath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	id, err := fleetID(db, fleet)
+	if err != nil {
+		return err
+	}
+	if id == "" {
+		return nil
+	}
+
+	// The pool already has a machine.
+	var machines int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM nodes WHERE fleet_id = ?`, id).Scan(&machines); err != nil {
+		return fmt.Errorf("look at the machines: %v", err)
+	}
+	if machines > 0 {
+		return nil
+	}
+
+	_, err = db.Exec(
+		`INSERT INTO nodes (id, fleet_id, host, state, last_seen) VALUES (?, ?, ?, ?, ?)`,
+		fmt.Sprintf("nod_test-%d", seq), id, host, "ready",
+		time.Now().UTC().Format(time.RFC3339),
+	)
+	if err != nil {
+		return fmt.Errorf("write the machine: %v", err)
+	}
+	return nil
 }
 
 // addMachine puts a machine with the given host into the fleet.
@@ -593,25 +615,40 @@ func addMachine(st *scenarioState, fleet, host string) error {
 	seq := st.nodeSeq
 	st.mu.Unlock()
 
-	return editState(st.statePath, func(state *stateFile) {
-		for _, f := range state.Fleets {
-			if f.Name != fleet {
-				continue
-			}
-			for _, n := range state.Nodes {
-				if n.Fleet == f.ID && n.Host == host {
-					return // the pool already has this machine
-				}
-			}
-			state.Nodes = append(state.Nodes, store.Node{
-				ID:       fmt.Sprintf("nod_test-%d", seq),
-				Fleet:    f.ID,
-				Host:     host,
-				State:    "ready",
-				LastSeen: time.Now().UTC().Format(time.RFC3339),
-			})
-		}
-	})
+	db, err := platformDB(st.statePath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	id, err := fleetID(db, fleet)
+	if err != nil {
+		return err
+	}
+	if id == "" {
+		return nil
+	}
+
+	// The pool already has this machine.
+	var machines int
+	if err := db.QueryRow(
+		`SELECT COUNT(*) FROM nodes WHERE fleet_id = ? AND host = ?`, id, host,
+	).Scan(&machines); err != nil {
+		return fmt.Errorf("look at the machines: %v", err)
+	}
+	if machines > 0 {
+		return nil
+	}
+
+	_, err = db.Exec(
+		`INSERT INTO nodes (id, fleet_id, host, state, last_seen) VALUES (?, ?, ?, ?, ?)`,
+		fmt.Sprintf("nod_test-%d", seq), id, host, "ready",
+		time.Now().UTC().Format(time.RFC3339),
+	)
+	if err != nil {
+		return fmt.Errorf("write the machine: %v", err)
+	}
+	return nil
 }
 
 // markNodeLost takes a machine out of service.
@@ -619,18 +656,21 @@ func addMachine(st *scenarioState, fleet, host string) error {
 // The connection is gone — the node keeps its identity, but the platform
 // does not put new work on it.
 func markNodeLost(st *scenarioState, fleet, host string) error {
-	return editState(st.statePath, func(state *stateFile) {
-		for _, f := range state.Fleets {
-			if f.Name != fleet {
-				continue
-			}
-			for i := range state.Nodes {
-				if state.Nodes[i].Fleet == f.ID && state.Nodes[i].Host == host {
-					state.Nodes[i].State = "lost"
-				}
-			}
-		}
-	})
+	db, err := platformDB(st.statePath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	_, err = db.Exec(
+		`UPDATE nodes SET state = 'lost'
+		 WHERE fleet_id = (SELECT id FROM fleets WHERE name = ?) AND host = ?`,
+		fleet, host,
+	)
+	if err != nil {
+		return fmt.Errorf("take the machine out of service: %v", err)
+	}
+	return nil
 }
 
 // removeMachine takes the machine out of the fleet.
@@ -638,21 +678,19 @@ func markNodeLost(st *scenarioState, fleet, host string) error {
 // It is the operator's move again: the pool is emptied by editing the
 // platform's file.
 func removeMachine(st *scenarioState, fleet string) error {
-	return editState(st.statePath, func(state *stateFile) {
-		for _, f := range state.Fleets {
-			if f.Name != fleet {
-				continue
-			}
-			kept := state.Nodes[:0]
-			for _, n := range state.Nodes {
-				if n.Fleet == f.ID {
-					continue
-				}
-				kept = append(kept, n)
-			}
-			state.Nodes = kept
-		}
-	})
+	db, err := platformDB(st.statePath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	_, err = db.Exec(
+		`DELETE FROM nodes WHERE fleet_id = (SELECT id FROM fleets WHERE name = ?)`, fleet,
+	)
+	if err != nil {
+		return fmt.Errorf("take the machines out of the fleet: %v", err)
+	}
+	return nil
 }
 
 // makeAdmin appoints a project as an administrator.
@@ -670,13 +708,17 @@ func makeAdmin(st *scenarioState, name string) error {
 		return err
 	}
 
-	return editState(st.statePath, func(state *stateFile) {
-		for i := range state.Projects {
-			if state.Projects[i].Name == name {
-				state.Projects[i].Admin = true
-			}
-		}
-	})
+	db, err := platformDB(st.statePath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	_, err = db.Exec(`UPDATE projects SET admin = 1 WHERE name = ?`, name)
+	if err != nil {
+		return fmt.Errorf("appoint the administrator: %v", err)
+	}
+	return nil
 }
 
 // scenarioState is the state of one scenario.
@@ -745,7 +787,7 @@ func ensureState(ctx context.Context, t *testing.T) (context.Context, *scenarioS
 	dir := t.TempDir()
 	st := &scenarioState{
 		credDir:   dir,
-		statePath: filepath.Join(dir, "state.json"),
+		statePath: filepath.Join(dir, "state.db"),
 	}
 
 	srv := platform.NewLocalServer(st.statePath)
@@ -1274,22 +1316,24 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
-		sc.Step(`^状态文件 (.*) 里有 project$`, func(ctx context.Context, path string) (context.Context, error) {
+		sc.Step(`^状态数据库 (.*) 里有 project$`, func(ctx context.Context, path string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 
 			path = strings.ReplaceAll(path, "<dir>", st.credDir)
 			path = strings.ReplaceAll(path, "<state>", st.statePath)
 
-			raw, err := os.ReadFile(path)
+			db, err := platformDB(path)
 			if err != nil {
-				return ctx, fmt.Errorf("read the state file: %v", err)
+				return ctx, err
 			}
-			var state stateFile
-			if err := json.Unmarshal(raw, &state); err != nil {
-				return ctx, fmt.Errorf("parse the state file: %v", err)
+			defer db.Close()
+
+			var projects int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM projects`).Scan(&projects); err != nil {
+				return ctx, fmt.Errorf("read the database: %v", err)
 			}
-			if len(state.Projects) == 0 {
-				return ctx, fmt.Errorf("the state file holds no project:\n%s", raw)
+			if projects == 0 {
+				return ctx, fmt.Errorf("the database holds no project")
 			}
 			return ctx, nil
 		})
@@ -1497,16 +1541,15 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 		sc.Step(`^管理员把机群 (.*) 设置成公开$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			// This is the administrator's move: the platform's data is a
-			// plain file, and a person with access to it edits it by hand.
-			err := editState(st.statePath, func(state *stateFile) {
-				for i := range state.Fleets {
-					if state.Fleets[i].Name == name {
-						state.Fleets[i].Public = true
-					}
-				}
-			})
+			// database, and a person with access to it edits it by hand.
+			db, err := platformDB(st.statePath)
 			if err != nil {
 				return ctx, err
+			}
+			defer db.Close()
+
+			if _, err := db.Exec(`UPDATE fleets SET public = 1 WHERE name = ?`, name); err != nil {
+				return ctx, fmt.Errorf("open the fleet to everybody: %v", err)
 			}
 			return ctx, nil
 		})
@@ -1535,28 +1578,31 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			// The member list holds project ids, and the name is how a
 			// scenario names a project. Members are managed by an
 			// administrator, which is the move being made here.
-			var projectID string
-			err := editState(st.statePath, func(state *stateFile) {
-				for _, p := range state.Projects {
-					if p.Name == project {
-						projectID = p.ID
-					}
-				}
-				if projectID == "" {
-					return
-				}
-				for i := range state.Fleets {
-					if state.Fleets[i].Name != name {
-						continue
-					}
-					state.Fleets[i].Members = append(state.Fleets[i].Members, projectID)
-				}
-			})
+			db, err := platformDB(st.statePath)
 			if err != nil {
 				return ctx, err
 			}
-			if projectID == "" {
-				return ctx, fmt.Errorf("the state file has no project named %q", project)
+			defer db.Close()
+
+			id, err := projectID(db, project)
+			if err != nil {
+				return ctx, err
+			}
+			if id == "" {
+				return ctx, fmt.Errorf("the database has no project named %q", project)
+			}
+			fleet, err := fleetID(db, name)
+			if err != nil {
+				return ctx, err
+			}
+			if fleet == "" {
+				return ctx, fmt.Errorf("the database has no fleet named %q", name)
+			}
+			if _, err := db.Exec(
+				`INSERT OR IGNORE INTO fleet_members (fleet_id, project_id) VALUES (?, ?)`,
+				fleet, id,
+			); err != nil {
+				return ctx, fmt.Errorf("put the project on the member list: %v", err)
 			}
 			return ctx, nil
 		})
@@ -1940,25 +1986,25 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 		sc.Step(`^沙箱没有落在掉线的机器上$`, func(ctx context.Context) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 
-			raw, err := os.ReadFile(st.statePath)
+			db, err := platformDB(st.statePath)
 			if err != nil {
 				return ctx, err
 			}
-			var state stateFile
-			if err := json.Unmarshal(raw, &state); err != nil {
-				return ctx, err
+			defer db.Close()
+
+			var name, host string
+			err = db.QueryRow(
+				`SELECT b.name, n.host FROM boxes b
+				 JOIN nodes n ON n.id = b.node_id
+				 WHERE n.state = 'lost'`,
+			).Scan(&name, &host)
+			if err == sql.ErrNoRows {
+				return ctx, nil
 			}
-			for _, n := range state.Nodes {
-				if n.State != "lost" {
-					continue
-				}
-				for _, b := range state.Boxes {
-					if b.Node == n.ID {
-						return ctx, fmt.Errorf("box %q was placed on the lost machine %q", b.Name, n.Host)
-					}
-				}
+			if err != nil {
+				return ctx, fmt.Errorf("look at the boxes: %v", err)
 			}
-			return ctx, nil
+			return ctx, fmt.Errorf("box %q was placed on the lost machine %q", name, host)
 		})
 
 		sc.Step(`^我把机器接入机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
@@ -2044,49 +2090,43 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 // nodeState returns the state of the node serving the named fleet.
 //
-// It reads the state file the way an administrator would: the platform
+// It reads the database the way an administrator would: the platform
 // owns it, and the node's state is in there.
 func nodeState(st *scenarioState, fleet string) string {
-	raw, err := os.ReadFile(st.statePath)
+	db, err := platformDB(st.statePath)
 	if err != nil {
 		return ""
 	}
-	var state stateFile
-	if err := json.Unmarshal(raw, &state); err != nil {
+	defer db.Close()
+
+	var state string
+	err = db.QueryRow(
+		`SELECT n.state FROM nodes n
+		 JOIN fleets f ON f.id = n.fleet_id
+		 WHERE f.name = ?`, fleet,
+	).Scan(&state)
+	if err != nil {
 		return ""
 	}
-	for _, f := range state.Fleets {
-		if f.Name != fleet {
-			continue
-		}
-		for _, n := range state.Nodes {
-			if n.Fleet == f.ID {
-				return n.State
-			}
-		}
-	}
-	return ""
+	return state
 }
 
 // boxState returns the state of the named box.
 //
-// It reads the state file the way an administrator would: the platform
+// It reads the database the way an administrator would: the platform
 // owns it, and the box's state is in there.
 func boxState(st *scenarioState, name string) string {
-	raw, err := os.ReadFile(st.statePath)
+	db, err := platformDB(st.statePath)
 	if err != nil {
 		return ""
 	}
-	var state stateFile
-	if err := json.Unmarshal(raw, &state); err != nil {
+	defer db.Close()
+
+	var state string
+	if err := db.QueryRow(`SELECT state FROM boxes WHERE name = ?`, name).Scan(&state); err != nil {
 		return ""
 	}
-	for _, b := range state.Boxes {
-		if b.Name == name {
-			return b.State
-		}
-	}
-	return ""
+	return state
 }
 
 // runCLI runs one command against the scenario's platform server.
@@ -2209,21 +2249,30 @@ func addressAfter(out, marker string) string {
 
 // boxesPerMachine counts the boxes on every machine of the pool.
 func boxesPerMachine(st *scenarioState) ([]int, error) {
-	raw, err := os.ReadFile(st.statePath)
+	db, err := platformDB(st.statePath)
 	if err != nil {
 		return nil, err
 	}
-	var state stateFile
-	if err := json.Unmarshal(raw, &state); err != nil {
-		return nil, err
+	defer db.Close()
+
+	rows, err := db.Query(
+		`SELECT node_id, COUNT(*) FROM boxes WHERE node_id IS NOT NULL GROUP BY node_id`)
+	if err != nil {
+		return nil, fmt.Errorf("look at the boxes: %v", err)
 	}
+	defer rows.Close()
 
 	counts := map[string]int{}
-	for _, n := range state.Nodes {
-		counts[n.ID] = 0
+	for rows.Next() {
+		var node string
+		var count int
+		if err := rows.Scan(&node, &count); err != nil {
+			return nil, fmt.Errorf("look at the boxes: %v", err)
+		}
+		counts[node] = count
 	}
-	for _, b := range state.Boxes {
-		counts[b.Node]++
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	out := make([]int, 0, len(counts))

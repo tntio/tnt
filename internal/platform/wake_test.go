@@ -173,7 +173,7 @@ func TestPublish_机器不在就立刻说等着(t *testing.T) {
 // The machine is told how big the fleet's boxes are, so it can tell the
 // runtime.
 func TestWelcome_机群告诉机器箱子多大(t *testing.T) {
-	statePath := t.TempDir() + "/state.json"
+	statePath := t.TempDir() + "/state.db"
 	db := store.NewStore(statePath)
 	newTestProject(t, db, "tok_abc")
 	backend := storeBackend(t, statePath, "tok_abc")

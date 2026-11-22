@@ -267,7 +267,7 @@ The machine is a Linux machine with a rootful podman for the podman mode.`)
 Flags:
   --addr <host:port>     Listen address (default `+DefaultServerAddr+`)
   --gateway <addr>       Where the machines publish (default the gateway address)
-  --state <path>         State file to serve (default the platform's state file)
+  --state <path>         Database to serve (default the platform's database)
   --quiet                Do not log the requests`)
 	case "server service", "server service install", "server service start", "server service stop", "server service status":
 		writeHelp(w, "tnt server service", "Manage the platform server service.", `  tnt server service install|start|stop|status [--addr <host:port>] [--state <path>]`)
@@ -277,7 +277,7 @@ Flags:
 
 Flags:
   --addr <host:port>     Listen address (default `+DefaultGatewayAddr+`)
-  --state <path>         State file to serve (default the platform's state file)
+  --state <path>         Database to serve (default the platform's database)
   --quiet                Do not log the tunnels`)
 	case "gateway service", "gateway service install", "gateway service start", "gateway service stop", "gateway service status":
 		writeHelp(w, "tnt gateway service", "Manage the gateway service.", `  tnt gateway service install|start|stop|status [--addr <host:port>] [--state <path>]`)

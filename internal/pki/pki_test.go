@@ -186,7 +186,7 @@ func TestIssueServer_覆盖所有沙箱(t *testing.T) {
 }
 
 func TestDirForState_在状态文件旁边(t *testing.T) {
-	got := DirForState("/home/joshua/.config/tnt/state.json")
+	got := DirForState("/home/joshua/.config/tnt/state.db")
 	want := "/home/joshua/.config/tnt/pki"
 	if got != want {
 		t.Errorf("DirForState = %q, want %q", got, want)

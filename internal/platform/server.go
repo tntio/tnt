@@ -5,9 +5,9 @@
 // server that speaks the same API, so the CLI can be exercised over real
 // HTTP instead of against a hand-written fake.
 //
-// The data lives in one state file, which the server owns:
+// The data lives in one database, which the server owns:
 //
-//	~/.config/tnt/state.json
+//	~/.config/tnt/state.db
 //
 // The client never opens that file. It talks to this server over HTTP.
 //
@@ -78,11 +78,11 @@ const (
 	maxEventLimit     = 100
 )
 
-// DefaultStatePath returns the path of the platform's state file.
+// DefaultStatePath returns the path of the platform's database.
 //
 // It sits next to the project config, so the two live together.
 func DefaultStatePath() string {
-	return filepath.Join(filepath.Dir(project.DefaultConfigPath()), "state.json")
+	return filepath.Join(filepath.Dir(project.DefaultConfigPath()), "state.db")
 }
 
 // Server serves the platform API over HTTP.
@@ -99,10 +99,6 @@ type Server struct {
 
 	// hub holds the node control connections.
 	hub *NodeHub
-
-	// nonces remembers the nonces that have been used, so that a
-	// signature cannot be replayed.
-	nonces *nonceSet
 
 	// keeper puts the boxes nobody is using to sleep.
 	//
@@ -128,8 +124,7 @@ func (s *Server) SetGatewayAddr(addr string) {
 // NewServer returns a server backed by a local store.
 func NewServer(store *store.Store) *Server {
 	s := &Server{store: store}
-	s.nonces = newNonceSet()
-	s.hub = NewNodeHub(store, s.nonces)
+	s.hub = NewNodeHub(store)
 	s.keeper = NewBoxKeeper(store, s.hub)
 	s.reconciler = NewReconciler(store, s.hub)
 	return s
@@ -138,7 +133,7 @@ func NewServer(store *store.Store) *Server {
 // pki returns the platform's certificate authority, creating it on first
 // use.
 //
-// It lives next to the state file, so the platform and the gateway — two
+// It lives next to the database, so the platform and the gateway — two
 // processes serving the same state — use the same root.
 func (s *Server) pki() (*pki.Authority, error) {
 	s.pkiMu.Lock()
@@ -155,7 +150,7 @@ func (s *Server) pki() (*pki.Authority, error) {
 	return authority, nil
 }
 
-// NewLocalServer returns a server backed by the state file at path.
+// NewLocalServer returns a server backed by the database at path.
 //
 // The client uses this to run the platform inside its own process, so the
 // command line always speaks HTTP without needing a server to be started

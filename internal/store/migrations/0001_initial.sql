@@ -1,15 +1,13 @@
 -- The platform's first database schema.
 --
--- tnt keeps its state in one JSON file today. This is the shape that file
--- becomes when it moves to SQLite: the same records, with the types and
--- the constraints the code already relies on.
+-- This is the shape the state takes: the records the platform keeps, with
+-- the types and the constraints the code already relies on.
 --
 -- The migration format is the one Loop uses: numbered .sql files, applied
--- in order, each one recorded in schema_migrations. Nothing applies this
--- file yet — it is the contract the store will migrate to.
+-- in order, each one recorded in schema_migrations.
 --
--- Times are RFC 3339 text, because that is what the current state file
--- stores and what the API hands out. SQLite has no date type of its own.
+-- Times are RFC 3339 text, because that is what the API hands out.
+-- SQLite has no date type of its own.
 --
 -- The connection must enable foreign keys: `PRAGMA foreign_keys = ON`.
 -- The server is the only writer, and the schema is the last line of
@@ -51,6 +49,9 @@ CREATE INDEX projects_login ON projects (login);
 -- Nothing is keyed by the name: a person reads it, and the name is how a
 -- fleet is addressed by the commands. Seq is the creation order, and it
 -- decides which fleet a new box goes into — the newest one.
+--
+-- The oversubscription ratio is how full a machine of this fleet may get.
+-- Zero means the default — one — and the platform reads it that way.
 CREATE TABLE fleets (
   id                    TEXT NOT NULL PRIMARY KEY,
   name                  TEXT NOT NULL,
@@ -61,7 +62,7 @@ CREATE TABLE fleets (
   cpus                  INTEGER NOT NULL DEFAULT 0 CHECK (cpus >= 0),
   memory_mib            INTEGER NOT NULL DEFAULT 0 CHECK (memory_mib >= 0),
   oversubscription_ratio REAL NOT NULL DEFAULT 1.0
-    CHECK (oversubscription_ratio > 0)
+    CHECK (oversubscription_ratio >= 0)
 );
 
 CREATE UNIQUE INDEX fleets_name ON fleets (name);
@@ -126,8 +127,8 @@ CREATE INDEX boxes_state ON boxes (state);
 -- What happened to a box.
 --
 -- The state says where the box is; these say how it got there. The store
--- keeps the last ten per box today; the table keeps them all, and the
--- reader takes what it wants. Seq is the order within the box.
+-- keeps the last ten per box, and the table holds those: the numbers say
+-- in which order they happened.
 CREATE TABLE box_events (
   box_id  TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
   seq     INTEGER NOT NULL,
@@ -143,13 +144,14 @@ CREATE INDEX box_events_at ON box_events (box_id, at);
 --
 -- A publish is a name the gateway resolves back to a box and a port. It
 -- belongs to the project that asked for it and to the machine carrying
--- the box at the time.
+-- the box at the time. The machine is empty when the box was waiting for
+-- capacity when the publish was opened.
 CREATE TABLE publishes (
   id         TEXT NOT NULL PRIMARY KEY,
   box_id     TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
   port       INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
   owner_id   TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
-  node_id    TEXT NOT NULL REFERENCES nodes (id) ON DELETE RESTRICT,
+  node_id    TEXT REFERENCES nodes (id) ON DELETE RESTRICT,
   created_at TEXT NOT NULL
 );
 

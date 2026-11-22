@@ -37,12 +37,12 @@ tnt fleet connect --fleet team && tnt fleet node   # the machine
 tnt box port-forward demo 8080:80                  # in another terminal
 ```
 
-**The client never opens the platform's state file.** `state.json` belongs
+**The client never opens the platform's database.** `state.db` belongs
 to the server; the client only knows the path so it can tell the server
 where to keep its data.
 
 ```
-internal/cli ──HTTP────▶ internal/platform ──▶ internal/store ──▶ state.json
+internal/cli ──HTTP────▶ internal/platform ──▶ internal/store ──▶ state.db
               ──mTLS──▶ internal/platform (gateway)   (routes by publish name)
 internal/node ──WS─────▶ internal/platform (control channel)
               ──mTLS──▶ internal/platform (gateway)   (publishes, one per client)
@@ -188,7 +188,7 @@ $ tnt server
 tnt server listening on 127.0.0.1:8080
 platform API base URL: http://127.0.0.1:8080/api/v1
 gateway: 127.0.0.1:8443
-state file: /Users/joshua/.config/tnt/state.json
+state database: /Users/joshua/.config/tnt/state.db
 ```
 
 In another terminal:
@@ -250,7 +250,7 @@ client adds the prefix when it is missing.
 | Flag | Meaning |
 |---|---|
 | `--addr <host:port>` | Listen address (default `127.0.0.1:8080`; port 0 picks a free one) |
-| `--state <path>` | State file to serve (default the platform's state file) |
+| `--state <path>` | Database to serve (default the platform's database) |
 | `--quiet` | Do not log the requests |
 
 The address is printed when the server is up, so a script can read the port
@@ -294,10 +294,10 @@ grep req_db442f39f701c5fc /tmp/tnt-server.log   # 服务端日志里是同一行
 The log goes to stderr so stdout stays clean for the banner — and for
 piping. `--quiet` turns it off.
 
-**It is the same state file the client uses.** The server and the in-process
+**It is the same database the client uses.** The server and the in-process
 platform are the same platform, so a box created through a running
-`tnt server` shows up in `tnt box list` and the other way round. The state
-is re-read on every request, so both sides stay in step.
+`tnt server` shows up in `tnt box list` and the other way round. The
+database is re-read on every request, so both sides stay in step.
 
 **It binds to the loopback address on purpose.** The server hands out
 projects to anyone who asks, so it should not be reachable from the outside
@@ -576,12 +576,12 @@ An administrator is a project whose record says so:
 ```
 
 There is no database yet, so the administrator appoints other
-administrators by editing the state file — flipping one field. The change
+administrators by editing the database — flipping one column. The change
 takes effect at once: the platform re-reads the file before every
 operation.
 
 The **first project on an empty platform is its administrator** — somebody
-has to be able to create the fleets, and an empty state file appoints
+has to be able to create the fleets, and an empty database appoints
 nobody. Every project after that is an ordinary one until an administrator
 promotes it.
 
@@ -1394,7 +1394,7 @@ and the client both fetch again once less than a third of the life is
 left, which is invisible to a `port-forward` that runs all afternoon.
 
 Every certificate the platform signs is recorded, keyed by its serial
-number (`state.json` → `certificates`). That is what makes revocation mean
+number (the `certificates` table). That is what makes revocation mean
 anything: the gateway looks the serial up on every handshake and refuses
 one the platform no longer vouches for. A certificate from the right
 authority that is not in the record is refused too — the platform cannot
@@ -1442,7 +1442,7 @@ The gateway is its own process, and `tnt gateway` starts it:
 $ tnt gateway --addr 127.0.0.1:8443
 tnt gateway listening on 127.0.0.1:8443
 publishes: <publish-id>.tnthub.app
-state file: /home/joshua/.config/tnt/state.json
+state database: /home/joshua/.config/tnt/state.db
 ```
 
 ```
@@ -1453,8 +1453,8 @@ Service tnt-gateway started (pid=95020, log: …/services/tnt-gateway.log)
 ```
 
 Both the platform and the gateway read the authority from the PKI directory
-next to the state file, which is what lets them agree on who is who. The
-gateway also needs the state file: it resolves a publish name back to the
+next to the database, which is what lets them agree on who is who. The
+gateway also needs the database: it resolves a publish name back to the
 box and the port, checks that the machine publishing it is the one
 carrying the box, and **writes down the connections** — the clients that
 are in a box right now. The platform reads them to know which boxes are
@@ -1616,7 +1616,7 @@ Server flags (`tnt server` and `tnt gateway` only):
 |---|---|
 | `--addr <host:port>` | Listen address (`127.0.0.1:8080` for the server, `127.0.0.1:8443` for the gateway) |
 | `--gateway <addr>` | The gateway's address (for `tnt server`: what it tells the machines and the clients) |
-| `--state <path>` | State file to serve (default the platform's state file) |
+| `--state <path>` | Database to serve (default the platform's database) |
 | `--quiet` | Do not log the requests |
 
 Flags work before or after the command: `tnt --json box create web` and
@@ -1626,7 +1626,7 @@ Environment:
 
 | Variable | Meaning |
 |---|---|
-| `TNT_CONFIG_DIR` | Directory holding `config.json`, `keys/`, `state.json`, `pki/` and `services/` |
+| `TNT_CONFIG_DIR` | Directory holding `config.json`, `keys/`, `state.db`, `pki/` and `services/` |
 | `TNT_BASE_URL` | The platform to talk to, instead of the stored one (unattended runs) |
 | `TNT_GATEWAY` | Same as `--gateway` |
 | `TNT_PROJECT` | The local project to speak for, instead of the current one |
@@ -1648,7 +1648,7 @@ Environment:
 ```
 $XDG_CONFIG_HOME/tnt/config.json          (or ~/.config/tnt/config.json)
 $XDG_CONFIG_HOME/tnt/keys/<name>.json     the project's private key (0600)
-$XDG_CONFIG_HOME/tnt/state.json          (or ~/.config/tnt/state.json)
+$XDG_CONFIG_HOME/tnt/state.db            (or ~/.config/tnt/state.db)
 $XDG_CONFIG_HOME/tnt/pki/ca.crt          the authority's certificate
 $XDG_CONFIG_HOME/tnt/pki/ca.key          its private key (0600)
 $XDG_CONFIG_HOME/tnt/node.json           which fleet this machine serves
@@ -1659,28 +1659,45 @@ current. `keys/<name>.json` holds a project's private key and is written
 with mode 0600. Both are the client's files, and the private key never
 leaves this machine — the platform only ever sees the public half.
 
-`state.json` holds the projects, the boxes, the fleets and the nodes. It is the
-**server's** file — the client never opens it, it only tells the server
-where it is. A **fleet** is a pool of machines and its members are the
-**nodes**; a **box** is a workload that runs on one of those nodes, so its
-record says which node it landed on. An administrator edits it by hand, so every field has a plain
-readable name — including `admin`, which says who may run the fleet
-commands.
+`state.db` is the platform's **database**. It is the server's file — the
+client never opens it, it only tells the server where it is. It holds the
+projects, the boxes, the fleets, the machines, the publishes, the
+certificates and the open connections.
 
-It also holds the **connections**: the client connections that are open
-right now. The gateway writes them — it is the one that sees the clients
-arrive and go — and the platform reads them to know which boxes are in
-use. The two processes share the file, so each of them writes its own
-part and keeps the other's; a lock file next to the state file says who
-is writing, and the file is written in one piece so a reader never sees
-half of it.
+It is one SQLite file, and the schema is in
+[`internal/store/migrations/`](internal/store/migrations): numbered `.sql`
+files, applied in order, each one recorded in `schema_migrations`. So the
+data is not a pile of JSON any more:
 
-`pki/` is the platform's certificate authority. It lives next to the state
-file so the platform and the gateway — two processes serving the same state
-— use the same root: the platform signs client certificates with it, and
-the gateway checks them against it.
+- **The schema says what the data is.** A fleet's name is unique, a
+  box's name is unique within its project, a box's state is one of the
+  four the platform knows, and a box always belongs to a project that is
+  there. The database refuses the rows the code would have to check for.
+- **A write is a transaction.** A box and the event that says it was
+  created go in together, or not at all.
+- **Two processes write at once without a lock file of our own.** The
+  platform and the gateway have the same file open; SQLite's own locking
+  is what keeps them apart. The platform writes the boxes, the fleets and
+  the machines; the gateway writes the connections; neither rolls the
+  other back.
 
-The state file's `certificates` list is the other half: every certificate
+A **fleet** is a pool of machines and its members are the **nodes**; a
+**box** is a workload that runs on one of those nodes, so its record says
+which node it landed on. An administrator edits the database by hand —
+`sqlite3 ~/.config/tnt/state.db` — and the change takes effect at once:
+the platform reads the database fresh before every operation.
+
+The old `state.json` is read once, when the database is still empty, so
+that a platform that has not moved yet does not lose anything on the way.
+It is left where it is: it is the operator's file, and the database is
+the truth from now on.
+
+`pki/` is the platform's certificate authority. It lives next to the
+database so the platform and the gateway — two processes serving the same
+data — use the same root: the platform signs client certificates with it,
+and the gateway checks them against it.
+
+The database's `certificates` table is the other half: every certificate
 the platform signs, by serial number, with a `revoked_at` when it stops
 vouching for one. `tnt project rotate` writes that timestamp. Deleting `pki/`
 is the blunt way to invalidate every certificate at once — every chain
@@ -1694,13 +1711,14 @@ go test ./...              # everything
 go test -v ./...           # scenario-by-scenario output
 go test -v -run TestFeatures ./...   # BDD scenarios only
 go test -v -run Test端到端 .          # the whole journey, real processes
+go test -v -run Test端到端场景 .       # the feature scenarios, real processes
 go test -v -run TestOpenAPI .         # the spec against the server
 ```
 
 BDD uses [godog](https://github.com/cucumber/godog). Scenarios live in
 `features/*.feature`, step definitions in `features_test.go`.
 
-Every scenario gets a **real platform server** over its own state file, so
+Every scenario gets a **real platform server** over its own database, so
 the CLI makes real HTTP requests over a loopback socket. Nothing is mocked
 on the way out.
 
@@ -1717,13 +1735,32 @@ Two fakes stand in for the network, and neither is a mock:
 `e2e_test.go` is the other end of the scale: nothing is faked at all.
 
 It compiles the binary, starts the platform and the gateway as two real
-processes over one local state file, and walks the path a person walks —
+processes over one local database, and walks the path a person walks —
 log in, create a fleet, join it, hold the control channel open, create a
 sandbox, forward a port through the gateway, proxy SSH through it, delete
 the sandbox, leave the fleet. The bytes really travel: HTTP to the
 platform, TLS to the gateway, with the certificate the platform issued.
 
 It is slow, so `go test -short` skips it.
+
+### The end-to-end scenarios
+
+`e2e_scenarios_test.go` walks the scenarios of the feature files with the
+same real pieces: the binary is a process, the platform is a process, the
+gateway is a process, the machine is a process, and the data is a real
+SQLite file that two of them have open at the same time.
+
+The journeys are named after the features they come from — the identity
+(`project.feature`), the fleets and the boxes (`fleet.feature`,
+`box.feature`), the machines and the capacity (`machines.feature`) and the
+signatures (`api.feature`) — so a run says which scenarios really went
+end to end:
+
+```bash
+go test -v -run Test端到端场景 .
+```
+
+It is slow too, so `go test -short` skips it.
 
 ### The podman sandbox
 
@@ -1787,7 +1824,7 @@ tnt/
     ├── pki/                 The certificate authority: client and server certificates
     ├── platform/            The platform: API server + gateway
     ├── service/             Long-running daemons: unit files, pid files, logs
-    └── store/               The platform's storage (state.json, and the SQLite schema)
+    └── store/               The platform's storage (the SQLite database and its migrations)
 ```
 
 ### feature 文件怎么分

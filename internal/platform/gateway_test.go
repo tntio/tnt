@@ -40,7 +40,7 @@ func startTestGateway(t *testing.T) *testGateway {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	statePath := filepath.Join(t.TempDir(), "state.json")
+	statePath := filepath.Join(t.TempDir(), "state.db")
 	db := store.NewStore(statePath)
 	newTestProject(t, db, "tok_abc")
 

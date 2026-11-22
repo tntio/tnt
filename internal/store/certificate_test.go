@@ -7,26 +7,32 @@ import (
 )
 
 // freshCertificate is a record that is alive now.
-func freshCertificate(account, serial string, ttl time.Duration) Certificate {
+func freshCertificate(project, serial string, ttl time.Duration) Certificate {
 	now := time.Now()
 	return Certificate{
 		Serial:    serial,
-		Project:   account,
+		Project:   project,
 		Login:     "joshua",
 		IssuedAt:  now.UTC().Format(time.RFC3339),
 		ExpiresAt: now.Add(ttl).UTC().Format(time.RFC3339),
 	}
 }
 
-func newCertificateStore(t *testing.T) *Store {
+// newCertificateStore is a store with two projects in it.
+//
+// A certificate belongs to a project, and the database knows which
+// projects there are: a certificate for a project that is not there
+// cannot be written down.
+func newCertificateStore(t *testing.T) (*Store, string, string) {
 	t.Helper()
-	return NewStore(t.TempDir() + "/state.json")
+	s := NewStore(t.TempDir() + "/state.db")
+	return s, ensureProject(t, s, "u_a").ID, ensureProject(t, s, "u_b").ID
 }
 
 func TestRecordCertificate_签过就查得到(t *testing.T) {
-	s := newCertificateStore(t)
+	s, a, _ := newCertificateStore(t)
 
-	if err := s.RecordCertificate(freshCertificate("u_a", "abc123", 15*time.Minute)); err != nil {
+	if err := s.RecordCertificate(freshCertificate(a, "abc123", 15*time.Minute)); err != nil {
 		t.Fatalf("RecordCertificate failed: %v", err)
 	}
 
@@ -45,19 +51,19 @@ func TestRecordCertificate_签过就查得到(t *testing.T) {
 }
 
 func TestRevokeCertificates_掉线之后全部作废(t *testing.T) {
-	s := newCertificateStore(t)
+	s, a, b := newCertificateStore(t)
 
 	for i := 0; i < 2; i++ {
-		if err := s.RecordCertificate(freshCertificate("u_a", fmt.Sprintf("serial-%d", i), 15*time.Minute)); err != nil {
+		if err := s.RecordCertificate(freshCertificate(a, fmt.Sprintf("serial-%d", i), 15*time.Minute)); err != nil {
 			t.Fatalf("RecordCertificate failed: %v", err)
 		}
 	}
 	// Somebody else's certificate is not caught by the sweep.
-	if err := s.RecordCertificate(freshCertificate("u_b", "serial-b", 15*time.Minute)); err != nil {
+	if err := s.RecordCertificate(freshCertificate(b, "serial-b", 15*time.Minute)); err != nil {
 		t.Fatalf("RecordCertificate failed: %v", err)
 	}
 
-	revoked, err := s.RevokeCertificates("u_a")
+	revoked, err := s.RevokeCertificates(a)
 	if err != nil {
 		t.Fatalf("RevokeCertificates failed: %v", err)
 	}
@@ -75,7 +81,7 @@ func TestRevokeCertificates_掉线之后全部作废(t *testing.T) {
 	}
 
 	// Nothing live is left, so a second logout has nothing to do.
-	again, err := s.RevokeCertificates("u_a")
+	again, err := s.RevokeCertificates(a)
 	if err != nil {
 		t.Fatalf("RevokeCertificates failed: %v", err)
 	}
@@ -85,15 +91,15 @@ func TestRevokeCertificates_掉线之后全部作废(t *testing.T) {
 }
 
 func TestRevokeCertificates_过期的不算(t *testing.T) {
-	s := newCertificateStore(t)
+	s, a, _ := newCertificateStore(t)
 
-	expired := freshCertificate("u_a", "dead", 15*time.Minute)
+	expired := freshCertificate(a, "dead", 15*time.Minute)
 	expired.ExpiresAt = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
 	if err := s.RecordCertificate(expired); err != nil {
 		t.Fatalf("RecordCertificate failed: %v", err)
 	}
 
-	revoked, err := s.RevokeCertificates("u_a")
+	revoked, err := s.RevokeCertificates(a)
 	if err != nil {
 		t.Fatalf("RevokeCertificates failed: %v", err)
 	}
@@ -103,16 +109,16 @@ func TestRevokeCertificates_过期的不算(t *testing.T) {
 }
 
 func TestCertificates_按账号分开(t *testing.T) {
-	s := newCertificateStore(t)
+	s, a, b := newCertificateStore(t)
 
-	if err := s.RecordCertificate(freshCertificate("u_a", "a", time.Minute)); err != nil {
+	if err := s.RecordCertificate(freshCertificate(a, "a", time.Minute)); err != nil {
 		t.Fatalf("RecordCertificate failed: %v", err)
 	}
-	if err := s.RecordCertificate(freshCertificate("u_b", "b", time.Minute)); err != nil {
+	if err := s.RecordCertificate(freshCertificate(b, "b", time.Minute)); err != nil {
 		t.Fatalf("RecordCertificate failed: %v", err)
 	}
 
-	mine := s.Certificates("u_a")
+	mine := s.Certificates(a)
 	if len(mine) != 1 || mine[0].Serial != "a" {
 		t.Errorf("Certificates(u_a) = %+v, want only serial a", mine)
 	}
@@ -122,14 +128,14 @@ func TestCertificates_按账号分开(t *testing.T) {
 }
 
 func TestRecordCertificate_过期很久的记录会被清掉(t *testing.T) {
-	s := newCertificateStore(t)
+	s, a, _ := newCertificateStore(t)
 
-	old := freshCertificate("u_a", "old", 15*time.Minute)
+	old := freshCertificate(a, "old", 15*time.Minute)
 	old.ExpiresAt = time.Now().Add(-7 * 24 * time.Hour).UTC().Format(time.RFC3339)
 	if err := s.RecordCertificate(old); err != nil {
 		t.Fatalf("RecordCertificate failed: %v", err)
 	}
-	fresh := freshCertificate("u_a", "fresh", 15*time.Minute)
+	fresh := freshCertificate(a, "fresh", 15*time.Minute)
 	if err := s.RecordCertificate(fresh); err != nil {
 		t.Fatalf("RecordCertificate failed: %v", err)
 	}
@@ -143,12 +149,12 @@ func TestRecordCertificate_过期很久的记录会被清掉(t *testing.T) {
 }
 
 func TestCertificateStatus_吊销后仍在记录里(t *testing.T) {
-	s := newCertificateStore(t)
+	s, a, _ := newCertificateStore(t)
 
-	if err := s.RecordCertificate(freshCertificate("u_a", "gone", time.Minute)); err != nil {
+	if err := s.RecordCertificate(freshCertificate(a, "gone", time.Minute)); err != nil {
 		t.Fatalf("RecordCertificate failed: %v", err)
 	}
-	if _, err := s.RevokeCertificates("u_a"); err != nil {
+	if _, err := s.RevokeCertificates(a); err != nil {
 		t.Fatalf("RevokeCertificates failed: %v", err)
 	}
 

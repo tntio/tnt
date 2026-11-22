@@ -179,10 +179,10 @@ func Test停止没在跑的服务不算错(t *testing.T) {
 func Test单元文件给带空格的参数加引号(t *testing.T) {
 	d := Descriptor{
 		Name: "tnt-server",
-		Exec: []string{"/usr/local/bin/tnt", "server", "--state", "/tmp/a b/state.json"},
+		Exec: []string{"/usr/local/bin/tnt", "server", "--state", "/tmp/a b/state.db"},
 	}
 	unit := d.Unit()
-	if !strings.Contains(unit, `"/tmp/a b/state.json"`) {
+	if !strings.Contains(unit, `"/tmp/a b/state.db"`) {
 		t.Errorf("the unit file does not quote the argument:\n%s", unit)
 	}
 }

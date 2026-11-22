@@ -1,8 +1,7 @@
 package store
 
 import (
-	"encoding/json"
-	"os"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -14,14 +13,15 @@ import (
 // when a client arrives, and the platform reads it to know whether a box
 // is in use.
 func TestOpenConnection_客户端来了就记下(t *testing.T) {
-	db := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	db := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	fixture := aBox(t, db, "web")
 
 	if err := db.OpenConnection(Connection{
 		ID:      "con_1",
-		Box:     "box_abc",
+		Box:     fixture.Box,
 		BoxName: "web",
-		Publish: "pub_1",
-		Project: "u_1",
+		Publish: fixture.Publish,
+		Project: fixture.Project,
 		Client:  "127.0.0.1:5555",
 		Gateway: "gw_1",
 	}); err != nil {
@@ -33,7 +33,7 @@ func TestOpenConnection_客户端来了就记下(t *testing.T) {
 		t.Fatalf("the table has %d connections, want 1: %+v", len(connections), connections)
 	}
 	c := connections[0]
-	if c.Box != "box_abc" || c.BoxName != "web" || c.Client != "127.0.0.1:5555" {
+	if c.Box != fixture.Box || c.BoxName != "web" || c.Client != "127.0.0.1:5555" {
 		t.Errorf("the connection is %+v, want the one that was opened", c)
 	}
 	if c.Since == "" || c.Last == "" {
@@ -41,7 +41,7 @@ func TestOpenConnection_客户端来了就记下(t *testing.T) {
 	}
 
 	// The same connection again is the same connection.
-	if err := db.OpenConnection(Connection{ID: "con_1", Box: "box_abc", Gateway: "gw_1"}); err != nil {
+	if err := db.OpenConnection(Connection{ID: "con_1", Box: fixture.Box, Gateway: "gw_1"}); err != nil {
 		t.Fatalf("OpenConnection failed: %v", err)
 	}
 	if got := len(db.Connections()); got != 1 {
@@ -51,9 +51,10 @@ func TestOpenConnection_客户端来了就记下(t *testing.T) {
 
 // TestCloseConnection_客户端走了就忘掉 is the other half.
 func TestCloseConnection_客户端走了就忘掉(t *testing.T) {
-	db := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	db := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	fixture := aBox(t, db, "web")
 
-	if err := db.OpenConnection(Connection{ID: "con_1", Box: "box_abc", Gateway: "gw_1"}); err != nil {
+	if err := db.OpenConnection(Connection{ID: "con_1", Box: fixture.Box, Gateway: "gw_1"}); err != nil {
 		t.Fatalf("OpenConnection failed: %v", err)
 	}
 	if err := db.CloseConnection("con_1"); err != nil {
@@ -73,19 +74,20 @@ func TestCloseConnection_客户端走了就忘掉(t *testing.T) {
 //
 // A box somebody is connected to is a box that stays awake.
 func TestBoxBusy_有人连着就是忙(t *testing.T) {
-	db := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	db := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	fixture := aBox(t, db, "web")
 
-	if err := db.OpenConnection(Connection{ID: "con_1", Box: "box_abc", Gateway: "gw_1"}); err != nil {
+	if err := db.OpenConnection(Connection{ID: "con_1", Box: fixture.Box, Gateway: "gw_1"}); err != nil {
 		t.Fatalf("OpenConnection failed: %v", err)
 	}
 
-	if !db.BoxBusy("box_abc") {
+	if !db.BoxBusy(fixture.Box) {
 		t.Error("the box is not busy, want busy")
 	}
 	if db.BoxBusy("box_other") {
 		t.Error("the other box is busy, want not busy")
 	}
-	if got := len(db.BoxConnections("box_abc")); got != 1 {
+	if got := len(db.BoxConnections(fixture.Box)); got != 1 {
 		t.Errorf("the box has %d connections, want 1", got)
 	}
 }
@@ -96,10 +98,11 @@ func TestBoxBusy_有人连着就是忙(t *testing.T) {
 // gateway that died takes its connections with it, and the platform must
 // stop counting them.
 func TestConnections_太久没说话的不算数(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.json")
+	path := filepath.Join(t.TempDir(), "state.db")
 	db := NewStore(path)
+	fixture := aBox(t, db, "web")
 
-	if err := db.OpenConnection(Connection{ID: "con_1", Box: "box_abc", Gateway: "gw_1"}); err != nil {
+	if err := db.OpenConnection(Connection{ID: "con_1", Box: fixture.Box, Gateway: "gw_1"}); err != nil {
 		t.Fatalf("OpenConnection failed: %v", err)
 	}
 
@@ -109,7 +112,7 @@ func TestConnections_太久没说话的不算数(t *testing.T) {
 	if got := len(db.Connections()); got != 0 {
 		t.Errorf("the table has %d connections, want none — the gateway is gone", got)
 	}
-	if db.BoxBusy("box_abc") {
+	if db.BoxBusy(fixture.Box) {
 		t.Error("the box is busy, want not busy")
 	}
 }
@@ -117,37 +120,30 @@ func TestConnections_太久没说话的不算数(t *testing.T) {
 // ageConnection makes a connection look as if nobody has heard of it for a
 // while.
 //
-// The state file is written from the outside, the way another process
-// would: the store keeps the file's own copy of the connections.
+// The row is written from the outside, the way another process would: the
+// store keeps its own copy of the connections.
 func ageConnection(t *testing.T, path, id string, age time.Duration) {
 	t.Helper()
 
-	raw, err := os.ReadFile(path)
+	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
-		t.Fatalf("read the state file: %v", err)
+		t.Fatalf("open the database: %v", err)
 	}
-	var file state
-	if err := json.Unmarshal(raw, &file); err != nil {
-		t.Fatalf("parse the state file: %v", err)
-	}
+	defer db.Close()
 
-	found := false
-	for i := range file.Connections {
-		if file.Connections[i].ID == id {
-			file.Connections[i].Last = time.Now().Add(-age).UTC().Format(time.RFC3339)
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("there is no connection %q in the state file", id)
-	}
-
-	out, err := json.MarshalIndent(file, "", "  ")
+	res, err := db.Exec(
+		`UPDATE connections SET last_seen = ? WHERE id = ?`,
+		time.Now().Add(-age).UTC().Format(time.RFC3339), id,
+	)
 	if err != nil {
-		t.Fatalf("encode the state file: %v", err)
+		t.Fatalf("write the connection: %v", err)
 	}
-	if err := os.WriteFile(path, append(out, '\n'), 0o600); err != nil {
-		t.Fatalf("write the state file: %v", err)
+	written, err := res.RowsAffected()
+	if err != nil {
+		t.Fatalf("write the connection: %v", err)
+	}
+	if written == 0 {
+		t.Fatalf("there is no connection %q in the database", id)
 	}
 }
 
@@ -156,12 +152,13 @@ func ageConnection(t *testing.T, path, id string, age time.Duration) {
 // A gateway that starts up has no connections: the ones its last life
 // held died with it.
 func TestDropConnections_网关重启就清空(t *testing.T) {
-	db := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	db := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	fixture := aBox(t, db, "web")
 
-	if err := db.OpenConnection(Connection{ID: "con_1", Box: "box_abc", Gateway: "gw_1"}); err != nil {
+	if err := db.OpenConnection(Connection{ID: "con_1", Box: fixture.Box, Gateway: "gw_1"}); err != nil {
 		t.Fatalf("OpenConnection failed: %v", err)
 	}
-	if err := db.OpenConnection(Connection{ID: "con_2", Box: "box_abc", Gateway: "gw_2"}); err != nil {
+	if err := db.OpenConnection(Connection{ID: "con_2", Box: fixture.Box, Gateway: "gw_2"}); err != nil {
 		t.Fatalf("OpenConnection failed: %v", err)
 	}
 
@@ -187,10 +184,11 @@ func TestDropConnections_网关重启就清空(t *testing.T) {
 // The gateway says so now and then, and the platform reads those words to
 // know which connections are still real.
 func TestTouchConnections_网关说它还在(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.json")
+	path := filepath.Join(t.TempDir(), "state.db")
 	db := NewStore(path)
+	fixture := aBox(t, db, "web")
 
-	if err := db.OpenConnection(Connection{ID: "con_1", Box: "box_abc", Gateway: "gw_1"}); err != nil {
+	if err := db.OpenConnection(Connection{ID: "con_1", Box: fixture.Box, Gateway: "gw_1"}); err != nil {
 		t.Fatalf("OpenConnection failed: %v", err)
 	}
 

@@ -2,11 +2,10 @@ package platform
 
 import (
 	"context"
-	"encoding/json"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -20,25 +19,12 @@ import (
 	"tnthub.com/tnt/internal/store"
 )
 
-// hubState is the part of the state file the hub test reads.
-type hubState struct {
-	Fleets []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"fleets"`
-	Nodes []struct {
-		Fleet string `json:"fleet"`
-		Host  string `json:"host"`
-		State string `json:"state"`
-	} `json:"nodes"`
-}
-
 // startHub returns a platform and its state path, with one administrator
 // and one fleet.
 func startHub(t *testing.T) (*Server, *httptest.Server, string) {
 	t.Helper()
 
-	statePath := filepath.Join(t.TempDir(), "state.json")
+	statePath := filepath.Join(t.TempDir(), "state.db")
 	db := store.NewStore(statePath)
 	newTestProject(t, db, "tok_abc")
 	backend := testBackend(t, db, "tok_abc")
@@ -143,31 +129,29 @@ func waitNodeState(t *testing.T, statePath, fleet, host, want string) {
 	t.Fatalf("the machine %q is %q, want %q", host, last, want)
 }
 
-// nodeStateOf reads one machine's state out of the state file.
+// nodeStateOf reads one machine's state out of the database.
+//
+// The platform owns the database, and a test reads it the way an
+// administrator would.
 func nodeStateOf(t *testing.T, statePath, fleet, host string) string {
 	t.Helper()
 
-	raw, err := os.ReadFile(statePath)
+	db, err := sql.Open("sqlite", "file:"+statePath)
 	if err != nil {
 		return ""
 	}
-	var state hubState
-	if err := json.Unmarshal(raw, &state); err != nil {
+	defer db.Close()
+
+	var state string
+	err = db.QueryRow(
+		`SELECT n.state FROM nodes n
+		 JOIN fleets f ON f.id = n.fleet_id
+		 WHERE f.name = ? AND n.host = ?`, fleet, host,
+	).Scan(&state)
+	if err != nil {
 		return ""
 	}
-
-	fleetID := ""
-	for _, f := range state.Fleets {
-		if f.Name == fleet {
-			fleetID = f.ID
-		}
-	}
-	for _, n := range state.Nodes {
-		if n.Fleet == fleetID && n.Host == host {
-			return n.State
-		}
-	}
-	return ""
+	return state
 }
 
 func TestNodeHub_连上就在线断开就掉线(t *testing.T) {
@@ -277,30 +261,44 @@ type boxRecord struct {
 }
 
 // boxRecordOf reads one box out of the state file.
+// boxRecordOf reads one sandbox out of the database: its state and what
+// happened to it.
 func boxRecordOf(t *testing.T, statePath, boxID string) boxRecord {
 	t.Helper()
 
-	raw, err := os.ReadFile(statePath)
+	db, err := sql.Open("sqlite", "file:"+statePath)
 	if err != nil {
-		t.Fatalf("read the state file: %v", err)
+		t.Fatalf("open the database: %v", err)
 	}
-	var state struct {
-		Boxes []struct {
-			ID     string      `json:"id"`
-			State  string      `json:"state"`
-			Events []api.Event `json:"events"`
-		} `json:"boxes"`
+	defer db.Close()
+
+	record := boxRecord{}
+	err = db.QueryRow(`SELECT state FROM boxes WHERE id = ?`, boxID).Scan(&record.State)
+	if err == sql.ErrNoRows {
+		return record
 	}
-	if err := json.Unmarshal(raw, &state); err != nil {
-		t.Fatalf("parse the state file: %v", err)
+	if err != nil {
+		t.Fatalf("read the sandbox: %v", err)
 	}
 
-	for _, box := range state.Boxes {
-		if box.ID == boxID {
-			return boxRecord{State: box.State, Events: box.Events}
-		}
+	rows, err := db.Query(
+		`SELECT at, kind, message FROM box_events WHERE box_id = ? ORDER BY seq`, boxID)
+	if err != nil {
+		t.Fatalf("read the events: %v", err)
 	}
-	return boxRecord{}
+	defer rows.Close()
+
+	for rows.Next() {
+		var e api.Event
+		if err := rows.Scan(&e.At, &e.Kind, &e.Message); err != nil {
+			t.Fatalf("read the events: %v", err)
+		}
+		record.Events = append(record.Events, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the events: %v", err)
+	}
+	return record
 }
 
 func TestNodeHub_普通账号连不上(t *testing.T) {

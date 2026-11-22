@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"io"
 	"net/http"
-	"sync"
 	"time"
 
 	"tnthub.com/tnt/internal/api"
@@ -16,8 +15,13 @@ import (
 
 // The platform does not keep a secret for a project: it keeps the public
 // key and checks every signature against it. What it does keep is a
-// memory of the nonces it has already seen, because a signature that can
+// record of the nonces it has already seen, because a signature that can
 // be replayed is not a signature at all.
+//
+// The nonces are in the database, not in memory: a platform that is
+// restarted does not accept a request it has already seen, and the
+// platform and the gateway — two processes with the same file open —
+// agree on what has been used.
 
 // maxBody is how much of a request body is read to sign it.
 //
@@ -42,7 +46,7 @@ const maxBody = 1 << 20
 //
 // It returns the project the request speaks for.
 func (s *Server) requireProject(w http.ResponseWriter, r *http.Request) (store.Project, bool) {
-	project, fault := verify(s.store, s.nonces, r)
+	project, fault := verify(s.store, r)
 	if fault != nil {
 		writeError(r, w, fault.Status, fault.Code, fault.Message)
 		return store.Project{}, false
@@ -55,7 +59,7 @@ func (s *Server) requireProject(w http.ResponseWriter, r *http.Request) (store.P
 // It is the same check for every kind of request — the API calls and the
 // machine's control connection alike — so it lives here and not in a
 // handler.
-func verify(st *store.Store, nonces *nonceSet, r *http.Request) (store.Project, *api.Fault) {
+func verify(st *store.Store, r *http.Request) (store.Project, *api.Fault) {
 	header := r.Header.Get("Authorization")
 	if header == "" {
 		return store.Project{}, api.NewFault(http.StatusUnauthorized, api.CodeInvalidSignature,
@@ -98,7 +102,14 @@ func verify(st *store.Store, nonces *nonceSet, r *http.Request) (store.Project, 
 			"the signature does not match the request")
 	}
 
-	if !nonces.claim(project.ID, sig.Nonce) {
+	fresh, err := st.ClaimNonce(project.ID, sig.Nonce, now)
+	if err != nil {
+		// The nonce could not be written down, so the platform cannot
+		// say that this request is the first one. It says no.
+		return store.Project{}, api.NewFault(http.StatusInternalServerError, api.CodeBadRequest,
+			"the platform could not record the request: %v", err)
+	}
+	if !fresh {
 		return store.Project{}, api.NewFault(http.StatusUnauthorized, api.CodeReplayedRequest,
 			"this request has been made before")
 	}
@@ -142,46 +153,4 @@ func signedPath(r *http.Request) string {
 		path += "?" + r.URL.RawQuery
 	}
 	return path
-}
-
-// nonceSet remembers the nonces that have been used.
-//
-// A nonce only has to be different from the ones used recently: it is
-// interesting exactly as long as the signature it belongs to could still
-// be accepted. The set is in memory, because a nonce that outlives the
-// process is of no use to anybody.
-type nonceSet struct {
-	mu   sync.Mutex
-	seen map[string]time.Time
-	now  func() time.Time
-}
-
-// newNonceSet returns an empty set.
-func newNonceSet() *nonceSet {
-	return &nonceSet{seen: map[string]time.Time{}, now: time.Now}
-}
-
-// claim says whether a nonce is new.
-//
-// It is false when the nonce has been seen before: the request is a copy
-// of one that already happened.
-func (n *nonceSet) claim(project, nonce string) bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	now := n.now()
-	key := project + ":" + nonce
-	if _, seen := n.seen[key]; seen {
-		return false
-	}
-	n.seen[key] = now
-
-	// The old ones are of no use any more: a signature that old is
-	// refused anyway.
-	for k, at := range n.seen {
-		if now.Sub(at) > sign.ClockSkew {
-			delete(n.seen, k)
-		}
-	}
-	return true
 }

@@ -12,7 +12,7 @@ import (
 
 func newTestBackend(t *testing.T) (*Store, *Backend) {
 	t.Helper()
-	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	store := NewStore(filepath.Join(t.TempDir(), "state.db"))
 	backend := backendFor(t, store, "main")
 
 	// Every box lives in a fleet and runs on a machine in it, so the test
@@ -28,7 +28,7 @@ func newTestBackend(t *testing.T) (*Store, *Backend) {
 }
 
 func TestCreateProject_新项目有名字和id(t *testing.T) {
-	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	store := NewStore(filepath.Join(t.TempDir(), "state.db"))
 
 	key, err := sign.Generate()
 	if err != nil {
@@ -55,7 +55,7 @@ func TestCreateProject_新项目有名字和id(t *testing.T) {
 }
 
 func TestCreateProject_两把钥匙是两个项目(t *testing.T) {
-	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	store := NewStore(filepath.Join(t.TempDir(), "state.db"))
 
 	first, err := sign.Generate()
 	if err != nil {
@@ -277,7 +277,7 @@ func TestListBoxes_空列表不是nil(t *testing.T) {
 }
 
 func TestEnsureProject_同一个名字还是一个项目(t *testing.T) {
-	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	store := NewStore(filepath.Join(t.TempDir(), "state.db"))
 
 	first := ensureProject(t, store, "main")
 	if first.ID == "" {
@@ -298,7 +298,7 @@ func TestEnsureProject_同一个名字还是一个项目(t *testing.T) {
 }
 
 func TestProjectByID_只认注册过的(t *testing.T) {
-	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	store := NewStore(filepath.Join(t.TempDir(), "state.db"))
 
 	p := ensureProject(t, store, "main")
 

@@ -20,7 +20,7 @@ import (
 func startKeeperHub(t *testing.T) (*Server, *httptest.Server, string) {
 	t.Helper()
 
-	statePath := filepath.Join(t.TempDir(), "state.json")
+	statePath := filepath.Join(t.TempDir(), "state.db")
 	db := store.NewStore(statePath)
 	newTestProject(t, db, "tok_abc")
 	backend := testBackend(t, db, "tok_abc")

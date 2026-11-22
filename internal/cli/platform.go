@@ -18,7 +18,7 @@ import (
 //   - the platform API, over HTTP
 //   - the gateway, over TLS with SNI
 //
-// It never opens the platform's state file itself. The server owns that.
+// It never opens the platform's database itself. The server owns that.
 // Without an endpoint the client starts the platform inside its own
 // process and talks to that over a loopback socket, so the command line
 // works offline without anything to set up.

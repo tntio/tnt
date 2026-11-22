@@ -168,7 +168,7 @@ func gatewayID() string {
 	return "gw_" + hex.EncodeToString(buf)
 }
 
-// NewGatewayAt opens a gateway over the state file at path.
+// NewGatewayAt opens a gateway over the database at path.
 //
 // This is the constructor the command line uses: the client-side packages
 // are not allowed to reach into the store, so the path is enough.

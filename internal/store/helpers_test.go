@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/sign"
 )
 
@@ -43,9 +44,46 @@ func backendFor(t *testing.T, st *Store, name string) *Backend {
 	return NewBackend(st, ensureProject(t, st, name).ID)
 }
 
+// aBox is a box with a way into it.
+//
+// The database knows which boxes there are: a connection into a box that
+// is not there cannot be written down. So the tests make one — a project,
+// a fleet, a machine, the box and a publish.
+type aBoxFixture struct {
+	// Box is the sandbox's id.
+	Box string
+	// Project is the id of the project that owns it.
+	Project string
+	// Publish is the id of a way into it.
+	Publish string
+}
+
+// aBox makes that box and says what it is.
+func aBox(t *testing.T, st *Store, name string) aBoxFixture {
+	t.Helper()
+
+	project := ensureProject(t, st, "u_1")
+	backend := NewBackend(st, project.ID)
+	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
+		t.Fatalf("CreateFleet failed: %v", err)
+	}
+	if _, err := backend.RegisterNode(context.Background(), "team", "machine-1", true); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
+	box, err := backend.CreateBox(context.Background(), name)
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+	publish, err := backend.CreatePublish(context.Background(), name, 8080)
+	if err != nil {
+		t.Fatalf("CreatePublish failed: %v", err)
+	}
+	return aBoxFixture{Box: box.ID, Project: project.ID, Publish: publish.ID}
+}
+
 // makeAdmin appoints a project as an administrator.
 //
-// This is the edit an operator makes by hand in the state file — the same
+// This is the edit an operator makes by hand in the database — the same
 // thing the platform will grow into a database column.
 func makeAdmin(t *testing.T, st *Store, projectID string) {
 	t.Helper()
@@ -62,7 +100,7 @@ func makeAdmin(t *testing.T, st *Store, projectID string) {
 		}
 	}
 	if !found {
-		t.Fatalf("the state file has no project %q", projectID)
+		t.Fatalf("the database has no project %q", projectID)
 	}
 	if err := st.save(); err != nil {
 		t.Fatalf("save failed: %v", err)

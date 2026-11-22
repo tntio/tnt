@@ -12,7 +12,7 @@ import (
 func setupPublish(t *testing.T) *Backend {
 	t.Helper()
 
-	db := NewStore(t.TempDir() + "/state.json")
+	db := NewStore(t.TempDir() + "/state.db")
 	backend := backendFor(t, db, "tok_abc")
 	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
