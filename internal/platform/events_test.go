@@ -1,7 +1,6 @@
 package platform
 
 import (
-	"context"
 	"net/http"
 	"testing"
 
@@ -15,7 +14,7 @@ import (
 // event comes first.
 func TestListBoxEvents_由新到旧(t *testing.T) {
 	s, db := newTestServer(t)
-	token := newToken(t, s)
+	token := newProject(t, s)
 	newFleet(t, s, token, "team")
 
 	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
@@ -59,7 +58,7 @@ func TestListBoxEvents_由新到旧(t *testing.T) {
 // TestListBoxEvents_别人的箱子看不到 is the events being the owner's.
 func TestListBoxEvents_别人的箱子看不到(t *testing.T) {
 	s, _ := newTestServer(t)
-	token := newToken(t, s)
+	token := newProject(t, s)
 	newFleet(t, s, token, "team")
 
 	code, _ := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
@@ -68,7 +67,7 @@ func TestListBoxEvents_别人的箱子看不到(t *testing.T) {
 	}
 
 	// Another account asks about it.
-	other := newToken(t, s)
+	other := newProject(t, s)
 	code, _ = do(t, s, http.MethodGet, "/api/v1/boxes/web/events", other, "")
 	if code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", code)
@@ -78,7 +77,7 @@ func TestListBoxEvents_别人的箱子看不到(t *testing.T) {
 // TestListBoxEvents_要几个是几个 is the limit.
 func TestListBoxEvents_要几个是几个(t *testing.T) {
 	s, db := newTestServer(t)
-	token := newToken(t, s)
+	token := newProject(t, s)
 	newFleet(t, s, token, "team")
 
 	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
@@ -109,7 +108,7 @@ func TestListBoxEvents_要几个是几个(t *testing.T) {
 // TestListBoxEvents_不给看的东西不瞎猜 is a limit that is not a number.
 func TestListBoxEvents_不给看的东西不瞎猜(t *testing.T) {
 	s, _ := newTestServer(t)
-	token := newToken(t, s)
+	token := newProject(t, s)
 	newFleet(t, s, token, "team")
 
 	code, _ := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
@@ -127,11 +126,7 @@ func TestListBoxEvents_不给看的东西不瞎猜(t *testing.T) {
 func nodeOfBox(t *testing.T, db *store.Store, boxID string) string {
 	t.Helper()
 
-	backend := store.NewBackend(db, "")
-	boxes, err := backend.ListBoxes(context.Background())
-	if err != nil {
-		t.Fatalf("ListBoxes failed: %v", err)
-	}
+	boxes := db.AllBoxes()
 	for _, box := range boxes {
 		if box.ID == boxID {
 			return box.Node

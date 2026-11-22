@@ -162,8 +162,8 @@ func fleetRatio(fleet Fleet) float64 {
 // fleet public.
 //
 // The caller must hold the lock.
-func (s *Store) requireAdmin(user User) error {
-	if !user.Admin {
+func (s *Store) requireAdmin(project Project) error {
+	if !project.Admin {
 		return api.NewFault(403, api.CodeAdminRequired,
 			"this command is for administrators only")
 	}
@@ -176,7 +176,7 @@ func (b *Backend) CreateFleet(ctx context.Context, name string, settings api.Fle
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	caller, err := b.store.userForToken(b.token)
+	caller, err := b.store.projectByID(b.project)
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +257,7 @@ func (b *Backend) ListFleets(ctx context.Context) ([]api.Fleet, error) {
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	caller, err := b.store.userForToken(b.token)
+	caller, err := b.store.projectByID(b.project)
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +291,7 @@ func (b *Backend) DeleteFleet(ctx context.Context, name string) error {
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	caller, err := b.store.userForToken(b.token)
+	caller, err := b.store.projectByID(b.project)
 	if err != nil {
 		return err
 	}
@@ -348,7 +348,7 @@ func (b *Backend) AddMember(ctx context.Context, fleetName, account string) (*ap
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	caller, err := b.store.userForToken(b.token)
+	caller, err := b.store.projectByID(b.project)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +389,7 @@ func (b *Backend) RemoveMember(ctx context.Context, fleetName, account string) e
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	caller, err := b.store.userForToken(b.token)
+	caller, err := b.store.projectByID(b.project)
 	if err != nil {
 		return err
 	}
@@ -439,7 +439,7 @@ func (b *Backend) ListMembers(ctx context.Context, fleetName string) ([]api.Memb
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	caller, err := b.store.userForToken(b.token)
+	caller, err := b.store.projectByID(b.project)
 	if err != nil {
 		return nil, err
 	}
@@ -455,16 +455,16 @@ func (b *Backend) ListMembers(ctx context.Context, fleetName string) ([]api.Memb
 	members := []api.Member{}
 	for _, id := range fleet.Members {
 		member := api.Member{ID: id}
-		if user, found := b.store.userByID(id); found {
-			member.Login = user.Login
+		if p, found := b.store.findProject(id); found {
+			member.Name = p.Name
 		}
 		members = append(members, member)
 	}
 	sort.Slice(members, func(i, j int) bool {
-		if members[i].Login == members[j].Login {
+		if members[i].Name == members[j].Name {
 			return members[i].ID < members[j].ID
 		}
-		return members[i].Login < members[j].Login
+		return members[i].Name < members[j].Name
 	})
 	return members, nil
 }
@@ -478,7 +478,7 @@ func (b *Backend) SetFleetPublic(ctx context.Context, fleetName string, public b
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	caller, err := b.store.userForToken(b.token)
+	caller, err := b.store.projectByID(b.project)
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +511,7 @@ func (b *Backend) GetFleet(ctx context.Context, fleetName string) (*api.Fleet, e
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	caller, err := b.store.userForToken(b.token)
+	caller, err := b.store.projectByID(b.project)
 	if err != nil {
 		return nil, err
 	}
@@ -529,19 +529,19 @@ func (b *Backend) GetFleet(ctx context.Context, fleetName string) (*api.Fleet, e
 
 // memberFor resolves who a member request names.
 //
-// An empty account is the caller. Anything else must be an account id: an
-// id is the account's identity, and a login name can name more than one
-// account.
-func (s *Store) memberFor(caller User, account string) (User, error) {
-	account = strings.TrimSpace(account)
-	if account == "" {
+// An empty name is the caller. Anything else must be a project id: an id
+// is the project's identity, and a name can be used by more than one
+// project.
+func (s *Store) memberFor(caller Project, id string) (Project, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
 		return caller, nil
 	}
-	if user, ok := s.userByID(account); ok {
-		return user, nil
+	if p, ok := s.findProject(id); ok {
+		return p, nil
 	}
-	return User{}, api.NewFault(404, api.CodeAccountNotFound,
-		"no account %q — members are named by account id", account)
+	return Project{}, api.NewFault(404, api.CodeProjectNotFound,
+		"no project %q — members are named by project id", id)
 }
 
 // RegisterNode registers this machine as a node of a fleet.
@@ -553,7 +553,7 @@ func (b *Backend) RegisterNode(ctx context.Context, fleetName, host string, shar
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	caller, err := b.store.userForToken(b.token)
+	caller, err := b.store.projectByID(b.project)
 	if err != nil {
 		return nil, err
 	}
@@ -565,29 +565,28 @@ func (b *Backend) RegisterNode(ctx context.Context, fleetName, host string, shar
 	return nodeView(node), nil
 }
 
-// RegisterNodeFor registers a machine as a node of a fleet on behalf of an
-// account.
+// RegisterNodeFor registers a machine as a node of a fleet on behalf of a
+// project.
 //
-// The account id is all the node channel has: it learns who is calling from
-// the client certificate, and the certificate carries nothing but the
-// account.
-func (s *Store) RegisterNodeFor(accountID, fleetName, host string, cpus, memoryMiB int, sharedFS bool) (Node, error) {
+// The project id is all the node channel has: it learns who is calling
+// from the signed hello, and the hello carries nothing but the project.
+func (s *Store) RegisterNodeFor(projectID, fleetName, host string, cpus, memoryMiB int, sharedFS bool) (Node, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadLocked()
 
-	user, ok := s.userByID(accountID)
+	project, ok := s.findProject(projectID)
 	if !ok {
-		return Node{}, api.NewFault(401, "invalid_token", "the account is unknown")
+		return Node{}, api.NewFault(401, api.CodeUnknownProject, "the project is unknown")
 	}
-	return s.registerNodeLocked(user, fleetName, host, cpus, memoryMiB, sharedFS)
+	return s.registerNodeLocked(project, fleetName, host, cpus, memoryMiB, sharedFS)
 }
 
 // registerNodeLocked does the work of registering a node.
 //
 // The caller holds the lock.
-func (s *Store) registerNodeLocked(user User, fleetName, host string, cpus, memoryMiB int, sharedFS bool) (Node, error) {
-	if err := s.requireAdmin(user); err != nil {
+func (s *Store) registerNodeLocked(project Project, fleetName, host string, cpus, memoryMiB int, sharedFS bool) (Node, error) {
+	if err := s.requireAdmin(project); err != nil {
 		return Node{}, err
 	}
 
@@ -595,7 +594,7 @@ func (s *Store) registerNodeLocked(user User, fleetName, host string, cpus, memo
 	if !ok {
 		return Node{}, api.NewFault(404, api.CodeFleetNotFound, "fleet %q does not exist", fleetName)
 	}
-	if _, ok := s.fleetAccess(fleet, user); !ok {
+	if _, ok := s.fleetAccess(fleet, project); !ok {
 		return Node{}, api.NewFault(403, api.CodeFleetForbidden,
 			"you are not allowed to use fleet %q", fleet.Name)
 	}
@@ -851,7 +850,7 @@ func (b *Backend) RemoveNode(ctx context.Context, fleetName, nodeID string) erro
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	caller, err := b.store.userForToken(b.token)
+	caller, err := b.store.projectByID(b.project)
 	if err != nil {
 		return err
 	}
@@ -889,7 +888,7 @@ func (b *Backend) ListNodes(ctx context.Context, fleetName string) ([]api.Node, 
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	caller, err := b.store.userForToken(b.token)
+	caller, err := b.store.projectByID(b.project)
 	if err != nil {
 		return nil, err
 	}
@@ -929,11 +928,11 @@ func (b *Backend) ListNodes(ctx context.Context, fleetName string) ([]api.Node, 
 // explicitly — a fleet an administrator added to the file by hand has no
 // Seq, which makes it the oldest, as it should be: the platform did not
 // create it.
-func (s *Store) pickFleet(user User) (Fleet, error) {
+func (s *Store) pickFleet(project Project) (Fleet, error) {
 	newest := Fleet{}
 	found := false
 	for _, fleet := range s.data.Fleets {
-		if _, ok := s.fleetAccess(fleet, user); !ok {
+		if _, ok := s.fleetAccess(fleet, project); !ok {
 			continue
 		}
 		if !found || fleet.Seq >= newest.Seq {
@@ -943,7 +942,7 @@ func (s *Store) pickFleet(user User) (Fleet, error) {
 	}
 
 	if !found {
-		if user.Admin {
+		if project.Admin {
 			return Fleet{}, api.NewFault(409, api.CodeNoFleet,
 				"no fleet is available — create one with `tnt fleet create`")
 		}
@@ -973,13 +972,13 @@ func (s *Store) pickFleet(user User) (Fleet, error) {
 // puts it on a machine as soon as one has room.
 //
 // The caller must hold the lock.
-func (s *Store) pickNode(user User, fleet Fleet) (Node, bool, error) {
+func (s *Store) pickNode(project Project, fleet Fleet) (Node, bool, error) {
 	nodes := s.readyNodes(fleet)
 
 	// Only a machine that is connected can take a new box: a box on a
 	// machine that is not there is a box that does not run.
 	if len(nodes) == 0 {
-		if user.Admin {
+		if project.Admin {
 			return Node{}, false, api.NewFault(409, api.CodeNoNode,
 				"no machine is serving fleet %q — connect one with `tnt fleet connect`", fleet.Name)
 		}
@@ -1604,13 +1603,13 @@ func (s *Store) FleetByID(id string) (Fleet, bool) {
 //
 // The fleet and the machine are administrative facts: an ordinary account
 // is told neither.
-func (s *Store) boxView(user User, box Box) api.Box {
+func (s *Store) boxView(project Project, box Box) api.Box {
 	view := api.Box{
 		ID:    box.ID,
 		Name:  box.Name,
 		State: box.State,
 	}
-	if !user.Admin {
+	if !project.Admin {
 		return view
 	}
 	if fleet, ok := s.fleetByID(box.Fleet); ok {
@@ -1630,14 +1629,14 @@ func (s *Store) boxView(user User, box Box) api.Box {
 // who could manage a fleet but not put a box in it would be a strange
 // thing — but that is reported last, so a listing still says "member" or
 // "public" when that is the more specific reason.
-func (s *Store) fleetAccess(fleet Fleet, user User) (string, bool) {
-	if containsID(fleet.Members, user.ID) {
+func (s *Store) fleetAccess(fleet Fleet, project Project) (string, bool) {
+	if containsID(fleet.Members, project.ID) {
 		return api.AccessMember, true
 	}
 	if fleet.Public {
 		return api.AccessPublic, true
 	}
-	if user.Admin {
+	if project.Admin {
 		return api.AccessAdmin, true
 	}
 	return "", false
@@ -1692,8 +1691,8 @@ func (s *Store) countBoxes(fleetID string) int {
 }
 
 // fleetView projects a fleet for the API.
-func (s *Store) fleetView(fleet Fleet, user User) (*api.Fleet, bool) {
-	access, ok := s.fleetAccess(fleet, user)
+func (s *Store) fleetView(fleet Fleet, project Project) (*api.Fleet, bool) {
+	access, ok := s.fleetAccess(fleet, project)
 	if !ok {
 		return nil, false
 	}
@@ -1726,14 +1725,17 @@ func (s *Store) countNodes(fleetID string) int {
 	return n
 }
 
-// userByID looks an account up by id.
-func (s *Store) userByID(id string) (User, bool) {
-	for _, u := range s.data.Users {
-		if u.ID == id {
-			return u, true
+// findProject looks a project up by id.
+//
+// This is the quiet lookup: it says no instead of making a fuss. The
+// callers that have to report a missing project use projectByID.
+func (s *Store) findProject(id string) (Project, bool) {
+	for _, p := range s.data.Projects {
+		if p.ID == id {
+			return p, true
 		}
 	}
-	return User{}, false
+	return Project{}, false
 }
 
 // nodeView projects a node for the API.

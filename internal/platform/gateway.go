@@ -39,7 +39,7 @@ const connectionHeartbeat = 30 * time.Second
 // tunnels. A gateway with no published port has nothing to say.
 //
 // **Who is asking.** Both kinds of caller present a **client certificate**,
-// the one the platform issued for their account. The token never reaches
+// the one the platform issued for their project. The key never reaches
 // this process: the client traded it for a certificate at the platform,
 // and the certificate is what arrives in the handshake.
 //
@@ -501,13 +501,13 @@ func (g *Gateway) tunnel(conn net.Conn, br *bufio.Reader, account, serverName st
 // one that writes them down. The platform reads the table to know which
 // boxes are in use: a box somebody is connected to is a box that stays
 // awake.
-func (g *Gateway) openConnection(publish store.Publish, account, from string) string {
+func (g *Gateway) openConnection(publish store.Publish, project, from string) string {
 	id := connectionID()
 	connection := store.Connection{
 		ID:      id,
 		Box:     publish.Box,
 		Publish: publish.ID,
-		Account: account,
+		Project: project,
 		Client:  from,
 		Gateway: g.id,
 	}

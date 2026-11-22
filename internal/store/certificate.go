@@ -8,7 +8,7 @@ import (
 // Certificate is a client certificate the platform issued.
 //
 // The certificate itself is a bearer credential: once it is out, whoever
-// holds it is the account, whatever the token says. So the platform keeps
+// holds it is the project, whatever the key says. So the platform keeps
 // a record of every one it signs — the serial number is the handle — and a
 // gateway asks this record whether the certificate it was shown is still
 // allowed. Revoking one is writing a timestamp.
@@ -20,9 +20,9 @@ type Certificate struct {
 	// Serial is the certificate's serial number in hex. The gateway reads
 	// the same value out of the certificate it was presented.
 	Serial string `json:"serial"`
-	// Account is the account the certificate names.
-	Account string `json:"account"`
-	// Login is the account's login, kept for an operator reading the file.
+	// Project is the project the certificate names.
+	Project string `json:"project"`
+	// Login is the project's login, kept for an operator reading the file.
 	Login string `json:"login"`
 	// IssuedAt is when the platform signed it.
 	IssuedAt string `json:"issued_at"`
@@ -84,19 +84,19 @@ func (s *Store) RecordCertificate(c Certificate) error {
 	return s.save()
 }
 
-// Certificates returns the certificates recorded for an account, newest
+// Certificates returns the certificates recorded for a project, newest
 // first.
 //
-// An empty account returns every record: that is the operator's view of the
-// file, not a client's.
-func (s *Store) Certificates(account string) []Certificate {
+// An empty project returns every record: that is the operator's view of
+// the file, not a client's.
+func (s *Store) Certificates(project string) []Certificate {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadLocked()
 
 	out := []Certificate{}
 	for _, c := range s.data.Certificates {
-		if account != "" && c.Account != account {
+		if project != "" && c.Project != project {
 			continue
 		}
 		out = append(out, c)
@@ -107,15 +107,15 @@ func (s *Store) Certificates(account string) []Certificate {
 	return out
 }
 
-// RevokeCertificates revokes every certificate the account still holds.
+// RevokeCertificates revokes every certificate the project still holds.
 //
-// It is what `tnt auth logout` does: logging out is giving up the
-// credential, and a certificate that outlives the logout is a credential
-// the machine no longer has any use for but somebody else might.
+// It is what forgetting a project does: giving up the credential is not
+// enough while a certificate that outlives it is still a credential the
+// machine no longer has any use for but somebody else might.
 //
 // It returns how many certificates were still live and are now revoked.
 // Ones that had expired, or were already revoked, are left alone.
-func (s *Store) RevokeCertificates(account string) (int, error) {
+func (s *Store) RevokeCertificates(project string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadLocked()
@@ -124,7 +124,7 @@ func (s *Store) RevokeCertificates(account string) (int, error) {
 	revoked := 0
 	for i := range s.data.Certificates {
 		c := &s.data.Certificates[i]
-		if c.Account != account || c.Revoked() || c.Expired(now) {
+		if c.Project != project || c.Revoked() || c.Expired(now) {
 			continue
 		}
 		c.RevokedAt = now.UTC().Format(time.RFC3339)

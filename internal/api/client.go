@@ -16,8 +16,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+
+	"tnthub.com/tnt/internal/sign"
 )
 
 // DefaultEndpoint is the platform API base URL.
@@ -25,11 +28,17 @@ const DefaultEndpoint = "https://tnthub.com/api/v1"
 
 // Provisional endpoint paths.
 const (
-	pathWhoami      = "/auth/whoami"
-	pathCreateToken = "/auth/tokens"
-	// pathIssueCertificate is where a token is traded for a client
+	// pathProjects is where the projects live. A project is a key pair:
+	// the client sends the public key once, and signs everything after
+	// that.
+	pathProjects = "/projects"
+	// pathCurrentProject is the project behind the signature.
+	pathCurrentProject = "/projects/current"
+	// pathProjectKey replaces a project's key.
+	pathProjectKey = "/projects/%s/key"
+	// pathIssueCertificate is where a project is traded for a client
 	// certificate — the ticket into the gateway.
-	pathIssueCertificate = "/auth/certificates"
+	pathIssueCertificate = "/projects/%s/certificates"
 	pathCreateBox        = "/boxes"
 	pathListBoxes        = "/boxes"
 	pathDeleteBox        = "/boxes/%s"
@@ -48,11 +57,19 @@ const (
 )
 
 // Client calls the platform API.
+//
+// The client signs every request with the project's key. There is no
+// bearer token to lose: the private key never leaves the machine, and the
+// platform only ever sees a signature.
 type Client struct {
 	// Endpoint is the API base URL.
 	Endpoint string
-	// Token authenticates the user. Empty means unauthenticated.
-	Token string
+	// Project is the id of the project the client speaks for. Empty
+	// means the client does not sign — which is only right for the one
+	// request that creates a project.
+	Project string
+	// Key signs the requests. nil means the client does not sign.
+	Key *sign.Keypair
 	// HTTP is the underlying client. nil means a client with a timeout.
 	HTTP *http.Client
 }
@@ -146,8 +163,16 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 	if len(body) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
+	// The request is signed over the bytes that go on the wire: the
+	// path as it is written, the body as it was sent. The platform
+	// builds the same string and checks the signature against the
+	// project's public key.
+	if c.Key != nil && c.Project != "" {
+		sig, err := sign.Sign(*c.Key, c.Project, method, signedPath(req.URL), body)
+		if err != nil {
+			return fmt.Errorf("sign the request: %w", err)
+		}
+		req.Header.Set("Authorization", sig.Header())
 	}
 
 	resp, err := c.httpClient().Do(req)
@@ -174,6 +199,18 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 	return nil
 }
 
+// signedPath is the path a signature is made over.
+//
+// It is the path as it goes on the wire, query and all — the same bytes
+// the platform reads off the request line.
+func signedPath(u *url.URL) string {
+	path := u.EscapedPath()
+	if u.RawQuery != "" {
+		path += "?" + u.RawQuery
+	}
+	return path
+}
+
 func parseAPIError(status int, raw []byte) *APIError {
 	e := &APIError{Status: status}
 
@@ -195,51 +232,88 @@ func parseAPIError(status int, raw []byte) *APIError {
 	return e
 }
 
-// User identifies the account a token belongs to.
-type User struct {
-	ID    string `json:"id"`
-	Login string `json:"login"`
-	Email string `json:"email"`
-	// Admin reports whether the account may run the administrative
+// Project identifies the project a request speaks for.
+type Project struct {
+	// ID is the project's identity.
+	ID string `json:"id"`
+	// Name is what the project is called.
+	Name string `json:"name"`
+	// Login is the OS user name of whoever created it. A display name.
+	Login string `json:"login,omitempty"`
+	// PublicKey is the project's public key, in base64url.
+	PublicKey string `json:"public_key,omitempty"`
+	// Admin reports whether the project may run the administrative
 	// commands — the fleet ones, today.
 	Admin bool `json:"admin"`
 }
 
-// Whoami resolves the user behind the current token.
-func (c *Client) Whoami(ctx context.Context) (*User, error) {
-	var u User
-	if err := c.do(ctx, http.MethodGet, pathWhoami, nil, &u); err != nil {
+// CurrentProject resolves the project behind the signature.
+func (c *Client) CurrentProject(ctx context.Context) (*Project, error) {
+	var p Project
+	if err := c.do(ctx, http.MethodGet, pathCurrentProject, nil, &p); err != nil {
 		return nil, err
 	}
-	return &u, nil
+	return &p, nil
 }
 
-// Token is a newly issued API token.
-type Token struct {
-	Token string `json:"token"`
-	User  User   `json:"user"`
-}
-
-// CreateToken issues a new token.
+// ProjectRequest is what the client sends when it creates a project.
 //
-// This is what `tnt auth login` does when the user does not pass one
-// themselves. The token becomes the user's identity.
-func (c *Client) CreateToken(ctx context.Context) (*Token, error) {
-	var t Token
-	if err := c.do(ctx, http.MethodPost, pathCreateToken, nil, &t); err != nil {
+// The public key is the whole credential. The id is not sent: the
+// platform derives it from the key, so nobody may claim an id that
+// belongs to another key.
+type ProjectRequest struct {
+	Name      string `json:"name"`
+	PublicKey string `json:"public_key"`
+}
+
+// CreateProject registers a project.
+//
+// This request is not signed: the project does not exist yet. It is the
+// one request in the protocol that says "here is a key, give it an id".
+func (c *Client) CreateProject(ctx context.Context, name, publicKey string) (*Project, error) {
+	body, err := json.Marshal(ProjectRequest{Name: name, PublicKey: publicKey})
+	if err != nil {
+		return nil, fmt.Errorf("encode the project: %w", err)
+	}
+	var p Project
+	if err := c.do(ctx, http.MethodPost, pathProjects, body, &p); err != nil {
 		return nil, err
 	}
-	if t.Token == "" {
-		return nil, fmt.Errorf("platform API returned an empty token")
+	if p.ID == "" {
+		return nil, fmt.Errorf("the platform returned a project without an id")
 	}
-	return &t, nil
+	return &p, nil
+}
+
+// RotateProjectKey replaces the project's key.
+//
+// The id stays; the old key stops working. The request is signed with the
+// old key, so only its holder may replace it.
+func (c *Client) RotateProjectKey(ctx context.Context, projectID, publicKey string) (*Project, error) {
+	body, err := json.Marshal(ProjectRequest{PublicKey: publicKey})
+	if err != nil {
+		return nil, fmt.Errorf("encode the key: %w", err)
+	}
+	var p Project
+	if err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathProjectKey, projectID), body, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// DeleteProject removes the project.
+//
+// It is refused while the project still holds boxes: they would lose
+// their owner.
+func (c *Client) DeleteProject(ctx context.Context, projectID string) error {
+	return c.do(ctx, http.MethodDelete, fmt.Sprintf("/projects/%s", projectID), nil, nil)
 }
 
 // Certificate is a client certificate the platform issued.
 //
-// It is the trade the gateway protocol rests on: the token buys this, and
-// this is what the gateway sees. The token itself never goes to the
-// gateway.
+// It is the trade the gateway protocol rests on: the project buys this,
+// and this is what the gateway sees. The private key itself never goes to
+// the gateway.
 type Certificate struct {
 	// Certificate is the PEM encoded certificate chain.
 	Certificate string `json:"certificate"`
@@ -256,13 +330,13 @@ type Certificate struct {
 	ExpiresAt string `json:"expires_at"`
 }
 
-// IssueCertificate trades the current token for a client certificate.
+// IssueCertificate trades the project for a client certificate.
 //
-// The platform is the only one that can do this: it knows the token, and it
+// The platform is the only one that can do this: it knows the project, and it
 // holds the authority the gateway trusts.
 func (c *Client) IssueCertificate(ctx context.Context) (*Certificate, error) {
 	var cert Certificate
-	if err := c.do(ctx, http.MethodPost, pathIssueCertificate, nil, &cert); err != nil {
+	if err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathIssueCertificate, c.Project), nil, &cert); err != nil {
 		return nil, err
 	}
 	if cert.Certificate == "" || cert.PrivateKey == "" || cert.CA == "" {
@@ -273,15 +347,15 @@ func (c *Client) IssueCertificate(ctx context.Context) (*Certificate, error) {
 
 // RevokeCertificates revokes every certificate the account still holds.
 //
-// It is what logging out does: the token is given up, and so are the
-// certificates it bought. A revoked certificate is refused at the next
+// It is what forgetting a project does: the key is given up, and so are
+// the certificates it bought. A revoked certificate is refused at the next
 // handshake, so this reaches the gateway even though the gateway never sees
-// the token.
+// the key.
 func (c *Client) RevokeCertificates(ctx context.Context) (int, error) {
 	var out struct {
 		Revoked int `json:"revoked"`
 	}
-	if err := c.do(ctx, http.MethodDelete, pathIssueCertificate, nil, &out); err != nil {
+	if err := c.do(ctx, http.MethodDelete, fmt.Sprintf(pathIssueCertificate, c.Project), nil, &out); err != nil {
 		return 0, err
 	}
 	return out.Revoked, nil

@@ -78,9 +78,27 @@ const (
 	CodeFleetMachineConflict = "fleet_machine_conflict"
 	// CodeNodeNotFound means the machine is not in the fleet.
 	CodeNodeNotFound = "node_not_found"
-	// CodeAccountNotFound means the account named in a member request does
-	// not exist.
-	CodeAccountNotFound = "account_not_found"
+	// CodeProjectNotFound means the project named in a request does not
+	// exist.
+	CodeProjectNotFound = "project_not_found"
+	// CodeProjectExists means a project with that id is already there.
+	CodeProjectExists = "project_exists"
+	// CodeProjectNotEmpty means the project still holds boxes.
+	CodeProjectNotEmpty = "project_not_empty"
+	// CodeUnknownProject means the signature names a project the platform
+	// does not know.
+	CodeUnknownProject = "unknown_project"
+	// CodeInvalidSignature means the signature does not match the
+	// request.
+	CodeInvalidSignature = "invalid_signature"
+	// CodeExpiredSignature means the request's date is too far from the
+	// platform's clock.
+	CodeExpiredSignature = "expired_signature"
+	// CodeReplayedRequest means the request's nonce has been seen
+	// before: it is a copy of a request that already happened.
+	CodeReplayedRequest = "replayed_request"
+	// CodeBadRequest means the request does not make sense.
+	CodeBadRequest = "bad_request"
 	// CodeMemberNotFound means the account is not on the fleet's member
 	// list.
 	CodeMemberNotFound = "member_not_found"

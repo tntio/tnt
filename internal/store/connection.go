@@ -25,8 +25,8 @@ type Connection struct {
 	BoxName string `json:"box_name,omitempty"`
 	// Publish is the publish the connection came in on.
 	Publish string `json:"publish,omitempty"`
-	// Account is the account that connected.
-	Account string `json:"account,omitempty"`
+	// Project is the project that connected.
+	Project string `json:"project,omitempty"`
 	// Client is where the connection came from.
 	Client string `json:"client,omitempty"`
 	// Since is when the connection opened, in RFC 3339.

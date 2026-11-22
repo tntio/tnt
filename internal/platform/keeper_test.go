@@ -22,10 +22,8 @@ func startKeeperHub(t *testing.T) (*Server, *httptest.Server, string) {
 
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	db := store.NewStore(statePath)
-	if _, err := db.EnsureUserForToken("tok_abc"); err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
-	backend := store.NewBackend(db, "tok_abc")
+	newTestProject(t, db, "tok_abc")
+	backend := testBackend(t, db, "tok_abc")
 	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{IdleMinutes: 1}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
@@ -164,7 +162,7 @@ func TestPublish_有人要进箱子会记一行(t *testing.T) {
 
 	// A client asks for a way in. The publish may fail — there is no
 	// gateway here — but the client asked, and that is written down.
-	postPublish(t, ts, "tok_abc", "web", 22)
+	postPublish(t, ts, statePath, "tok_abc", "web", 22)
 
 	deadline := time.Now().Add(3 * time.Second)
 	var asked *api.Event

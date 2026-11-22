@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// currentUserName returns the name of the account running the process —
+// CurrentUserName returns the name of the person running the process —
 // the same thing the whoami command prints.
 //
 // os/user is the portable way to ask:
@@ -21,7 +21,7 @@ import (
 // a uid that is not in /etc/passwd, and then os/user has nothing to go on.
 // The environment variables are the fallback — they are what Windows and
 // Unix set for the same purpose.
-func currentUserName() string {
+func CurrentUserName() string {
 	if u, err := user.Current(); err == nil {
 		if name := strings.TrimSpace(u.Username); name != "" {
 			return name
@@ -47,12 +47,12 @@ func currentUserName() string {
 	return "unknown"
 }
 
-// localPart reduces a user name to something that can go in an email
+// LocalPart reduces a user name to something that can go in an email
 // address.
 //
 // On Windows the name is DOMAIN\joshua, and a backslash has no business in
 // an email address, so only the part after the last separator is kept.
-func localPart(name string) string {
+func LocalPart(name string) string {
 	if i := strings.LastIndexAny(name, `\/`); i >= 0 {
 		name = name[i+1:]
 	}

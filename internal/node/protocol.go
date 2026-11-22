@@ -34,9 +34,9 @@
 // machine does not have is a box that is not running, and the platform
 // takes it back.
 //
-// **Who is asking.** The node presents its account's token in the
-// handshake, the same way every other request does. The token buys a
-// client certificate at the platform, and that certificate — not the token
+// **Who is asking.** The node signs its handshake with its project's key,
+// the same way every other request does. The project buys a
+// client certificate at the platform, and that certificate — not the key
 // — is what the gateway sees when the node publishes a port to it.
 //
 // The two links a node holds:

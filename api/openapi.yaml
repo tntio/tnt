@@ -11,7 +11,7 @@
 #   - 控制面（control channel）：平台上一个 WebSocket。机器连上来、报自己
 #     是谁，然后一直握着 —— 连接在，机器就在线。
 #   - 网关（gateway）：TLS，用 SNI 指路（<publish-id>.tnthub.app）。机器
-#     把端口发布上来，客户端按名字连进去，token 从不走到网关。
+#     把端口发布上来，客户端按名字连进去，私钥从不到网关。
 #
 # 控制面和数据面不是 HTTP，形状见文件末尾的 x-tnt-node-control 和
 # x-tnt-gateway。
@@ -22,22 +22,29 @@ info:
   title: TNTHub Platform API
   version: "0.1.0"
   description: |
-    The platform API: accounts, sandboxes, fleets and the machines that
+    The platform API: projects, sandboxes, fleets and the machines that
     serve them.
 
     The client never opens the platform's data. It asks over HTTP, and the
     platform decides what the answer is — which fleet a sandbox goes into,
     which machine carries it. The client never says.
 
-    **Who is asking.** Every call but `POST /auth/tokens` and `GET /healthz`
-    carries the account's token in the `Authorization` header. The token is
-    also what buys a client certificate (`POST /auth/certificates`), and
-    that certificate — not the token — is what the gateway and the
-    machine's control channel see.
+    **Who is asking.** Every call but `POST /projects` and `GET /healthz`
+    carries a **signature** in the `Authorization` header. A project is a
+    key pair: the client keeps the private half and the platform keeps the
+    public half, so the private key never travels. The signature is made
+    over the bytes of the request itself — the method, the path and the
+    hash of the body — together with a date and a nonce, so that a
+    captured request cannot be replayed.
+
+    The same project buys a client certificate
+    (`POST /projects/{id}/certificates`), and that certificate — not the
+    private key — is what the gateway and the machine's control channel
+    see.
 
     **The version prefix.** The paths below live under `/api/v1`, but the
     prefix is optional: a platform server accepts both
-    `http://host:8080/auth/tokens` and `http://host:8080/api/v1/auth/tokens`.
+    `http://host:8080/projects` and `http://host:8080/api/v1/projects`.
     The production endpoint is `https://tnthub.com/api/v1`.
 
     **Errors.** Every failure comes back in the same envelope, with a
@@ -60,8 +67,10 @@ info:
 
     | Code | Status | What it means |
     |---|---|---|
-    | `unauthenticated` | 401 | No bearer token, or not a bearer token. |
-    | `invalid_token` | 401 | The platform does not know the token. |
+    | `invalid_signature` | 401 | The request carries no signature, or one that does not match it. |
+    | `unknown_project` | 401 | The platform does not know the project the signature names. |
+    | `expired_signature` | 401 | The request is dated too far from the platform's clock. |
+    | `replayed_request` | 401 | The request's nonce has been seen before: it is a copy. |
     | `admin_required` | 403 | The command is for administrators only. |
     | `fleet_forbidden` | 403 | The account may not use that fleet. |
     | `box_forbidden` | 403 | The account may not touch that sandbox. |
@@ -69,13 +78,15 @@ info:
     | `fleet_not_found` | 404 | No fleet of that name. |
     | `box_not_found` | 404 | No sandbox of that name. |
     | `node_not_found` | 404 | The machine is not in the fleet. |
-    | `account_not_found` | 404 | The account a member request names does not exist. |
-    | `member_not_found` | 404 | The account is not on the fleet's member list. |
+    | `project_not_found` | 404 | The project a member request names does not exist. |
+    | `member_not_found` | 404 | The project is not on the fleet's member list. |
     | `not_found` | 404 | No such endpoint. |
     | `method_not_allowed` | 405 | The endpoint exists, the method does not. |
     | `bad_request` | 400 | The request is not usable. |
     | `box_exists` | 409 | A sandbox of that name is already there. |
     | `fleet_exists` | 409 | A fleet of that name is already there. |
+    | `project_exists` | 409 | A project with that id is already there. |
+    | `project_not_empty` | 409 | The project still holds sandboxes. |
     | `fleet_not_empty` | 409 | The fleet still holds machines or sandboxes. |
     | `no_node` | 409 | The fleet has no machine to carry the sandbox. Administrators only. |
     | `fleet_machine_conflict` | 409 | The fleet may not have another machine: a box cannot be handed over unless every machine keeps its fleet directory on JuiceFS. |
@@ -92,8 +103,8 @@ servers:
     description: A platform server running on this machine (`tnt server`).
 
 tags:
-  - name: auth
-    description: Accounts, tokens and certificates.
+  - name: projects
+    description: Projects — the key pairs the platform knows, and their certificates.
   - name: boxes
     description: Sandboxes — the workloads.
   - name: fleets
@@ -109,7 +120,7 @@ tags:
     description: The platform itself.
 
 security:
-  - bearerAuth: []
+  - signatureAuth: []
 
 paths:
   /healthz:
@@ -136,59 +147,137 @@ paths:
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
 
-  /auth/tokens:
+  /projects:
     post:
-      operationId: createToken
-      tags: [auth]
-      summary: Create an account and a token for it
+      operationId: createProject
+      tags: [projects]
+      summary: Register a project
       description: |
-        This is how a token is got. No authentication is needed — this is
-        the door you come in by.
+        This is how a project is got. No signature is needed — the project
+        does not exist yet, and this is the one request in the protocol
+        that says "here is a key, give it an id".
 
-        The first account on a platform is the administrator: the fleet
-        commands are for administrators only, and an ordinary account is
+        The client makes the key pair; it sends the public half and keeps
+        the private one. The id comes back derived from the public key, so
+        the same key always names the same project and nobody may claim an
+        id that belongs to another key.
+
+        The first project on a platform is the administrator: the fleet
+        commands are for administrators only, and an ordinary project is
         not even told that fleets exist.
       security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProjectRequest"
       responses:
         "201":
-          description: The account and its token.
+          description: The project.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Token"
+                $ref: "#/components/schemas/Project"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
 
-  /auth/whoami:
+  /projects/current:
     get:
-      operationId: whoami
-      tags: [auth]
-      summary: The account behind the token
+      operationId: currentProject
+      tags: [projects]
+      summary: The project behind the signature
       responses:
         "200":
-          description: The account.
+          description: The project.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                $ref: "#/components/schemas/Project"
         "401":
           $ref: "#/components/responses/Unauthenticated"
 
-  /auth/certificates:
+  /projects/{id}:
+    delete:
+      operationId: deleteProject
+      tags: [projects]
+      summary: Delete a project
+      description: |
+        The project goes away for good. A project that still holds
+        sandboxes is not deleted: they would lose their owner.
+      parameters:
+        - $ref: "#/components/parameters/ProjectID"
+      responses:
+        "200":
+          description: The project is gone.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted, id]
+                properties:
+                  deleted:
+                    type: boolean
+                    example: true
+                  id:
+                    type: string
+                    example: prj_42N2UBNA52E7W
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /projects/{id}/key:
+    post:
+      operationId: rotateProjectKey
+      tags: [projects]
+      summary: Replace a project's key
+      description: |
+        The old key stops working the moment the platform has the new one:
+        that is the point, it is how a leaked key is put out of business.
+
+        The request is signed with the old key, so only its holder may
+        replace it. The id stays: it is the project's name in the records,
+        and the sandboxes it owns still belong to it.
+      parameters:
+        - $ref: "#/components/parameters/ProjectID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProjectKey"
+      responses:
+        "200":
+          description: The project with its new key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+
+  /projects/{id}/certificates:
     post:
       operationId: issueCertificate
-      tags: [auth]
-      summary: Trade the token for a client certificate
+      tags: [projects]
+      summary: Trade the project for a client certificate
       description: |
         The ticket into the gateway.
 
-        The token buys a certificate here, at the platform, and the
+        The project buys a certificate here, at the platform, and the
         certificate is what the gateway asks for in the TLS handshake. The
-        token itself never travels to the gateway — nor to the control
-        channel.
+        private key itself never travels to the gateway — nor to the
+        control channel.
 
         The certificate is short-lived — minutes, not days — because it is
-        a bearer credential: whoever holds it is the account. Expiry does
+        a bearer credential: whoever holds it is the project. Expiry does
         not cut a connection that is already up (TLS checks the
         certificate once, in the handshake), so fetch a new one for every
         new connection.
@@ -196,6 +285,8 @@ paths:
         Every certificate is recorded when it is signed. That record is
         what makes revocation possible: the gateway looks the serial number
         up and refuses one this platform no longer vouches for.
+      parameters:
+        - $ref: "#/components/parameters/ProjectID"
       responses:
         "201":
           description: The certificate, its key and the authority that signed it.
@@ -210,17 +301,19 @@ paths:
 
     delete:
       operationId: revokeCertificates
-      tags: [auth]
-      summary: Revoke every certificate the account still holds
+      tags: [projects]
+      summary: Revoke every certificate the project still holds
       description: |
-        Logging out gives up the token and the certificates it bought. A
+        Forgetting a project gives up the certificates it bought. A
         certificate is a bearer credential, so one that outlives the
-        logout is a credential nobody is using but somebody else might.
+        forgetting is a credential nobody is using but somebody else might.
 
         Revocation takes effect at the next handshake: the gateway checks
         the serial number against this platform's record. Connections
         already up are not cut — they end when their certificate would
         have expired, minutes later.
+      parameters:
+        - $ref: "#/components/parameters/ProjectID"
       responses:
         "200":
           description: How many live certificates were revoked.
@@ -239,8 +332,6 @@ paths:
                     example: 2
         "401":
           $ref: "#/components/responses/Unauthenticated"
-        "500":
-          $ref: "#/components/responses/InternalError"
 
   /boxes:
     get:
@@ -985,12 +1076,41 @@ paths:
 
 components:
   securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-      description: The account's API token.
+    signatureAuth:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: |
+        The request's signature.
+
+        `Tnt-Sig-V1 Credential=<project id>, Date=<unix seconds>, Nonce=<random>, Signature=<base64url>`
+
+        The signature is made over the request itself:
+
+        ```
+        TNT-SIG-V1
+        <date>
+        <nonce>
+        <METHOD>
+        <path and query>
+        <sha256 of the body>
+        ```
+
+        What is signed is exactly what is sent, so there is nothing to
+        canonicalise. The platform checks it against the project's public
+        key, refuses a request that is too old, and refuses one whose
+        nonce it has seen before.
 
   parameters:
+    ProjectID:
+      name: id
+      in: path
+      required: true
+      description: The project's id.
+      schema:
+        type: string
+      example: prj_42N2UBNA52E7W
+
     BoxName:
       name: name
       in: path
@@ -1053,36 +1173,54 @@ components:
             $ref: "#/components/schemas/Error"
 
   schemas:
-    User:
+    Project:
       type: object
-      required: [id, login]
+      required: [id, name]
       properties:
         id:
           type: string
-          example: u_6f54e07c
+          description: |
+            The project's identity. It is derived from the public key, so
+            the same key always names the same project.
+          example: prj_42N2UBNA52E7W
+        name:
+          type: string
+          example: web
         login:
           type: string
+          description: The OS user name of whoever created it. A display name.
           example: joshua
-        email:
+        public_key:
           type: string
-          format: email
+          description: The project's public key, in base64url.
+          example: FaHn7mAXbqdNlg96f9CIwU5cc9b6S4NRRGoq7Avxmlg
         admin:
           type: boolean
           description: |
-            Whether the account may run the administrative commands — the
+            Whether the project may run the administrative commands — the
             fleet ones, today.
           default: false
 
-    Token:
+    ProjectRequest:
       type: object
-      required: [token, user]
+      required: [name, public_key]
       properties:
-        token:
+        name:
           type: string
-          description: The account's API token.
-          example: tnt_2f8a41c0b3d94e5f
-        user:
-          $ref: "#/components/schemas/User"
+          example: web
+        public_key:
+          type: string
+          description: The project's public key, in base64url.
+          example: FaHn7mAXbqdNlg96f9CIwU5cc9b6S4NRRGoq7Avxmlg
+
+    ProjectKey:
+      type: object
+      required: [public_key]
+      properties:
+        public_key:
+          type: string
+          description: The new public key, in base64url.
+          example: FaHn7mAXbqdNlg96f9CIwU5cc9b6S4NRRGoq7Avxmlg
 
     Certificate:
       type: object

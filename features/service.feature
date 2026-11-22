@@ -11,7 +11,7 @@
     并且 输出应该包含 tnt-server.service
 
   场景: 安装机群服务
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     并且 我创建了机群 team
     并且 我把机器接入机群 team
     当 我执行 "tnt fleet service install"
@@ -20,7 +20,7 @@
     并且 输出应该包含 tnt-fleet.service
 
   场景: 机群服务跑的是节点命令
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     并且 我创建了机群 team
     并且 我把机器接入机群 team
     当 我执行 "tnt fleet service install"
@@ -50,7 +50,7 @@
     并且 输出应该包含 is not running
 
   场景: 机群服务需要一个平台地址
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     当 我用自动启动的平台执行 "tnt fleet service install"
     那么 退出码应该是 2
     并且 错误输出应该包含 needs a platform endpoint

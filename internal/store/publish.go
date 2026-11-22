@@ -45,7 +45,7 @@ func (b *Backend) CreatePublish(ctx context.Context, boxName string, port int) (
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	owner, err := b.store.userForToken(b.token)
+	owner, err := b.store.projectByID(b.project)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +102,7 @@ func (b *Backend) DeletePublish(ctx context.Context, id string) error {
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	owner, err := b.store.userForToken(b.token)
+	owner, err := b.store.projectByID(b.project)
 	if err != nil {
 		return err
 	}
@@ -129,7 +129,7 @@ func (b *Backend) ListPublishes(ctx context.Context, boxName string) ([]api.Publ
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	owner, err := b.store.userForToken(b.token)
+	owner, err := b.store.projectByID(b.project)
 	if err != nil {
 		return nil, err
 	}

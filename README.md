@@ -17,8 +17,7 @@ The platform API does not exist yet: `https://tnthub.com/api/v1/` answers
 behaves the way it is supposed to:
 
 ```bash
-tnt auth login              # asks the platform for a token, stores it locally
-tnt box create demo         # records a sandbox
+tnt box create demo         # makes a project if there is none, records a sandbox
 ```
 
 Nothing leaves the machine. The client starts the platform inside its own
@@ -53,23 +52,36 @@ internal/cli  ────────▶ internal/service (long-running daemons
 The rules mirror the platform's, so switching to the real API later does
 not change anything observable from the command line:
 
-- The token identifies the account. The same token is always the same
-  account.
-- A new token is a new account.
-- A box belongs to the account that created it.
+- A project is a key pair. The private key stays on the machine; the
+  platform keeps the public half and checks every request against it.
+- The same key always names the same project: the id is derived from it.
+- A box belongs to the project that created it.
 - A box lives in exactly one fleet, and the fleet decides who may use it.
-- A token the platform never issued is rejected.
+- A request that is not signed — or whose signature does not match — is
+  rejected.
 - The fleet commands are for administrators, and the platform says so.
 
-The login name is the account running the process — the same thing `whoami`
-prints:
+A machine with no project gets one the first time it needs one, named
+after the person using it:
 
 ```
-$ tnt auth login
-Logged in as joshua (administrator)
+$ tnt box list
+No boxes found.
 
-$ tnt auth whoami
-joshua (administrator)
+$ tnt project current
+Project joshua (id=prj_FKKKCPSH7MBM4)
+```
+
+A project can be made by hand as well, and a machine may know several of
+them — the current one is the default, the way a profile is in other tools:
+
+```
+$ tnt project create web
+Project web created (id=prj_42N2UBNA52E7W)
+
+$ tnt project list
+NAME   ID                PLATFORM
+* web  prj_42N2UBNA52E7W  http://127.0.0.1:8080/api/v1
 ```
 
 **How the current user is found** (`internal/store/currentuser.go`):
@@ -85,25 +97,85 @@ platforms. It can fail — a static binary in a container often has a uid that
 is not in `/etc/passwd` — so the environment variables are the fallback:
 `USERDOMAIN`+`USERNAME` on Windows, `USER`/`LOGNAME` on Unix.
 
-The email address is derived from the login name with the domain prefix
-stripped, because a backslash has no business in an email address:
-`MACHINENAME\joshua` becomes `joshua@tnthub.local`.
-
 ### Talking to another server
 
 ```bash
-tnt auth login --endpoint https://tnthub.com
+tnt project create web --endpoint https://tnthub.com
 ```
 
-`--endpoint` picks the platform, and it is the **login's** flag: the address
-is remembered with the token, and later commands talk to the same platform
-without naming it again. Without it the client starts a platform of its own.
+`--endpoint` picks the platform, and it is the **project's** flag: the
+address is remembered with the project, and later commands talk to the same
+platform without naming it again. Without it the client starts a platform of
+its own.
 
 The address is the host: the `/api/v1` prefix is part of the protocol, and
 the client adds it. `https://tnthub.com/api/v1` works too.
 
 `$TNT_BASE_URL` names a platform for a command that is not logged in — it
 is the unattended escape hatch, for CI and containers.
+
+A command may also speak for another project: `--project <name>` picks one
+of the local projects, and `$TNT_PROJECT` does the same from the
+environment. An unattended run that has no files at all can carry the key
+itself:
+
+```bash
+export TNT_PROJECT_KEY=…    # the private key, base64url
+export TNT_PROJECT_ID=prj_… # the project's id
+```
+
+## How a request proves who it is
+
+A project is a key pair. The private key never leaves the machine that made
+it; the platform keeps the public half and checks every request against
+it. There is no bearer token to lose and no password to remember.
+
+Every request but `POST /projects` and `GET /healthz` carries a signature
+in the `Authorization` header:
+
+```
+Authorization: Tnt-Sig-V1 Credential=prj_42N2UBNA52E7W, Date=1795341333, Nonce=K4HW8gUC_9hWCMW_, Signature=0__dPQb6Buek_vSK2m6n…
+```
+
+The signature is made over the bytes that go on the wire:
+
+```
+TNT-SIG-V1
+<date>
+<nonce>
+<POST>
+</api/v1/boxes>
+<sha256 of the body>
+```
+
+There is no canonicalisation step: what is signed is exactly what is sent,
+so there is nothing to get wrong. The platform builds the same string and
+checks it against the project's public key.
+
+**The date and the nonce make it single use.** A request whose date is more
+than five minutes away from the platform's clock is refused, and a nonce
+the platform has seen before is refused — so a captured request cannot be
+replayed. The nonces are remembered only as long as the signature they
+belong to could still be accepted.
+
+**The id is derived from the key.** `prj_…` is the first eight bytes of the
+key's hash, in base32, so the same key always names the same project and
+nobody may claim an id that belongs to another key. A project that replaces
+its key keeps its id: the id is its name in the records, and the sandboxes
+it owns still belong to it.
+
+**The key is on the machine, not in the environment — usually.** It lives
+in `~/.config/tnt/keys/<name>.json`, written 0600. An unattended run that
+has no files at all can carry it in the environment instead:
+
+```bash
+export TNT_PROJECT_KEY=…    # the private key, base64url
+export TNT_PROJECT_ID=prj_… # the project's id
+```
+
+**The machine's control channel is signed the same way.** The handshake
+carries the signature, the platform checks it against the project's public
+key, and the frames that follow carry only names and ports.
 
 ## `tnt server` — the platform API, locally
 
@@ -122,8 +194,8 @@ state file: /Users/joshua/.config/tnt/state.json
 In another terminal:
 
 ```bash
-$ tnt auth login --endpoint http://127.0.0.1:8080
-Logged in as joshua
+$ tnt project create web --endpoint http://127.0.0.1:8080
+Project web created (id=prj_42N2UBNA52E7W)
 
 $ tnt box create web
 Box web created (id=box_04bf35178985, state=running)
@@ -137,11 +209,13 @@ The endpoints it serves:
 
 | Method | Path | What it does |
 |---|---|---|
-| `POST` | `/api/v1/auth/tokens` | Issue a token (a new account) |
-| `GET` | `/api/v1/auth/whoami` | The account behind the token |
-| `POST` | `/api/v1/auth/certificates` | Trade the token for a client certificate |
-| `DELETE` | `/api/v1/auth/certificates` | Revoke every certificate the account holds |
-| `GET` | `/api/v1/boxes` | The boxes the token owns |
+| `POST` | `/api/v1/projects` | Register a project (a public key) |
+| `GET` | `/api/v1/projects/current` | The project behind the signature |
+| `POST` | `/api/v1/projects/{id}/key` | Replace a project's key |
+| `DELETE` | `/api/v1/projects/{id}` | Delete a project |
+| `POST` | `/api/v1/projects/{id}/certificates` | Trade the project for a client certificate |
+| `DELETE` | `/api/v1/projects/{id}/certificates` | Revoke every certificate the project holds |
+| `GET` | `/api/v1/boxes` | The boxes the project owns |
 | `POST` | `/api/v1/boxes` | Create a box |
 | `DELETE` | `/api/v1/boxes/<name>` | Delete a box |
 | `GET` | `/api/v1/boxes/<name>/events` | What happened to a box, newest first |
@@ -187,8 +261,8 @@ back when it asked for port 0.
 Every request gets a line on stderr:
 
 ```
-2026/11/20 22:39:43.509706 POST /api/v1/auth/tokens 201 3.035ms user=joshua req=req_3e7c65b70d946138 from=127.0.0.1:52991
-2026/11/20 22:39:43.536521 GET  /api/v1/auth/whoami  401 0.144ms user=- err=invalid_token req=req_db442f39f701c5fc from=127.0.0.1:52994
+2026/11/20 22:39:43.509706 POST /api/v1/projects 201 3.035ms user=joshua req=req_3e7c65b70d946138 from=127.0.0.1:52991
+2026/11/20 22:39:43.536521 GET  /api/v1/boxes  401 0.144ms user=- err=invalid_signature req=req_db442f39f701c5fc from=127.0.0.1:52994
 ```
 
 | Field | What it is |
@@ -196,7 +270,7 @@ Every request gets a line on stderr:
 | method + path | What was asked for |
 | status | The HTTP status |
 | duration | How long it took |
-| user | Who was asking — the account the token belongs to, `-` if unknown |
+| user | Who was asking — the project the signature names, `-` if unknown |
 | err | The platform error code, if the request failed |
 | req | The request id |
 | from | The client's address |
@@ -205,7 +279,7 @@ Every request gets a line on stderr:
 something goes wrong:
 
 ```
-tnt auth login: the token was rejected by the platform
+tnt box list: the platform rejected the signature (401): invalid_signature
 tnt: request_id=req_db442f39f701c5fc
 ```
 
@@ -213,7 +287,7 @@ and the same id is in the server's log line, so you can go straight from
 the failure to the request that caused it:
 
 ```bash
-tnt auth login --token bad --endpoint $EP   # 客户端报 request_id
+tnt box list --endpoint $EP              # 客户端报 request_id
 grep req_db442f39f701c5fc /tmp/tnt-server.log   # 服务端日志里是同一行
 ```
 
@@ -225,10 +299,10 @@ platform are the same platform, so a box created through a running
 `tnt server` shows up in `tnt box list` and the other way round. The state
 is re-read on every request, so both sides stay in step.
 
-**It binds to the loopback address on purpose.** The server hands out tokens
-to anyone who asks, so it should not be reachable from the outside until
-there is a real login flow. `--addr 0.0.0.0:8080` overrides that — don't,
-unless you know what you are doing.
+**It binds to the loopback address on purpose.** The server hands out
+projects to anyone who asks, so it should not be reachable from the outside
+until there is a real signup flow. `--addr 0.0.0.0:8080` overrides that —
+don't, unless you know what you are doing.
 
 ## Commands
 
@@ -237,12 +311,17 @@ itself — `tnt box --help` — and each command explains its own flags —
 `tnt box create --help`.
 
 ```
-tnt auth login [--token <token>] [--endpoint <url>]
-                                    Log in. Without --token the platform
-                                    issues a token; the endpoint is
-                                    remembered for later commands.
-tnt auth whoami                    Show the account behind the stored token.
-tnt auth logout                    Revoke the certificates and remove the stored token.
+tnt project create <name> [--endpoint <url>]
+                                    Create a project: a key pair whose
+                                    private half stays on this machine.
+                                    The endpoint is remembered with it.
+tnt project list                   List the projects this machine knows.
+tnt project use <name>             Make a project the current one.
+tnt project current                Show the project in use.
+tnt project rotate <name>          Replace a project's key. The old key
+                                    stops working at once.
+tnt project forget <name>          Forget a project on this machine.
+tnt project delete <name>          Delete a project from the platform.
 tnt box create <box>                Create a sandbox (the platform picks the fleet).
 tnt box list                       List the sandboxes you own.
 tnt box delete <box>               Delete a sandbox.
@@ -296,8 +375,8 @@ db    box_f21fda175cb3  running  team
 web   box_8850a22948ac  error  team
 ```
 
-Only the boxes the current token owns are listed — a box belongs to the
-account that created it. `--json` gives the same list as JSON, for scripts:
+Only the boxes the current project owns are listed — a box belongs to the
+project that created it. `--json` gives the same list as JSON, for scripts:
 
 ```
 $ tnt box list --json
@@ -482,14 +561,14 @@ machines, and they decide who may put work on them — so `tnt fleet …` is
 for **administrators** only. Everybody else gets *usage rights*, which the
 administrator hands out.
 
-An administrator is an account whose record says so:
+An administrator is a project whose record says so:
 
 ```json
 {
-  "id": "u_d9a41b98",
+  "id": "prj_42N2UBNA52E7W",
+  "name": "ops",
   "login": "joshua",
-  "email": "joshua@tnthub.local",
-  "token": "tnt_…",
+  "public_key": "FaHn7mAXbqdNlg96f9CIwU5cc9b6S4NRRGoq7Avxmlg",
   "admin": true
 }
 ```
@@ -499,9 +578,9 @@ administrators by editing the state file — flipping one field. The change
 takes effect at once: the platform re-reads the file before every
 operation.
 
-The **first account on an empty platform is its administrator** — somebody
+The **first project on an empty platform is its administrator** — somebody
 has to be able to create the fleets, and an empty state file appoints
-nobody. Every account after that is an ordinary one until an administrator
+nobody. Every project after that is an ordinary one until an administrator
 promotes it.
 
 Two things follow from the rule:
@@ -533,10 +612,10 @@ Two things follow from the rule:
              "request_id": "req_…"}}
   ```
 
-  `tnt auth whoami` says which you are:
+  `tnt project current` says which you are:
 
   ```
-  $ tnt auth whoami
+  $ tnt project current
   joshua (administrator)
   ```
 
@@ -651,33 +730,38 @@ web   box_5d1597e67b3b  running  two
 ### The administrator edits the state by hand
 
 There is no database yet: the platform's data is one JSON file, and an
-administrator opens it in an editor. The **users** section decides who is
-an administrator:
+administrator opens it in an editor. The **projects** section decides who
+is an administrator:
 
 ```json
 {
-  "users": [
+  "projects": [
     {
-      "id": "u_d9a41b98",
+      "id": "prj_42N2UBNA52E7W",
+      "name": "ops",
       "login": "joshua",
-      "email": "joshua@tnthub.local",
-      "token": "tnt_…",
+      "public_key": "FaHn7mAXbqdNlg96f9CIwU5cc9b6S4NRRGoq7Avxmlg",
       "admin": true
     }
   ]
 }
 ```
 
-- `admin: true` — the account may run the fleet commands.
-- `admin: false` — an ordinary account: it gets usage rights, nothing
+- `admin: true` — the project may run the fleet commands.
+- `admin: false` — an ordinary project: it gets usage rights, nothing
   more.
 
-Only the `id` is identity. `login` is the OS user name captured when the
-token was first seen, and `email` is derived from it — both are display
-names, and **neither is unique**. Two tokens opened by the same person are
-two accounts with the same login and the same email; nothing is keyed by
-either, and nothing should be. A box name, on the other hand, is unique
-per owner: two accounts may each own a `web`.
+Only the `id` is identity, and the id is derived from the public key: the
+same key always names the same project. `login` is the OS user name of
+whoever made it, and `name` is what the project is called — both are
+display names, and **neither is unique**. Two projects made by the same
+person share a login; nothing is keyed by either, and nothing should be. A
+box name, on the other hand, is unique per owner: two projects may each
+own a `web`.
+
+**The private key is not here.** It never reaches the platform: only the
+public half is in the file, and only the machine that made the project has
+the other half.
 
 The **fleets** section decides who may use which fleet. There is no owner:
 a fleet belongs to the platform, and every administrator manages it.
@@ -821,12 +905,12 @@ The boxes live in /srv/tnt/fleet
 Run `tnt fleet node` to hold the connection open.
 ```
 
-There is no separate join token. The account is the one in the stored
-credential, and the platform holds the machine to the same rules as
-everything else that account does — only an administrator may join a
+There is no separate join credential. The project is the one this machine
+already speaks for, and the platform holds the machine to the same rules as
+everything else that project does — only an administrator may join a
 machine to a fleet.
 
-The record lives next to the credential file:
+The record lives next to the project config:
 
 ```
 ~/.config/tnt/node.json
@@ -868,7 +952,7 @@ gateway: 127.0.0.1:8443
 ```
 
 There is no second listener and no address to look up: the machine dials
-the API it is already talking to and upgrades. The token goes in the
+the API it is already talking to and upgrades. The signature goes in the
 handshake; the platform answers with a welcome that says who the machine
 is and **where the gateway is**.
 
@@ -1198,7 +1282,7 @@ platform first (the endpoint is remembered), or set `$TNT_BASE_URL`:
 
 ```
 $ tnt fleet service install
-tnt fleet service install: the fleet node needs a platform endpoint — log in with `tnt auth login --endpoint <url>` or set TNT_BASE_URL
+tnt fleet service install: the fleet node needs a platform endpoint — name the platform with `tnt project create <name> --endpoint <url>` or set TNT_BASE_URL
 ```
 
 ## Services
@@ -1251,7 +1335,7 @@ $ tnt fleet service install --fleet-dir /srv/tnt/fleet
 Service tnt-fleet installed (unit: /root/.config/tnt/services/tnt-fleet.service)
 ```
 
-The files live next to the credential file, so `$TNT_CONFIG_DIR` moves
+The files live next to the project config, so `$TNT_CONFIG_DIR` moves
 them:
 
 ```
@@ -1271,7 +1355,7 @@ The client asks the platform for it, and the platform answers with a name.
 the platform before they do anything else:
 
 ```
-POST /api/v1/boxes/web/publishes       Authorization: Bearer <token>
+POST /api/v1/boxes/web/publishes       Authorization: Tnt-Sig-V1 Credential=<project id>, …
 {"port": 80}
 → {"id": "pub-1a2b3c4d5e6f",
    "host": "pub-1a2b3c4d5e6f.tnthub.app",
@@ -1285,18 +1369,19 @@ not per box: two clients asking for the same port get two names, and
 closing one does not close the other. The name goes away when the command
 does (`DELETE /api/v1/boxes/web/publishes/<id>`).
 
-**Then, the ticket.** The client presents its token to the platform and
-gets a **client certificate** back:
+**Then, the ticket.** The client asks the platform for a **client
+certificate** and gets one back:
 
 ```
-POST /api/v1/auth/certificates        Authorization: Bearer <token>
+POST /api/v1/projects/<id>/certificates  Authorization: Tnt-Sig-V1 Credential=<project id>, …
 → {"certificate": "…", "private_key": "…", "ca": "…",
    "serial": "6f3a2c8b1d4e5f07", "expires_at": "…"}
 ```
 
-The certificate says which account it is — its common name is the account id
-— and the platform signs it with the authority in `~/.config/tnt/pki/`. That
-is the only time the token is on the wire.
+The certificate says which project it is — its common name is the project id
+— and the platform signs it with the authority in `~/.config/tnt/pki/`. The
+private key of the project never goes near the gateway; the certificate is
+the only thing that does.
 
 **It lasts fifteen minutes, and it is on the record.** A certificate is a
 bearer credential — whoever holds it is the account — so a long life is a
@@ -1314,16 +1399,17 @@ one the platform no longer vouches for. A certificate from the right
 authority that is not in the record is refused too — the platform cannot
 account for it, so it does not vouch for it.
 
-`tnt auth logout` revokes everything the token bought before it forgets
-the token. If the platform cannot be reached the logout still happens; the
-certificates expire on their own within fifteen minutes, and that is what
-the message says.
+`tnt project forget` removes the project from this machine; the
+certificates it bought keep working until they expire, which is at most
+fifteen minutes. `tnt project rotate` puts the old key out of business at
+once: the platform keeps the new public half and the old one signs nothing
+any more.
 
 Revocation reaches the gateway at the next handshake — a connection that
-is already up is not cut. And logging out does not revoke the **token**:
-a process that is still running with the token in memory can buy itself a
-new certificate. The token is the account; the certificate is one use of
-it.
+is already up is not cut. And forgetting a project does not revoke the
+**key**: a process that is still running with the key in memory can buy
+itself a new certificate. The key is the project; the certificate is one
+use of it.
 
 **Then, the tunnel.** The client connects to the gateway:
 
@@ -1470,10 +1556,11 @@ writing to one box's files would ruin the box.
 The error frame is the last frame on a connection the platform will not
 have: it says why, and the machine stops instead of dialing again.
 
-**The token is on none of those lines.** It used to be, and that was the
-wrong shape: the token would sit on every tunnel, in every gateway log, for
-the lifetime of the connection. Identity now travels in the handshake as a
-client certificate, and the frames carry only names and ports.
+**The private key is on none of those lines.** It used to be a token that
+was, and that was the wrong shape: the token would sit on every tunnel, in
+every gateway log, for the lifetime of the connection. Identity now travels
+in the handshake as a client certificate, and the frames carry only names
+and ports.
 
 The platform API paths are provisional for the same reason — see
 `internal/api/client.go`. `GET /boxes` (the list) is one of them, and the
@@ -1505,9 +1592,9 @@ lingua franca.
 
 | Flag | Meaning |
 |---|---|
-| `--endpoint <url>` | The platform to log in to (`tnt auth login` only; remembered afterwards). Empty: run a platform in this process |
+| `--endpoint <url>` | The platform to create the project on (`tnt project create` only; remembered afterwards). Empty: run a platform in this process |
 | `--gateway <addr>` | Gateway address. Empty: run a gateway in this process |
-| `--token <token>` | Token to use instead of the stored one — `tnt auth` only |
+| `--project <name>` | The local project to speak for, instead of the current one |
 | `--output <text\|json>` | Output format (default `text`) |
 | `--json` | Shorthand for `--output json` |
 | `--fleet <fleet>` | The fleet this machine joins (`tnt fleet connect`) |
@@ -1538,10 +1625,12 @@ Environment:
 
 | Variable | Meaning |
 |---|---|
-| `TNT_CONFIG_DIR` | Directory holding `credentials.json`, `state.json`, `pki/` and `services/` |
+| `TNT_CONFIG_DIR` | Directory holding `config.json`, `keys/`, `state.json`, `pki/` and `services/` |
 | `TNT_BASE_URL` | The platform to talk to, instead of the stored one (unattended runs) |
 | `TNT_GATEWAY` | Same as `--gateway` |
-| `TNT_TOKEN` | Token to use instead of the stored one |
+| `TNT_PROJECT` | The local project to speak for, instead of the current one |
+| `TNT_PROJECT_ID` | The project id, for a run that carries the key itself |
+| `TNT_PROJECT_KEY` | The project's private key, base64url, for a run that has no files |
 | `TNT_FLEET_DIR` | Same as `--fleet-dir` |
 | `TNT_PODMAN` | The podman CLI to use (default `podman` on PATH) |
 
@@ -1556,17 +1645,20 @@ Environment:
 ## Credentials and state
 
 ```
-$XDG_CONFIG_HOME/tnt/credentials.json    (or ~/.config/tnt/credentials.json)
+$XDG_CONFIG_HOME/tnt/config.json          (or ~/.config/tnt/config.json)
+$XDG_CONFIG_HOME/tnt/keys/<name>.json     the project's private key (0600)
 $XDG_CONFIG_HOME/tnt/state.json          (or ~/.config/tnt/state.json)
 $XDG_CONFIG_HOME/tnt/pki/ca.crt          the authority's certificate
 $XDG_CONFIG_HOME/tnt/pki/ca.key          its private key (0600)
 $XDG_CONFIG_HOME/tnt/node.json           which fleet this machine serves
 ```
 
-`credentials.json` holds the token and is written with mode 0600. It is the
-client's file.
+`config.json` says which projects this machine knows and which one is
+current. `keys/<name>.json` holds a project's private key and is written
+with mode 0600. Both are the client's files, and the private key never
+leaves this machine — the platform only ever sees the public half.
 
-`state.json` holds the users, the boxes, the fleets and the nodes. It is the
+`state.json` holds the projects, the boxes, the fleets and the nodes. It is the
 **server's** file — the client never opens it, it only tells the server
 where it is. A **fleet** is a pool of machines and its members are the
 **nodes**; a **box** is a workload that runs on one of those nodes, so its
@@ -1589,7 +1681,7 @@ the gateway checks them against it.
 
 The state file's `certificates` list is the other half: every certificate
 the platform signs, by serial number, with a `revoked_at` when it stops
-vouching for one. `tnt auth logout` writes that timestamp. Deleting `pki/`
+vouching for one. `tnt project rotate` writes that timestamp. Deleting `pki/`
 is the blunt way to invalidate every certificate at once — every chain
 breaks, including the gateway's own.
 
@@ -1669,7 +1761,7 @@ tnt/
 ├── api/
 │   └── openapi.yaml         The platform API, written down (OpenAPI 3.0)
 ├── features/
-│   ├── auth.feature         auth login / whoami / logout
+│   ├── project.feature      Projects: create / list / use / rotate / forget
 │   ├── box.feature          box create / list / port-forward / ssh-proxy
 │   ├── boxfleet.feature     box and the fleet it lives in
 │   ├── cli.feature          Global conventions
@@ -1685,15 +1777,16 @@ tnt/
 ├── openapi_test.go          The spec against the server, both ways
 └── internal/
     ├── api/                 Platform API client (HTTP)
-    ├── cli/                 Command dispatch, auth, box, fleet, server, gateway, service
-    ├── credential/          Local token storage
+    ├── cli/                 Command dispatch, project, box, fleet, server, gateway, service
+    ├── project/             Local projects: the config file and the keys
+    ├── sign/                The signature scheme: Ed25519 over the request
     ├── gateway/             TLS dialer with SNI, client certificate, wire framing
     ├── node/                The control channel, the publisher, the local node file
     ├── sandbox/             The stand-in for the workload a box runs
     ├── pki/                 The certificate authority: client and server certificates
     ├── platform/            The platform: API server + gateway
     ├── service/             Long-running daemons: unit files, pid files, logs
-    └── store/               The platform's storage (state.json)
+    └── store/               The platform's storage (state.json, and the SQLite schema)
 ```
 
 ### feature 文件怎么分

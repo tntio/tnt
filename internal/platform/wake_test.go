@@ -12,13 +12,14 @@ import (
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/node"
+	"tnthub.com/tnt/internal/sign"
 	"tnthub.com/tnt/internal/store"
 )
 
 // storeBackend returns a backend on the state file.
-func storeBackend(t *testing.T, statePath, token string) *store.Backend {
+func storeBackend(t *testing.T, statePath, project string) *store.Backend {
 	t.Helper()
-	return store.NewBackend(store.NewStore(statePath), token)
+	return store.NewBackend(store.NewStore(statePath), loadTestProject(t, statePath, project).id)
 }
 
 // postPublish asks the platform for a way into a box, the way a client
@@ -26,18 +27,24 @@ func storeBackend(t *testing.T, statePath, token string) *store.Backend {
 //
 // It answers with the status and the body: the platform's own words are
 // what the test reads.
-func postPublish(t *testing.T, ts *httptest.Server, token, box string, port int) (int, string) {
+func postPublish(t *testing.T, ts *httptest.Server, statePath, project, box string, port int) (int, string) {
 	t.Helper()
 
 	body, err := json.Marshal(map[string]int{"port": port})
 	if err != nil {
 		t.Fatalf("encode the request: %v", err)
 	}
-	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/boxes/"+box+"/publishes", strings.NewReader(string(body)))
+	path := "/api/v1/boxes/" + box + "/publishes"
+	req, err := http.NewRequest(http.MethodPost, ts.URL+path, strings.NewReader(string(body)))
 	if err != nil {
 		t.Fatalf("build the request: %v", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	p := loadTestProject(t, statePath, project)
+	sig, err := sign.Sign(p.key, p.id, http.MethodPost, path, body)
+	if err != nil {
+		t.Fatalf("sign the request: %v", err)
+	}
+	req.Header.Set("Authorization", sig.Header())
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := http.DefaultClient.Do(req)
@@ -79,7 +86,7 @@ func TestPublish_机器没了箱子换个机器(t *testing.T) {
 	waitNodeState(t, statePath, "team", "gone-01", store.NodeStateLost)
 
 	// The client asks for a way in.
-	_, body := postPublish(t, ts, "tok_abc", "web", 80)
+	_, body := postPublish(t, ts, statePath, "tok_abc", "web", 80)
 	if strings.Contains(body, "did not connect") {
 		t.Fatalf("the platform did not find the machine that is there: %s", body)
 	}
@@ -124,7 +131,7 @@ func TestPublish_机器不在就立刻说等着(t *testing.T) {
 	// The client asks for a way in while the machine is away. The answer
 	// is immediate: nobody waits with the platform.
 	started := time.Now()
-	code, body := postPublish(t, ts, "tok_abc", "web", 80)
+	code, body := postPublish(t, ts, statePath, "tok_abc", "web", 80)
 	if elapsed := time.Since(started); elapsed > 5*time.Second {
 		t.Fatalf("the platform made the client wait %s", elapsed)
 	}
@@ -168,9 +175,7 @@ func TestPublish_机器不在就立刻说等着(t *testing.T) {
 func TestWelcome_机群告诉机器箱子多大(t *testing.T) {
 	statePath := t.TempDir() + "/state.json"
 	db := store.NewStore(statePath)
-	if _, err := db.EnsureUserForToken("tok_abc"); err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
+	newTestProject(t, db, "tok_abc")
 	backend := storeBackend(t, statePath, "tok_abc")
 	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{
 		IdleMinutes: 5,
@@ -192,9 +197,11 @@ func TestWelcome_机群告诉机器箱子多大(t *testing.T) {
 	// The stand-in sandbox records what it was told.
 	stand := &recordingSandbox{}
 
+	project := loadTestProject(t, srv.store.Path(), "tok_abc")
 	client := &node.Client{
 		URL:       url,
-		Token:     "tok_abc",
+		Project:   project.id,
+		Key:       &project.key,
 		Publisher: node.NewPublisher(nil),
 		Sandbox:   stand,
 		Fleet:     "team",

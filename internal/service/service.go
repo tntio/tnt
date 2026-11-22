@@ -24,7 +24,7 @@ import (
 	"strings"
 	"time"
 
-	"tnthub.com/tnt/internal/credential"
+	"tnthub.com/tnt/internal/project"
 )
 
 // Descriptor describes one long-running daemon.
@@ -202,10 +202,10 @@ type Manager struct {
 
 // DefaultDir returns the directory the service files live in.
 //
-// It sits next to the credential file, so $TNT_CONFIG_DIR moves both —
+// It sits next to the project config, so $TNT_CONFIG_DIR moves both —
 // which is what keeps a test run away from the real machine.
 func DefaultDir() string {
-	return filepath.Join(filepath.Dir(credential.DefaultPath()), "services")
+	return filepath.Join(filepath.Dir(project.DefaultConfigPath()), "services")
 }
 
 // NewManager returns a manager for the given directory.

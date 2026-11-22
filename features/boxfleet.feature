@@ -5,22 +5,22 @@
   以便沙箱有个明确的归属
 
   场景: 管理员没有机群时建不了沙箱
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     当 我执行 "tnt box create web"
     那么 退出码应该是 1
     并且 错误输出应该包含 no fleet is available
 
   场景: 普通用户没有机群时只被告知没权限
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     并且 我创建了机群 team
-    当 我用另一个 token 执行 "tnt box create web"
+    当 我用另一个 project 执行 "tnt box create web"
     那么 退出码应该是 1
     并且 错误输出应该包含 no_permission
     并且 错误输出应该包含 do not have permission
     并且 错误输出不应该包含 fleet
 
   场景: 客户端不能指定机群
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     并且 我创建了机群 one
     并且 我创建了机群 two
     当 我执行 "tnt box create web --fleet two"
@@ -28,23 +28,23 @@
     并且 错误输出应该包含 --fleet
 
   场景: 普通用户也不能指定机群
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     并且 我创建了机群 team
-    当 我用另一个 token 执行 "tnt box create web --fleet team"
+    当 我用另一个 project 执行 "tnt box create web --fleet team"
     那么 退出码应该是 2
     并且 错误输出应该包含 --fleet
 
   场景: 只有一个机群时直接用它
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     并且 我创建了机群 team
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 fleet=team
 
   场景: 有多个机群时选最新的
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     并且 我创建了机群 mine
-    并且 另一个账号创建了机群 theirs
+    并且 另一个 project 创建了机群 theirs
     并且 管理员把机群 theirs 设置成公开
     并且 我给机群 theirs 加一台机器
     当 我执行 "tnt box create web"
@@ -52,7 +52,7 @@
     并且 输出应该包含 fleet=theirs
 
   场景: 自己有多个机群时也选最新的
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     并且 我创建了机群 one
     并且 我创建了机群 two
     当 我执行 "tnt box create web"
@@ -60,25 +60,25 @@
     并且 输出应该包含 fleet=two
 
   场景: 普通用户不选机群，平台替他选
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     并且 我创建了机群 team
-    并且 管理员把 token tok_other 加进机群 team
-    当 我用另一个 token 执行 "tnt box create web"
+    并且 管理员把 project other 加进机群 team
+    当 我用另一个 project 执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
     并且 输出不应该包含 fleet=
 
-  场景: 不同账号可以有同名沙箱
-    假如 我已经登录了 token tok_abc
+  场景: 不同 project 可以有同名沙箱
+    假如 我有一个 project
     并且 我创建了机群 team
-    并且 管理员把 token tok_other 加进机群 team
+    并且 管理员把 project other 加进机群 team
     并且 我已经创建了沙箱 web
-    当 我用另一个 token 执行 "tnt box create web"
+    当 我用另一个 project 执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
 
   场景: 沙箱列表里有机群这一列
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     并且 我创建了机群 team
     并且 我已经创建了沙箱 web
     当 我执行 "tnt box list"
@@ -87,17 +87,17 @@
     并且 输出应该包含 team
 
   场景: 普通用户的沙箱列表里没有机群
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     并且 我创建了机群 team
-    并且 管理员把 token tok_other 加进机群 team
-    并且 另一个账号创建了沙箱 theirs
-    当 我用另一个 token 执行 "tnt box list"
+    并且 管理员把 project other 加进机群 team
+    并且 另一个 project 创建了沙箱 theirs
+    当 我用另一个 project 执行 "tnt box list"
     那么 退出码应该是 0
     并且 输出应该包含 theirs
     并且 输出不应该包含 FLEET
 
   场景: 删除沙箱
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     并且 我已经创建了沙箱 web
     当 我执行 "tnt box delete web"
     那么 退出码应该是 0
@@ -107,19 +107,19 @@
     那么 输出不应该包含 web
 
   场景: 删除不存在的沙箱
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     当 我执行 "tnt box delete ghost"
     那么 退出码应该是 1
     并且 错误输出应该包含 does not exist
 
   场景: 只有入网命令接受 --fleet
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     当 我执行 "tnt box list --fleet team"
     那么 退出码应该是 2
     并且 错误输出应该包含 --fleet belongs to
 
   场景: 箱子删了机器就把箱子收走
-    假如 我已经登录了 token tok_abc
+    假如 我有一个 project
     并且 我创建了机群 team
     并且 我把机器接入机群 team
     并且 我启动 "tnt fleet node --sandbox stub"

@@ -16,6 +16,7 @@ import (
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/node"
 	"tnthub.com/tnt/internal/sandbox"
+	"tnthub.com/tnt/internal/sign"
 	"tnthub.com/tnt/internal/store"
 )
 
@@ -39,10 +40,8 @@ func startHub(t *testing.T) (*Server, *httptest.Server, string) {
 
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	db := store.NewStore(statePath)
-	if _, err := db.EnsureUserForToken("tok_abc"); err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
-	backend := store.NewBackend(db, "tok_abc")
+	newTestProject(t, db, "tok_abc")
+	backend := testBackend(t, db, "tok_abc")
 	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
@@ -77,9 +76,11 @@ func startMachineWith(t *testing.T, srv *Server, ts *httptest.Server, token, fle
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	project := loadTestProject(t, srv.store.Path(), token)
 	client := &node.Client{
 		URL:       url,
-		Token:     token,
+		Project:   project.id,
+		Key:       &project.key,
 		Publisher: node.NewPublisher(nil),
 		Sandbox:   boxes,
 		Fleet:     fleet,
@@ -236,7 +237,7 @@ func TestNodeHub_机器说箱子起不来(t *testing.T) {
 	_, client := startMachine(t, srv, ts, "tok_abc", "team", "web-01", false, nil)
 	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
 
-	backend := store.NewBackend(store.NewStore(statePath), "tok_abc")
+	backend := testBackend(t, store.NewStore(statePath), "tok_abc")
 	box, err := backend.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
@@ -306,15 +307,18 @@ func TestNodeHub_普通账号连不上(t *testing.T) {
 	_, ts, statePath := startHub(t)
 
 	// A second account: valid token, not an administrator.
-	if _, err := store.NewStore(statePath).EnsureUserForToken("tok_other"); err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
+	newTestProject(t, store.NewStore(statePath), "tok_other")
 
 	req, err := http.NewRequest(http.MethodGet, ts.URL+node.ControlPath, nil)
 	if err != nil {
 		t.Fatalf("build the request: %v", err)
 	}
-	req.Header.Set("Authorization", "Bearer tok_other")
+	p := loadTestProject(t, statePath, "tok_other")
+	sig, err := sign.Sign(p.key, p.id, http.MethodGet, node.ControlPath, nil)
+	if err != nil {
+		t.Fatalf("sign the handshake: %v", err)
+	}
+	req.Header.Set("Authorization", sig.Header())
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

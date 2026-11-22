@@ -13,7 +13,7 @@ func setupPublish(t *testing.T) *Backend {
 	t.Helper()
 
 	db := NewStore(t.TempDir() + "/state.json")
-	backend := NewBackend(db, "tok_abc")
+	backend := backendFor(t, db, "tok_abc")
 	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestDeletePublish_只有主人能删(t *testing.T) {
 		t.Fatalf("CreatePublish failed: %v", err)
 	}
 
-	other := NewBackend(backend.store, "tok_other")
+	other := backendFor(t, backend.store, "tok_other")
 	if _, err := other.CreatePublish(ctx, "web", 22); err == nil {
 		t.Fatal("another account should not be able to publish my box")
 	}

@@ -72,11 +72,11 @@ type FleetSettings struct {
 
 // Member is an account on a fleet's member list.
 type Member struct {
-	// ID is the account id — the identity, and what the list stores.
+	// ID is the project id — the identity, and what the list stores.
 	ID string `json:"id"`
-	// Login is the account's login name, for display. It is empty when
-	// the id no longer names an account.
-	Login string `json:"login,omitempty"`
+	// Name is the project's name, for display. It is empty when the id
+	// no longer names a project.
+	Name string `json:"name,omitempty"`
 }
 
 // Node is a machine that serves a fleet.

@@ -20,3 +20,15 @@ func printJSON(w io.Writer, v any) error {
 	}
 	return nil
 }
+
+// reportJSON writes a value as JSON and says how the command went.
+//
+// It is the --output json mode of the commands that produce a single
+// result.
+func reportJSON(env *Env, v any) int {
+	if err := printJSON(env.Stdout, v); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt: %v\n", err)
+		return ExitError
+	}
+	return ExitOK
+}

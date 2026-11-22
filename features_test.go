@@ -28,6 +28,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -42,9 +43,10 @@ import (
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/cli"
-	"tnthub.com/tnt/internal/credential"
 	"tnthub.com/tnt/internal/gateway"
 	"tnthub.com/tnt/internal/platform"
+	"tnthub.com/tnt/internal/project"
+	"tnthub.com/tnt/internal/sign"
 	"tnthub.com/tnt/internal/store"
 )
 
@@ -102,6 +104,21 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.lastPath = path
 	f.mu.Unlock()
 
+	// A project is made by handing over a public key. The fake answers
+	// with a project of its own, unless the scenario asked for something
+	// else.
+	if path == "/projects" && r.Method == http.MethodPost {
+		f.mu.Lock()
+		canned := f.body
+		f.mu.Unlock()
+		if canned == "{}" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, `{"id":"prj_fake0000000000","name":"fake","login":"tester"}`)
+			return
+		}
+	}
+
 	// A publish is the way into a port of a box, so it lives under the
 	// box: /boxes/<name>/publishes. The platform answers with a name and
 	// the gateway the machine published to.
@@ -137,7 +154,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// The certificate exchange is part of the tunnel contract: a client
 	// trades its token for a certificate before it goes near a gateway.
-	if path == "/auth/certificates" && sign != nil {
+	if strings.HasSuffix(path, "/certificates") && sign != nil {
 		certPEM, keyPEM, caPEM, err := sign()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -350,9 +367,22 @@ func (g *fakeGateway) handle(raw net.Conn) {
 
 // ---------------------------------------------------------------- 场景状态
 
-// otherToken is the account a scenario acts as when it says "another
-// token".
-const otherToken = "tok_other"
+// The projects a scenario acts as.
+//
+// The main one is the account the scenario itself is; the other one is
+// the second identity a scenario reaches for when it says "another
+// project".
+const (
+	mainProject  = "main"
+	otherProject = "other"
+)
+
+// The words a feature file uses to say "the thing the scenario wrote
+// down".
+const (
+	notedKey = "记下的私钥"
+	notedID  = "记下的 id"
+)
 
 // stateKey is the key the scenario state lives under.
 type stateKey struct{}
@@ -363,10 +393,65 @@ type stateKey struct{}
 // with a text editor. The types come from the store so the file stays the
 // one the platform writes.
 type stateFile struct {
-	Users  []store.User  `json:"users"`
-	Boxes  []store.Box   `json:"boxes"`
-	Fleets []store.Fleet `json:"fleets"`
-	Nodes  []store.Node  `json:"nodes"`
+	Projects []store.Project `json:"projects"`
+	Boxes    []store.Box     `json:"boxes"`
+	Fleets   []store.Fleet   `json:"fleets"`
+	Nodes    []store.Node    `json:"nodes"`
+}
+
+// createProject makes a project the way a person makes one.
+//
+// The command line does the work: it makes the key, registers the public
+// half with the platform and keeps the private half here. The output is
+// thrown away — this is setup, not the thing being asserted on.
+func createProject(ctx context.Context, st *scenarioState, t *testing.T, name string, gw *fakeGateway, gwTLS *tls.Config) error {
+	st.mu.Lock()
+	st.discard = true
+	endpoint := st.endpoint
+	st.mu.Unlock()
+	runCLI(ctx, st, "tnt project create "+name, endpoint, gw, gwTLS)
+	st.mu.Lock()
+	st.discard = false
+	st.mu.Unlock()
+	return nil
+}
+
+// ensureLocalProject makes the local project, if this machine does not
+// have it yet.
+//
+// The project has to exist on both sides: the local half holds the key,
+// the platform holds the public half, and the two are the same project.
+func ensureLocalProject(ctx context.Context, st *scenarioState, t *testing.T, name string, gw *fakeGateway, gwTLS *tls.Config) error {
+	if _, err := scenarioStore(st).Entry(name); err == nil {
+		return nil
+	}
+	return createProject(ctx, st, t, name, gw, gwTLS)
+}
+
+// currentProjectName is the local name of the current project.
+func currentProjectName(st *scenarioState) string {
+	name, err := scenarioStore(st).CurrentName()
+	if err != nil {
+		return ""
+	}
+	return name
+}
+
+// currentSystemUser is the name a machine's first project gets: the
+// person using the machine.
+func currentSystemUser() string {
+	return store.LocalPart(store.CurrentUserName())
+}
+
+// scenarioStore is the local project store of a scenario.
+//
+// It lives in the scenario's own directory, so a scenario never touches
+// the real machine's projects.
+func scenarioStore(st *scenarioState) *project.Store {
+	return &project.Store{
+		ConfigPath: filepath.Join(st.credDir, "config.json"),
+		KeyDir:     filepath.Join(st.credDir, "keys"),
+	}
 }
 
 // editState reads the state file, hands it to mutate and writes it back.
@@ -414,20 +499,12 @@ func editState(path string, mutate func(*stateFile)) error {
 //
 // The name is unique per call, because fleet names are unique across the
 // platform and two accounts must not collide on one.
-func ensureFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fakeGateway, gwTLS *tls.Config, token, prefix string) (string, error) {
-	if token != "" {
-		os.Setenv("TNT_TOKEN", token)
-		defer os.Unsetenv("TNT_TOKEN")
-	}
-
-	// Which account is acting? The one behind the given token, or the one
-	// behind the stored credential.
-	acting := token
+func ensureFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fakeGateway, gwTLS *tls.Config, project, prefix string) (string, error) {
+	// Which project is acting? The one the scenario named, or the
+	// current one.
+	acting := project
 	if acting == "" {
-		cred, err := (&credential.Store{Path: filepath.Join(st.credDir, "credentials.json")}).Load()
-		if err == nil {
-			acting = cred.Token
-		}
+		acting = currentProjectName(st)
 	}
 	if err := makeAdmin(st, acting); err != nil {
 		return "", err
@@ -584,26 +661,25 @@ func removeMachine(st *scenarioState, fleet string) error {
 	})
 }
 
-// makeAdmin appoints an account as an administrator.
+// makeAdmin appoints a project as an administrator.
 //
 // This is the operator's move: the platform's data is a plain file, and
 // an administrator is appointed by editing it. The same edit will be a
 // column in the database it will become.
-func makeAdmin(st *scenarioState, token string) error {
-	if token == "" {
+func makeAdmin(st *scenarioState, name string) error {
+	if name == "" {
 		return nil
 	}
 
-	// The platform only knows the tokens it issued, so the account has to
-	// exist before it can be appointed.
-	if _, err := store.NewStore(st.statePath).EnsureUserForToken(token); err != nil {
+	// The project has to exist before it can be appointed.
+	if _, err := store.NewStore(st.statePath).EnsureProject(name); err != nil {
 		return err
 	}
 
 	return editState(st.statePath, func(state *stateFile) {
-		for i := range state.Users {
-			if state.Users[i].Token == token {
-				state.Users[i].Admin = true
+		for i := range state.Projects {
+			if state.Projects[i].Name == name {
+				state.Projects[i].Admin = true
 			}
 		}
 	})
@@ -624,6 +700,10 @@ type scenarioState struct {
 	done      bool
 	stop      func()
 	echoed    string
+	// notedID and notedKey are what a scenario wrote down: the project
+	// id and the private key it wants to compare later.
+	notedID  string
+	notedKey string
 	// endpoint is the platform API the CLI talks to. It is the real
 	// platform server the scenario started, unless the scenario asked
 	// for the fake one.
@@ -730,7 +810,7 @@ func TestFeatures(t *testing.T) {
 	// the fake gateway checks against — the mutual check runs for real.
 	api := &fakeAPI{}
 	api.signClient = func() (certPEM, keyPEM, caPEM []byte, err error) {
-		return gw.issueClient("u_test")
+		return gw.issueClient("prj_test")
 	}
 	api.gateway = gw.addr
 	srv := httptest.NewServer(api)
@@ -759,7 +839,9 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 		// 场景之间不共享环境变量 —— 一个场景设的 TNT_TOKEN 不该漏到下一个。
 		// 假 API 也一样：上个场景让它答 404，下个场景不该继承。
 		sc.AfterScenario(func(*godog.Scenario, error) {
-			os.Unsetenv("TNT_TOKEN")
+			os.Unsetenv("TNT_PROJECT")
+			os.Unsetenv("TNT_PROJECT_KEY")
+			os.Unsetenv("TNT_PROJECT_ID")
 			api.reset()
 		})
 
@@ -768,27 +850,27 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
-		sc.Step(`^平台认识这个 token (.*)$`, func(ctx context.Context, token string) (context.Context, error) {
+		sc.Step(`^我有一个 project$`, func(ctx context.Context) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			// The platform only accepts the tokens it issued, so a
-			// scenario that uses a token of its own has to hand it to
-			// the platform first.
-			if _, err := store.NewStore(st.statePath).EnsureUserForToken(token); err != nil {
+
+			// The project is made the way a person makes one: the
+			// command line makes the key, registers the public half and
+			// keeps the private one here.
+			if err := createProject(ctx, st, t, mainProject, gw, gwTLS); err != nil {
 				return ctx, err
 			}
 			return ctx, nil
 		})
 
-		sc.Step(`^我已经登录了 token (.*)$`, func(ctx context.Context, token string) (context.Context, error) {
+		sc.Step(`^我有另一个 project$`, func(ctx context.Context) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			// The credential file is the client's side.
-			cred := &credential.Store{Path: filepath.Join(st.credDir, "credentials.json")}
-			if err := cred.Save(&credential.Credential{Token: token}); err != nil {
+
+			if err := createProject(ctx, st, t, otherProject, gw, gwTLS); err != nil {
 				return ctx, err
 			}
-			// The platform has to know the token too — it only accepts the
-			// tokens it issued.
-			if _, err := store.NewStore(st.statePath).EnsureUserForToken(token); err != nil {
+			// The other project is not the current one: the scenario
+			// acts as it when it says so.
+			if err := scenarioStore(st).Use(mainProject); err != nil {
 				return ctx, err
 			}
 			return ctx, nil
@@ -1071,10 +1153,10 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, fmt.Errorf("the gateway accepted a connection without a certificate")
 		})
 
-		sc.Step(`^token 可以换成客户端证书$`, func(ctx context.Context) (context.Context, error) {
+		sc.Step(`^project 可以换成客户端证书$`, func(ctx context.Context) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 
-			cred, err := (&credential.Store{Path: filepath.Join(st.credDir, "credentials.json")}).Load()
+			cred, err := scenarioStore(st).Select("")
 			if err != nil {
 				return ctx, err
 			}
@@ -1083,13 +1165,25 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			endpoint := st.endpoint
 			st.mu.Unlock()
 
-			// The token is traded for a certificate here, once, at the
+			// The project is traded for a certificate here, once, at the
 			// platform. The certificate is what the gateway sees.
-			req, err := http.NewRequest(http.MethodPost, endpoint+"/auth/certificates", nil)
+			//
+			// The signature is over the path as it goes on the wire,
+			// version prefix and all.
+			base, err := url.Parse(endpoint)
 			if err != nil {
 				return ctx, err
 			}
-			req.Header.Set("Authorization", "Bearer "+cred.Token)
+			path := strings.TrimRight(base.Path, "/") + "/projects/" + cred.ID + "/certificates"
+			req, err := http.NewRequest(http.MethodPost, endpoint+"/projects/"+cred.ID+"/certificates", nil)
+			if err != nil {
+				return ctx, err
+			}
+			sig, err := sign.Sign(cred.Key, cred.ID, http.MethodPost, path, nil)
+			if err != nil {
+				return ctx, err
+			}
+			req.Header.Set("Authorization", sig.Header())
 
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
@@ -1160,33 +1254,33 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
-		sc.Step(`^token (.*) 和 token (.*) 是两个账号$`, func(ctx context.Context, one, two string) (context.Context, error) {
+		sc.Step(`^两个 project 是两个身份$`, func(ctx context.Context) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 
-			// A token is an account. Two tokens are two accounts, even
-			// when the same person opened both: login and email are
-			// display names, and only the id is identity.
+			// A key is a project. Two keys are two projects, even when
+			// the same person made both: the login is a display name,
+			// and only the id is identity.
 			db := store.NewStore(st.statePath)
-			first, err := db.EnsureUserForToken(one)
+			first, err := db.EnsureProject(mainProject)
 			if err != nil {
 				return ctx, err
 			}
-			second, err := db.EnsureUserForToken(two)
+			second, err := db.EnsureProject(otherProject)
 			if err != nil {
 				return ctx, err
 			}
 
 			if first.ID == second.ID {
-				return ctx, fmt.Errorf("two tokens share the account %q", first.ID)
+				return ctx, fmt.Errorf("two keys share the project %q", first.ID)
 			}
-			if first.Login != second.Login || first.Email != second.Email {
-				return ctx, fmt.Errorf("the two accounts should share a display name: (%q, %q) vs (%q, %q)",
-					first.Login, first.Email, second.Login, second.Email)
+			if first.Login != second.Login {
+				return ctx, fmt.Errorf("the two projects should share a display name: %q vs %q",
+					first.Login, second.Login)
 			}
 			return ctx, nil
 		})
 
-		sc.Step(`^状态文件 (.*) 里有账号$`, func(ctx context.Context, path string) (context.Context, error) {
+		sc.Step(`^状态文件 (.*) 里有 project$`, func(ctx context.Context, path string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 
 			path = strings.ReplaceAll(path, "<dir>", st.credDir)
@@ -1200,8 +1294,8 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			if err := json.Unmarshal(raw, &state); err != nil {
 				return ctx, fmt.Errorf("parse the state file: %v", err)
 			}
-			if len(state.Users) == 0 {
-				return ctx, fmt.Errorf("the state file holds no account:\n%s", raw)
+			if len(state.Projects) == 0 {
+				return ctx, fmt.Errorf("the state file holds no project:\n%s", raw)
 			}
 			return ctx, nil
 		})
@@ -1214,8 +1308,30 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
-		sc.Step(`^环境变量 TNT_TOKEN 是 (.*)$`, func(ctx context.Context, token string) (context.Context, error) {
-			os.Setenv("TNT_TOKEN", token)
+		sc.Step(`^环境变量 TNT_PROJECT 是\s*(.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+			os.Setenv("TNT_PROJECT", name)
+			return ctx, nil
+		})
+
+		sc.Step(`^环境变量 TNT_PROJECT_KEY 是\s*(.*)$`, func(ctx context.Context, key string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			if key == notedKey {
+				st.mu.Lock()
+				key = st.notedKey
+				st.mu.Unlock()
+			}
+			os.Setenv("TNT_PROJECT_KEY", key)
+			return ctx, nil
+		})
+
+		sc.Step(`^环境变量 TNT_PROJECT_ID 是\s*(.*)$`, func(ctx context.Context, id string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			if id == notedID {
+				st.mu.Lock()
+				id = st.notedID
+				st.mu.Unlock()
+			}
+			os.Setenv("TNT_PROJECT_ID", id)
 			return ctx, nil
 		})
 
@@ -1280,20 +1396,19 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
-		sc.Step(`^我用另一个 token 创建了沙箱 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+		sc.Step(`^我用另一个 project 创建了沙箱 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			// A different token means a different account, so the box
-			// lands in somebody else's hands. $TNT_TOKEN is the way to
-			// act as another account without touching the credential.
-			other := otherToken
-			if _, err := store.NewStore(st.statePath).EnsureUserForToken(other); err != nil {
+			// A different project means a different owner, so the box
+			// lands in somebody else's hands. $TNT_PROJECT is the way to
+			// act as another project without touching the local config.
+			if err := ensureLocalProject(ctx, st, t, otherProject, gw, gwTLS); err != nil {
 				return ctx, err
 			}
-			if _, err := ensureFleet(ctx, st, apiURL, gw, gwTLS, other, "other"); err != nil {
+			if _, err := ensureFleet(ctx, st, apiURL, gw, gwTLS, otherProject, "other"); err != nil {
 				return ctx, err
 			}
 
-			os.Setenv("TNT_TOKEN", other)
+			os.Setenv("TNT_PROJECT", otherProject)
 			st.mu.Lock()
 			st.discard = true
 			st.mu.Unlock()
@@ -1301,21 +1416,20 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			st.mu.Lock()
 			st.discard = false
 			st.mu.Unlock()
-			os.Unsetenv("TNT_TOKEN")
+			os.Unsetenv("TNT_PROJECT")
 			return ctx, nil
 		})
 
-		sc.Step(`^另一个账号创建了沙箱 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+		sc.Step(`^另一个 project 创建了沙箱 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			// An ordinary account: it has no fleet of its own and does not
-			// choose one — the platform puts the box where the account has
+			// An ordinary project: it has no fleet of its own and does not
+			// choose one — the platform puts the box where the project has
 			// usage rights.
-			other := otherToken
-			if _, err := store.NewStore(st.statePath).EnsureUserForToken(other); err != nil {
+			if err := ensureLocalProject(ctx, st, t, otherProject, gw, gwTLS); err != nil {
 				return ctx, err
 			}
 
-			os.Setenv("TNT_TOKEN", other)
+			os.Setenv("TNT_PROJECT", otherProject)
 			st.mu.Lock()
 			st.discard = true
 			st.mu.Unlock()
@@ -1323,7 +1437,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			st.mu.Lock()
 			st.discard = false
 			st.mu.Unlock()
-			os.Unsetenv("TNT_TOKEN")
+			os.Unsetenv("TNT_PROJECT")
 			return ctx, nil
 		})
 
@@ -1348,19 +1462,18 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
-		sc.Step(`^另一个账号创建了机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+		sc.Step(`^另一个 project 创建了机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			other := otherToken
-			if _, err := store.NewStore(st.statePath).EnsureUserForToken(other); err != nil {
-				return ctx, err
-			}
 			// Creating a fleet is an administrator's act, so the second
-			// account is appointed one: the scenario is about which fleet
+			// project is appointed one: the scenario is about which fleet
 			// is chosen, not about who may create one.
-			if err := makeAdmin(st, other); err != nil {
+			if err := ensureLocalProject(ctx, st, t, otherProject, gw, gwTLS); err != nil {
 				return ctx, err
 			}
-			os.Setenv("TNT_TOKEN", other)
+			if err := makeAdmin(st, otherProject); err != nil {
+				return ctx, err
+			}
+			os.Setenv("TNT_PROJECT", otherProject)
 			st.mu.Lock()
 			st.discard = true
 			st.mu.Unlock()
@@ -1368,19 +1481,18 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			st.mu.Lock()
 			st.discard = false
 			st.mu.Unlock()
-			os.Unsetenv("TNT_TOKEN")
+			os.Unsetenv("TNT_PROJECT")
 			return ctx, nil
 		})
 
-		sc.Step(`^我用另一个 token 执行 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
+		sc.Step(`^我用另一个 project 执行 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			other := otherToken
-			if _, err := store.NewStore(st.statePath).EnsureUserForToken(other); err != nil {
+			if err := ensureLocalProject(ctx, st, t, otherProject, gw, gwTLS); err != nil {
 				return ctx, err
 			}
-			os.Setenv("TNT_TOKEN", other)
+			os.Setenv("TNT_PROJECT", otherProject)
 			code := runCLI(ctx, st, cmd, apiURL, gw, gwTLS)
-			os.Unsetenv("TNT_TOKEN")
+			os.Unsetenv("TNT_PROJECT")
 			st.mu.Lock()
 			st.exitCode = code
 			st.done = true
@@ -1405,50 +1517,52 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
-		sc.Step(`^管理员把账号 token (.*) 设置成管理员$`, func(ctx context.Context, token string) (context.Context, error) {
+		sc.Step(`^管理员把 project (.*) 设置成管理员$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			// The administrator is appointed by editing the state file —
 			// the same move an operator makes in the database it will
 			// become.
-			if err := makeAdmin(st, token); err != nil {
+			if err := ensureLocalProject(ctx, st, t, name, gw, gwTLS); err != nil {
+				return ctx, err
+			}
+			if err := makeAdmin(st, name); err != nil {
 				return ctx, err
 			}
 			return ctx, nil
 		})
 
-		sc.Step(`^管理员把 token (.*) 加进机群 (.*)$`, func(ctx context.Context, token, name string) (context.Context, error) {
+		sc.Step(`^管理员把 project (.*) 加进机群 (.*)$`, func(ctx context.Context, project, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			// The platform only knows the tokens it issued, so the
-			// account has to exist before it can be put on a list.
-			if _, err := store.NewStore(st.statePath).EnsureUserForToken(token); err != nil {
+			// The project has to exist before it can be put on a list.
+			if err := ensureLocalProject(ctx, st, t, project, gw, gwTLS); err != nil {
 				return ctx, err
 			}
 
-			// The member list holds account ids, and the token is how a
-			// scenario names an account. Members are managed by an
+			// The member list holds project ids, and the name is how a
+			// scenario names a project. Members are managed by an
 			// administrator, which is the move being made here.
-			var userID string
+			var projectID string
 			err := editState(st.statePath, func(state *stateFile) {
-				for _, u := range state.Users {
-					if u.Token == token {
-						userID = u.ID
+				for _, p := range state.Projects {
+					if p.Name == project {
+						projectID = p.ID
 					}
 				}
-				if userID == "" {
+				if projectID == "" {
 					return
 				}
 				for i := range state.Fleets {
 					if state.Fleets[i].Name != name {
 						continue
 					}
-					state.Fleets[i].Members = append(state.Fleets[i].Members, userID)
+					state.Fleets[i].Members = append(state.Fleets[i].Members, projectID)
 				}
 			})
 			if err != nil {
 				return ctx, err
 			}
-			if userID == "" {
-				return ctx, fmt.Errorf("the state file has no account for token %q", token)
+			if projectID == "" {
+				return ctx, fmt.Errorf("the state file has no project named %q", project)
 			}
 			return ctx, nil
 		})
@@ -1581,37 +1695,113 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
-		sc.Step(`^本地保存的 token 应该是 (.*)$`, func(ctx context.Context, want string) (context.Context, error) {
+		sc.Step(`^本地保存的 project id 应该是 (.*)$`, func(ctx context.Context, want string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			cred := &credential.Store{Path: filepath.Join(st.credDir, "credentials.json")}
-			c, err := cred.Load()
+			entry, err := scenarioStore(st).Current()
 			if err != nil {
-				return ctx, fmt.Errorf("no credential stored: %v", err)
+				return ctx, fmt.Errorf("no project stored: %v", err)
 			}
-			if c.Token != want {
-				return ctx, fmt.Errorf("stored token = %q, want %q", c.Token, want)
+			if entry.ID != want {
+				return ctx, fmt.Errorf("stored project id = %q, want %q", entry.ID, want)
 			}
 			return ctx, nil
 		})
 
-		sc.Step(`^本地没有保存 token$`, func(ctx context.Context) (context.Context, error) {
+		sc.Step(`^本地没有 project$`, func(ctx context.Context) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			cred := &credential.Store{Path: filepath.Join(st.credDir, "credentials.json")}
-			if _, err := cred.Load(); err == nil {
-				return ctx, fmt.Errorf("a token was stored but should not have been")
+			if _, err := scenarioStore(st).Current(); err == nil {
+				return ctx, fmt.Errorf("a project was stored but should not have been")
 			}
 			return ctx, nil
 		})
 
-		sc.Step(`^本地保存的 token 应该以 (.*) 开头$`, func(ctx context.Context, prefix string) (context.Context, error) {
+		sc.Step(`^本地没有 project (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			cred := &credential.Store{Path: filepath.Join(st.credDir, "credentials.json")}
-			c, err := cred.Load()
-			if err != nil {
-				return ctx, fmt.Errorf("no credential stored: %v", err)
+			if _, err := scenarioStore(st).Entry(name); err == nil {
+				return ctx, fmt.Errorf("the project %q is stored but should not have been", name)
 			}
-			if !strings.HasPrefix(c.Token, prefix) {
-				return ctx, fmt.Errorf("stored token = %q, want it to start with %q", c.Token, prefix)
+			return ctx, nil
+		})
+
+		sc.Step(`^本地还有 project (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			if _, err := scenarioStore(st).Entry(name); err != nil {
+				return ctx, fmt.Errorf("the project %q should still be here: %v", name, err)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^当前 project 应该是 (.*)$`, func(ctx context.Context, want string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			name, err := scenarioStore(st).CurrentName()
+			if err != nil {
+				return ctx, fmt.Errorf("there is no current project: %v", err)
+			}
+			if name != want {
+				return ctx, fmt.Errorf("the current project is %q, want %q", name, want)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^当前 project 应该是当前系统用户$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			name, err := scenarioStore(st).CurrentName()
+			if err != nil {
+				return ctx, fmt.Errorf("there is no current project: %v", err)
+			}
+			if name != currentSystemUser() {
+				return ctx, fmt.Errorf("the current project is %q, want %q", name, currentSystemUser())
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我记下当前 project id$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			entry, err := scenarioStore(st).Current()
+			if err != nil {
+				return ctx, err
+			}
+			st.mu.Lock()
+			st.notedID = entry.ID
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^本地保存的 project id 应该还是记下的那个$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			entry, err := scenarioStore(st).Current()
+			if err != nil {
+				return ctx, err
+			}
+			st.mu.Lock()
+			noted := st.notedID
+			st.mu.Unlock()
+			if entry.ID != noted {
+				return ctx, fmt.Errorf("the project id is %q, want %q", entry.ID, noted)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我记下当前 project 的私钥$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			key, err := scenarioStore(st).LoadKey(currentProjectName(st))
+			if err != nil {
+				return ctx, err
+			}
+			st.mu.Lock()
+			st.notedKey = key.PrivateKey
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^本地保存的 project id 应该以 (.*) 开头$`, func(ctx context.Context, prefix string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			entry, err := scenarioStore(st).Current()
+			if err != nil {
+				return ctx, fmt.Errorf("no project stored: %v", err)
+			}
+			if !strings.HasPrefix(entry.ID, prefix) {
+				return ctx, fmt.Errorf("stored project id = %q, want it to start with %q", entry.ID, prefix)
 			}
 			return ctx, nil
 		})
@@ -1968,7 +2158,7 @@ func runCLIWith(ctx context.Context, st *scenarioState, cmd string, apiURL strin
 
 	env := &cli.Env{
 		Output:    "text",
-		Store:     &credential.Store{Path: filepath.Join(st.credDir, "credentials.json")},
+		Store:     scenarioStore(st),
 		StatePath: st.statePath,
 		// The service files live in the scenario's own directory, so a
 		// scenario never touches the real machine's services.
@@ -2082,17 +2272,17 @@ func localUserEmail(t *testing.T, st *scenarioState) string {
 	}
 
 	var state struct {
-		Users []struct {
-			Email string `json:"email"`
-		} `json:"users"`
+		Projects []struct {
+			Login string `json:"login"`
+		} `json:"projects"`
 	}
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return ""
 	}
-	if len(state.Users) == 0 {
+	if len(state.Projects) == 0 {
 		return ""
 	}
-	return state.Users[0].Email
+	return state.Projects[0].Login
 }
 
 // unescapeNewlines turns the literal "\n" in a feature file into a real

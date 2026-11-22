@@ -25,8 +25,8 @@ import (
 //
 // **Who is asking is not on this line.** The identity travels in the TLS
 // handshake as a client certificate, which the client buys from the
-// platform with its token and the gateway checks against the platform's
-// authority. The token itself never reaches the gateway, and neither does
+// platform with its project and the gateway checks against the platform's
+// authority. The private key itself never reaches the gateway, and neither does
 // anything else that could be replayed by someone reading the connection.
 
 // ProtocolVersion is the framing version sent on the request line.

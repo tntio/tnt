@@ -24,14 +24,6 @@ func runFleet(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 
-	// The token belongs to the auth group. The fleet commands take it
-	// from the stored credential or $TNT_TOKEN, so pointing --token at
-	// them is probably a mistake — say so instead of silently using it.
-	if g.hasToken {
-		fmt.Fprintln(env.Stderr, "tnt fleet: --token belongs to `tnt auth login`; fleet commands use the stored credential")
-		return ExitUsage
-	}
-
 	if err := rejectServerFlags(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet: %v\n", err)
 		return ExitUsage
@@ -89,13 +81,7 @@ func fleetCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt fleet create: %v\n", err)
-		return ExitError
-	}
-
-	conn, err := g.openPlatform(ctx, env, token)
+	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet create: %v\n", err)
 		return ExitError
@@ -149,13 +135,7 @@ func fleetList(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt fleet list: %v\n", err)
-		return ExitError
-	}
-
-	conn, err := g.openPlatform(ctx, env, token)
+	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet list: %v\n", err)
 		return ExitError
@@ -218,13 +198,7 @@ func fleetDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt fleet delete: %v\n", err)
-		return ExitError
-	}
-
-	conn, err := g.openPlatform(ctx, env, token)
+	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet delete: %v\n", err)
 		return ExitError
@@ -262,13 +236,7 @@ func fleetJoin(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt fleet join: %v\n", err)
-		return ExitError
-	}
-
-	conn, err := g.openPlatform(ctx, env, token)
+	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet join: %v\n", err)
 		return ExitError

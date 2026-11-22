@@ -42,8 +42,9 @@ func startTestGateway(t *testing.T) *testGateway {
 
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	db := store.NewStore(statePath)
+	newTestProject(t, db, "tok_abc")
 
-	backend := store.NewBackend(db, "tok_abc")
+	backend := testBackend(t, db, "tok_abc")
 	if _, err := backend.CreateFleet(ctx, "team", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
@@ -79,15 +80,12 @@ func startTestGateway(t *testing.T) *testGateway {
 		t.Fatalf("the stand-in sandbox failed: %v", err)
 	}
 
-	user, err := db.EnsureUserForToken("tok_abc")
-	if err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
+	user := newTestProject(t, db, "tok_abc")
 
 	// The platform issues the machine's certificate, and records it: the
 	// gateway refuses a certificate it cannot look up.
 	srv := NewLocalServer(statePath)
-	issued, err := srv.IssueClient(user.ID, user.Login)
+	issued, err := srv.IssueClient(user.id, user.login)
 	if err != nil {
 		t.Fatalf("IssueClient failed: %v", err)
 	}
@@ -240,11 +238,8 @@ func TestGateway_别的CA签的证书会被拒绝(t *testing.T) {
 func TestGateway_证书说你是谁就能进你的端口(t *testing.T) {
 	e := startTestGateway(t)
 
-	user, err := store.NewStore(e.statePath).EnsureUserForToken("tok_abc")
-	if err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
-	conn := dialPublish(t, e.addr, clientTLS(t, e, user.ID, user.Login), e.publish.ID)
+	user := loadTestProject(t, e.statePath, "tok_abc")
+	conn := dialPublish(t, e.addr, clientTLS(t, e, user.id, user.login), e.publish.ID)
 
 	// The frame carries the port and nothing else: who is asking was
 	// settled by the certificate.
@@ -282,11 +277,8 @@ func TestGateway_证书说你是谁就能进你的端口(t *testing.T) {
 func TestGateway_客户端来了就记下连接(t *testing.T) {
 	e := startTestGateway(t)
 
-	user, err := store.NewStore(e.statePath).EnsureUserForToken("tok_abc")
-	if err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
-	conn := dialPublish(t, e.addr, clientTLS(t, e, user.ID, user.Login), e.publish.ID)
+	user := loadTestProject(t, e.statePath, "tok_abc")
+	conn := dialPublish(t, e.addr, clientTLS(t, e, user.id, user.login), e.publish.ID)
 
 	fmt.Fprint(conn, "TNT/1 port=22\n")
 	br := bufio.NewReader(conn)
@@ -325,7 +317,7 @@ func TestGateway_别人的证书进不了我的端口(t *testing.T) {
 
 	// A second account — the certificate is perfectly valid, it just names
 	// somebody who owns no such publish.
-	other, err := store.NewStore(e.statePath).EnsureUserForToken("tok_other")
+	other, err := store.NewStore(e.statePath).EnsureProject("tok_other")
 	if err != nil {
 		t.Fatalf("EnsureUserForToken failed: %v", err)
 	}
@@ -344,11 +336,8 @@ func TestGateway_别人的证书进不了我的端口(t *testing.T) {
 func TestGateway_没发布过的端口进不去(t *testing.T) {
 	e := startTestGateway(t)
 
-	user, err := store.NewStore(e.statePath).EnsureUserForToken("tok_abc")
-	if err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
-	conn := dialPublish(t, e.addr, clientTLS(t, e, user.ID, user.Login), e.publish.ID)
+	user := loadTestProject(t, e.statePath, "tok_abc")
+	conn := dialPublish(t, e.addr, clientTLS(t, e, user.id, user.login), e.publish.ID)
 
 	// The publish is for port 22; asking for another port is asking for
 	// something nobody published.
@@ -365,11 +354,8 @@ func TestGateway_没发布过的端口进不去(t *testing.T) {
 func TestGateway_一条publish可以接多个客户端(t *testing.T) {
 	e := startTestGateway(t)
 
-	user, err := store.NewStore(e.statePath).EnsureUserForToken("tok_abc")
-	if err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
-	cfg := clientTLS(t, e, user.ID, user.Login)
+	user := loadTestProject(t, e.statePath, "tok_abc")
+	cfg := clientTLS(t, e, user.id, user.login)
 
 	// Two clients, one after the other: the publish is one way in, and
 	// every client gets its own connection through it.
@@ -402,14 +388,11 @@ func TestGateway_一条publish可以接多个客户端(t *testing.T) {
 func TestGateway_吊销的证书进不来(t *testing.T) {
 	e := startTestGateway(t)
 
-	user, err := store.NewStore(e.statePath).EnsureUserForToken("tok_abc")
-	if err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
+	user := loadTestProject(t, e.statePath, "tok_abc")
 	// A perfectly good certificate, issued and recorded — and then
 	// revoked, the way logging out does.
-	cfg := clientTLS(t, e, user.ID, user.Login)
-	if _, err := e.srv.store.RevokeCertificates(user.ID); err != nil {
+	cfg := clientTLS(t, e, user.id, user.login)
+	if _, err := e.srv.store.RevokeCertificates(user.id); err != nil {
 		t.Fatalf("RevokeCertificates failed: %v", err)
 	}
 

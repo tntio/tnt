@@ -7,12 +7,13 @@ import (
 	"testing"
 
 	"tnthub.com/tnt/internal/api"
+	"tnthub.com/tnt/internal/sign"
 )
 
 func newTestBackend(t *testing.T) (*Store, *Backend) {
 	t.Helper()
 	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
-	backend := NewBackend(store, "tok_abc")
+	backend := backendFor(t, store, "main")
 
 	// Every box lives in a fleet and runs on a machine in it, so the test
 	// account needs a pool with a machine in it before it can create
@@ -26,85 +27,98 @@ func newTestBackend(t *testing.T) (*Store, *Backend) {
 	return store, backend
 }
 
-func TestCreateToken_生成新用户(t *testing.T) {
-	_, b := newTestBackend(t)
+func TestCreateProject_新项目有名字和id(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
 
-	tok, err := b.CreateToken(context.Background())
+	key, err := sign.Generate()
 	if err != nil {
-		t.Fatalf("CreateToken failed: %v", err)
+		t.Fatalf("generate a key: %v", err)
 	}
-	if !strings.HasPrefix(tok.Token, "tnt_") {
-		t.Errorf("Token = %q, want it to start with tnt_", tok.Token)
+	p, err := store.CreateProject(context.Background(), "web", key.PublicKeyBase64(), "")
+	if err != nil {
+		t.Fatalf("CreateProject failed: %v", err)
 	}
-	// The login is the account running the process — what whoami prints.
-	if tok.User.Login != currentUserName() {
-		t.Errorf("Login = %q, want %q", tok.User.Login, currentUserName())
+	if p.Name != "web" {
+		t.Errorf("Name = %q, want %q", p.Name, "web")
 	}
-	if !strings.HasSuffix(tok.User.Email, "@tnthub.local") {
-		t.Errorf("Email = %q, want it to end with @tnthub.local", tok.User.Email)
+	// The id is derived from the key, so it is prj_ and nothing else.
+	if !strings.HasPrefix(p.ID, "prj_") {
+		t.Errorf("ID = %q, want it to start with prj_", p.ID)
+	}
+	if p.ID != sign.IDFor(key.Public) {
+		t.Errorf("ID = %q, want %q", p.ID, sign.IDFor(key.Public))
+	}
+	// The login is the person running the process.
+	if p.Login != CurrentUserName() {
+		t.Errorf("Login = %q, want %q", p.Login, CurrentUserName())
 	}
 }
 
-func TestCreateToken_两次调用是不同的账号(t *testing.T) {
-	_, b := newTestBackend(t)
+func TestCreateProject_两把钥匙是两个项目(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
 
-	first, err := b.CreateToken(context.Background())
+	first, err := sign.Generate()
 	if err != nil {
-		t.Fatalf("CreateToken failed: %v", err)
+		t.Fatalf("generate a key: %v", err)
 	}
-	second, err := b.CreateToken(context.Background())
+	second, err := sign.Generate()
 	if err != nil {
-		t.Fatalf("CreateToken failed: %v", err)
+		t.Fatalf("generate a key: %v", err)
+	}
+	one, err := store.CreateProject(context.Background(), "one", first.PublicKeyBase64(), "")
+	if err != nil {
+		t.Fatalf("CreateProject failed: %v", err)
+	}
+	two, err := store.CreateProject(context.Background(), "two", second.PublicKeyBase64(), "")
+	if err != nil {
+		t.Fatalf("CreateProject failed: %v", err)
 	}
 
-	if first.Token == second.Token {
-		t.Error("two tokens should not be the same")
-	}
-	// Different tokens mean different accounts even though they share the
+	// Different keys mean different projects even though they share the
 	// login name — that is what keeps their boxes apart.
-	if first.User.ID == second.User.ID {
-		t.Error("two tokens should mean two accounts")
+	if one.ID == two.ID {
+		t.Error("two keys should mean two projects")
 	}
 }
 
-func TestWhoami_同一个token永远是同一个用户(t *testing.T) {
+func TestCurrentProject_同一把钥匙永远是同一个项目(t *testing.T) {
 	store, b := newTestBackend(t)
 
-	first, err := b.Whoami(context.Background())
+	first, err := b.CurrentProject(context.Background())
 	if err != nil {
-		t.Fatalf("Whoami failed: %v", err)
+		t.Fatalf("CurrentProject failed: %v", err)
 	}
 
 	// A second backend over the same file — as a separate process would.
-	other := NewBackend(NewStore(store.path), "tok_abc")
-	second, err := other.Whoami(context.Background())
+	other := NewBackend(NewStore(store.path), first.ID)
+	second, err := other.CurrentProject(context.Background())
 	if err != nil {
-		t.Fatalf("Whoami failed: %v", err)
+		t.Fatalf("CurrentProject failed: %v", err)
 	}
 
 	if first.ID != second.ID {
-		t.Errorf("the same token gave two users: %q and %q", first.ID, second.ID)
+		t.Errorf("the same project gave two ids: %q and %q", first.ID, second.ID)
 	}
 	if first.Login != second.Login {
-		t.Errorf("the same token gave two logins: %q and %q", first.Login, second.Login)
+		t.Errorf("the same project gave two logins: %q and %q", first.Login, second.Login)
 	}
 }
 
-func TestWhoami_不同token是不同用户(t *testing.T) {
+func TestCurrentProject_不同的钥匙是不同的项目(t *testing.T) {
 	store, b := newTestBackend(t)
 
-	first, err := b.Whoami(context.Background())
+	first, err := b.CurrentProject(context.Background())
 	if err != nil {
-		t.Fatalf("Whoami failed: %v", err)
+		t.Fatalf("CurrentProject failed: %v", err)
 	}
-	other := NewBackend(NewStore(store.path), "tok_other")
-	second, err := other.Whoami(context.Background())
+	other := backendFor(t, NewStore(store.path), "other")
+	second, err := other.CurrentProject(context.Background())
 	if err != nil {
-		t.Fatalf("Whoami failed: %v", err)
+		t.Fatalf("CurrentProject failed: %v", err)
 	}
 
 	if first.ID == second.ID {
-		t.Error("different tokens should mean different users")
+		t.Error("different keys should mean different projects")
 	}
 }
 
@@ -149,7 +163,7 @@ func TestCreateBox_落盘(t *testing.T) {
 
 	// A fresh store over the same file must see the box.
 	fresh := NewStore(store.path)
-	if _, ok := fresh.BoxByOwner(mustUserID(t, store, "tok_abc"), "web"); !ok {
+	if _, ok := fresh.BoxByOwner(mustProjectID(t, store, "main"), "web"); !ok {
 		t.Error("the box was not written to disk")
 	}
 }
@@ -175,22 +189,18 @@ func TestBoxByOwner_别的账号看不到(t *testing.T) {
 	}
 
 	fresh := NewStore(store.path)
-	if _, ok := fresh.BoxByOwner(mustUserID(t, store, "tok_other"), "web"); ok {
+	if _, ok := fresh.BoxByOwner(mustProjectID(t, store, "tok_other"), "web"); ok {
 		t.Error("a box belongs to one user; another account must not see it")
 	}
-	if _, ok := fresh.BoxByOwner(mustUserID(t, store, "tok_other"), "mine"); !ok {
+	if _, ok := fresh.BoxByOwner(mustProjectID(t, store, "tok_other"), "mine"); !ok {
 		t.Error("the owner should see its own box")
 	}
 }
 
-// mustUserID returns the account id behind a token.
-func mustUserID(t *testing.T, store *Store, token string) string {
+// mustProjectID returns the id of the project with that name.
+func mustProjectID(t *testing.T, store *Store, name string) string {
 	t.Helper()
-	user, err := store.EnsureUserForToken(token)
-	if err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
-	return user.ID
+	return ensureProject(t, store, name).ID
 }
 
 func TestListBoxes_按名字排序(t *testing.T) {
@@ -266,53 +276,39 @@ func TestListBoxes_空列表不是nil(t *testing.T) {
 	}
 }
 
-func TestEnsureUserForToken(t *testing.T) {
+func TestEnsureProject_同一个名字还是一个项目(t *testing.T) {
 	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
 
-	first, err := store.EnsureUserForToken("tok_abc")
-	if err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
+	first := ensureProject(t, store, "main")
 	if first.ID == "" {
-		t.Error("the user has no id")
-	}
-	if first.Token != "tok_abc" {
-		t.Errorf("Token = %q, want %q", first.Token, "tok_abc")
+		t.Error("the project has no id")
 	}
 
-	// The same token names the same account, every time.
-	second, err := store.EnsureUserForToken("tok_abc")
-	if err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
+	// The same name names the same project, every time.
+	second := ensureProject(t, store, "main")
 	if second.ID != first.ID {
-		t.Errorf("the same token gave two ids: %q and %q", first.ID, second.ID)
+		t.Errorf("the same name gave two ids: %q and %q", first.ID, second.ID)
 	}
 
-	// A different token is a different account.
-	other, err := store.EnsureUserForToken("tok_other")
-	if err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
+	// A different name is a different project.
+	other := ensureProject(t, store, "other")
 	if other.ID == first.ID {
-		t.Error("two tokens should not share an account")
+		t.Error("two names should not share a project")
 	}
 }
 
-func TestUserByToken_只认签发过的(t *testing.T) {
+func TestProjectByID_只认注册过的(t *testing.T) {
 	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
 
-	if _, err := store.EnsureUserForToken("tok_abc"); err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
+	p := ensureProject(t, store, "main")
 
-	if _, ok := store.UserByToken("tok_abc"); !ok {
-		t.Error("the token was issued, it should be known")
+	if _, ok := store.ProjectByID(p.ID); !ok {
+		t.Error("the project was registered, it should be known")
 	}
-	if _, ok := store.UserByToken("never_issued"); ok {
-		t.Error("a token the platform never issued must not be known")
+	if _, ok := store.ProjectByID("prj_never_registered"); ok {
+		t.Error("a project the platform never saw must not be known")
 	}
-	if _, ok := store.UserByToken(""); ok {
-		t.Error("an empty token must not be known")
+	if _, ok := store.ProjectByID(""); ok {
+		t.Error("an empty id must not be known")
 	}
 }

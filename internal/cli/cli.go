@@ -11,13 +11,13 @@
 //
 // Global flags may appear anywhere on the line:
 //
-//	--token <token>        use this token instead of the stored one
+//	--project <name>       speak for this project instead of the current one
 //	--output <text|json>   output format (default text)
 //	--json                 shorthand for --output json
 //
-// The platform is not a global flag: it is remembered from `tnt auth
-// login`, and later commands talk to the platform that account logged in
-// to. `--endpoint` belongs to the login, and $TNT_BASE_URL is the
+// The platform is not a global flag: it is remembered with the project,
+// and later commands talk to the platform that project belongs to.
+// `--endpoint` belongs to `tnt project create`, and $TNT_BASE_URL is the
 // unattended escape hatch.
 package cli
 
@@ -29,9 +29,9 @@ import (
 	"strconv"
 	"strings"
 
-	"tnthub.com/tnt/internal/credential"
 	"tnthub.com/tnt/internal/gateway"
 	"tnthub.com/tnt/internal/platform"
+	"tnthub.com/tnt/internal/project"
 )
 
 // Version is the tnt version.
@@ -52,21 +52,22 @@ type Env struct {
 	// Gateway is the gateway address. Empty means the command starts a
 	// gateway in this process.
 	Gateway string
-	// Token overrides the stored credential when set.
-	Token string
+	// Project names the local project a command speaks for. Empty means
+	// the current one.
+	Project string
 	// Output is the output format: "text" or "json".
 	Output string
-	// Store persists the token locally.
-	Store *credential.Store
-	// StatePath is the path of the platform's state file (users, boxes).
+	// Store keeps the local projects and their keys.
+	Store *project.Store
+	// StatePath is the path of the platform's state file (projects, boxes).
 	// The server owns the file; the client only passes the path on.
 	StatePath string
 	// ServiceDir is where the service files live — the unit files, the
 	// pid files and the logs. Empty means the default, next to the
-	// credential file.
+	// project config.
 	ServiceDir string
 	// NodePath is the local node file: which fleet this machine serves.
-	// Empty means the default, next to the credential file.
+	// Empty means the default, next to the project config.
 	NodePath string
 	// Dialer opens connections to the gateway. nil means the CLI picks
 	// one: the real gateway, or an in-process one.
@@ -86,7 +87,7 @@ func DefaultEnv() *Env {
 		Endpoint:  "",
 		Gateway:   "",
 		Output:    "text",
-		Store:     credential.NewStore(),
+		Store:     project.NewStore(),
 		StatePath: platform.DefaultStatePath(),
 		Dialer:    nil,
 		Stdin:     os.Stdin,
@@ -112,15 +113,19 @@ type globals struct {
 	// endpoint is the platform API base URL. Empty means the client starts
 	// a platform server in this process.
 	endpoint string
-	// endpointSet records whether --endpoint was given. It is the login's
-	// flag: after that, the endpoint comes from the credential.
+	// endpointSet records whether --endpoint was given. It belongs to
+	// `tnt project create`: after that, the endpoint comes with the
+	// project.
 	endpointSet bool
 	// gateway is the gateway address. Empty means the client starts a
 	// gateway in this process.
-	gateway  string
-	token    string
-	hasToken bool
-	output   string
+	gateway string
+	// project names the local project the command speaks for. Empty
+	// means the current one.
+	project string
+	// projectSet records whether --project was given.
+	projectSet bool
+	output     string
 
 	// addr is the listen address for `tnt server`.
 	addr string
@@ -172,7 +177,7 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 	g := &globals{
 		endpoint: env.Endpoint,
 		gateway:  env.Gateway,
-		token:    env.Token,
+		project:  env.Project,
 		output:   env.Output,
 	}
 
@@ -210,13 +215,13 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 				return nil, err
 			}
 			g.gateway = v
-		case "--token":
+		case "--project":
 			v, err := needValue()
 			if err != nil {
 				return nil, err
 			}
-			g.token = v
-			g.hasToken = true
+			g.project = v
+			g.projectSet = true
 		case "--output":
 			v, err := needValue()
 			if err != nil {
@@ -341,13 +346,12 @@ func Run(ctx context.Context, args []string, env *Env) int {
 		}
 	}
 
-	// After login the platform is remembered: a command does not repeat
-	// the endpoint that was given once. $TNT_BASE_URL and --endpoint are
-	// for running unattended, or for logging in somewhere new.
+	// The platform is remembered with the project: a command does not
+	// repeat the endpoint that was given once. $TNT_BASE_URL and
+	// --endpoint are for running unattended, or for creating a project
+	// somewhere new.
 	if g.endpoint == "" {
-		if c, err := env.Store.Load(); err == nil {
-			g.endpoint = c.Endpoint
-		}
+		g.endpoint = g.rememberedEndpoint(env)
 	}
 	g.endpoint = normalizeEndpoint(g.endpoint)
 
@@ -407,8 +411,8 @@ func Run(ctx context.Context, args []string, env *Env) int {
 	rest := g.rest[1:]
 
 	switch group {
-	case "auth":
-		return runAuth(ctx, g, rest, env)
+	case "project":
+		return runProject(ctx, g, rest, env)
 	case "box":
 		return runBox(ctx, g, rest, env)
 	case "fleet":
@@ -436,14 +440,11 @@ func Run(ctx context.Context, args []string, env *Env) int {
 
 // endpointFlagAllowed says whether a command may name the platform.
 //
-// Logging in is where the platform is chosen, and logging out may have to
-// reach the platform the token came from even when the stored address is
-// wrong. Nothing else repeats the endpoint: it is remembered.
+// Creating a project is where the platform is chosen — that is the one
+// moment a project is made. Everything else talks to the platform its
+// project belongs to, and that address is remembered.
 func endpointFlagAllowed(rest []string) bool {
-	if len(rest) < 2 || rest[0] != "auth" {
-		return false
-	}
-	return rest[1] == "login" || rest[1] == "logout"
+	return len(rest) >= 2 && rest[0] == "project" && rest[1] == "create"
 }
 
 // unknownCommand is what a command that does not exist says.
@@ -510,20 +511,55 @@ func rejectFleetFlag(g *globals) error {
 	return nil
 }
 
-// tokenFromStore returns the token to use.
+// credentialFor returns the project a command speaks for.
 //
-// $TNT_TOKEN wins over the stored credential: that is the way to run
-// unattended (CI, containers) without a flag on every command line.
-func tokenFromStore(env *Env) (string, error) {
-	if v := strings.TrimSpace(os.Getenv("TNT_TOKEN")); v != "" {
-		return v, nil
+// The name comes from --project, then from $TNT_PROJECT, then from the
+// current project of the machine. The key may come from the environment
+// instead of a file, which is how an unattended run works.
+//
+// A machine with no project at all gets ErrNotFound: the caller decides
+// what to do about it — usually to make one.
+func credentialFor(env *Env, name string) (*project.Credential, error) {
+	return env.Store.Select(name)
+}
+
+// savedEndpoint says which platform to remember with a project.
+//
+// A platform that the command started itself is not remembered: it is
+// gone when the command ends, and its address is of no use to the next
+// one. An address that was named — by the flag or by the environment —
+// is remembered, because that platform is still there tomorrow.
+func (g *globals) savedEndpoint() string {
+	if g.endpointSet {
+		return g.endpoint
 	}
-	c, err := env.Store.Load()
-	if err == credential.ErrNotFound {
-		return "", fmt.Errorf("not logged in — run `tnt auth login` first")
+	if v := strings.TrimSpace(os.Getenv("TNT_BASE_URL")); v != "" {
+		return normalizeEndpoint(v)
 	}
-	if err != nil {
-		return "", err
+	return ""
+}
+
+// rememberedEndpoint says which platform the command talks to.
+//
+// The endpoint belongs to the project: a project is on one platform, and
+// the address is remembered with it. $TNT_BASE_URL overrides it, which is
+// what an unattended run does.
+func (g *globals) rememberedEndpoint(env *Env) string {
+	if v := strings.TrimSpace(os.Getenv("TNT_BASE_URL")); v != "" {
+		return v
 	}
-	return c.Token, nil
+	name := g.project
+	if name == "" {
+		name = strings.TrimSpace(os.Getenv("TNT_PROJECT"))
+	}
+	if name != "" {
+		if entry, err := env.Store.Entry(name); err == nil {
+			return entry.Endpoint
+		}
+		return ""
+	}
+	if entry, err := env.Store.Current(); err == nil {
+		return entry.Endpoint
+	}
+	return ""
 }

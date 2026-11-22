@@ -58,13 +58,17 @@ const (
 // a path is shortened until it names one of these, and a group may not be
 // followed by a word it does not know.
 var helpTopics = map[string]helpKind{
-	"auth":  helpOfGroup,
 	"box":   helpOfGroup,
 	"fleet": helpOfGroup,
 
-	"auth login":  helpOfLeaf,
-	"auth whoami": helpOfLeaf,
-	"auth logout": helpOfLeaf,
+	"project":         helpOfGroup,
+	"project create":  helpOfLeaf,
+	"project list":    helpOfLeaf,
+	"project use":     helpOfLeaf,
+	"project current": helpOfLeaf,
+	"project rotate":  helpOfLeaf,
+	"project forget":  helpOfLeaf,
+	"project delete":  helpOfLeaf,
 
 	"box create":       helpOfLeaf,
 	"box list":         helpOfLeaf,
@@ -145,23 +149,40 @@ func printHelp(w io.Writer, path []string, admin bool) bool {
 // writeHelpTopic writes the help of one known topic.
 func writeHelpTopic(w io.Writer, key string) bool {
 	switch key {
-	case "auth":
-		authHelp(w)
-	case "auth login":
-		writeHelp(w, "tnt auth login", "Log in, creating a token if none is given.", `  tnt auth login [--token <token>] [--endpoint <url>]
+	case "project":
+		projectHelp(w)
+	case "project create":
+		writeHelp(w, "tnt project create", "Create a project.", `  tnt project create <name> [--endpoint <url>]
 
 Flags:
-  --token <token>       Use this token instead of asking for a new one
-  --endpoint <url>      The platform to log in to. Without it, a platform is
-                        started in this process. The address may be the host
-                        alone: the /api/v1 prefix is added.
+  --endpoint <url>      The platform to create the project on. Without it, a
+                        platform is started in this process. The address may
+                        be the host alone: the /api/v1 prefix is added.
 
-The endpoint is remembered with the token. Later commands do not repeat it:
-they talk to the platform this account logged in to.`)
-	case "auth whoami":
-		writeHelp(w, "tnt auth whoami", "Show the account behind the stored token.", `  tnt auth whoami`)
-	case "auth logout":
-		writeHelp(w, "tnt auth logout", "Revoke the certificates and forget the token.", `  tnt auth logout`)
+A project is a key pair. The private key is made here and never leaves;
+the platform keeps the public half. The endpoint is remembered with the
+project, so later commands do not repeat it.`)
+	case "project list":
+		writeHelp(w, "tnt project list", "List the projects this machine knows.", `  tnt project list`)
+	case "project use":
+		writeHelp(w, "tnt project use", "Make a project the current one.", `  tnt project use <name>`)
+	case "project current":
+		writeHelp(w, "tnt project current", "Show the project in use.", `  tnt project current`)
+	case "project rotate":
+		writeHelp(w, "tnt project rotate", "Replace a project's key.", `  tnt project rotate <name>
+
+The old key stops working at once. That is how a leaked key is put out of
+business.`)
+	case "project forget":
+		writeHelp(w, "tnt project forget", "Forget a project on this machine.", `  tnt project forget <name>
+
+Only the local half goes: the project is still on the platform. Use
+"tnt project delete" to take it away for good.`)
+	case "project delete":
+		writeHelp(w, "tnt project delete", "Delete a project from the platform.", `  tnt project delete <name>
+
+A project that still holds boxes is not deleted: the boxes would lose
+their owner.`)
 	case "box":
 		boxHelp(w)
 	case "box create":
@@ -282,7 +303,7 @@ Usage:
   tnt <command> [args] [flags]
 
 Commands:
-  tnt auth      The account: log in, show who you are, log out
+  tnt project   Projects: create, list, use, current, rotate, forget, delete
   tnt box       Sandboxes: create, list, delete, events, connections, port-forward
   tnt server    Serve the platform API locally
   tnt gateway   Serve the box gateway locally
@@ -303,18 +324,24 @@ Run "tnt <command> --help" for the commands of a group, or
 `)
 }
 
-// authHelp is the auth group's help.
-func authHelp(w io.Writer) {
-	fmt.Fprint(w, `tnt auth — the account
+// projectHelp is the project group's help.
+func projectHelp(w io.Writer) {
+	fmt.Fprint(w, `tnt project — projects
 
 Usage:
-  tnt auth <command> [flags]
+  tnt project <command> [args] [flags]
 
 Commands:
-  tnt auth login [--token <token>] [--endpoint <url>]
-                        Log in, creating a token if none is given
-  tnt auth whoami       Show the account behind the stored token
-  tnt auth logout       Revoke the certificates and forget the token
+  tnt project create <name>          Create a project
+  tnt project list                    List the projects this machine knows
+  tnt project use <name>              Make a project the current one
+  tnt project current                 Show the project in use
+  tnt project rotate <name>           Replace a project's key
+  tnt project forget <name>           Forget a project on this machine
+  tnt project delete <name>           Delete a project from the platform
+
+A project is a key pair: the private key stays on this machine, and the
+platform keeps the public half and checks every request against it.
 `)
 }
 

@@ -21,7 +21,7 @@ func TestOpenConnection_客户端来了就记下(t *testing.T) {
 		Box:     "box_abc",
 		BoxName: "web",
 		Publish: "pub_1",
-		Account: "u_1",
+		Project: "u_1",
 		Client:  "127.0.0.1:5555",
 		Gateway: "gw_1",
 	}); err != nil {

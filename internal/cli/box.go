@@ -27,14 +27,6 @@ func runBox(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 
-	// The token belongs to the auth group. Box commands take it from the
-	// stored credential or $TNT_TOKEN, so pointing --token at them is
-	// probably a mistake — say so instead of silently using it.
-	if g.hasToken {
-		fmt.Fprintln(env.Stderr, "tnt box: --token belongs to `tnt auth login`; box commands use the stored credential")
-		return ExitUsage
-	}
-
 	if err := rejectServerFlags(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box: %v\n", err)
 		return ExitUsage
@@ -92,13 +84,7 @@ func boxEvents(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box events: %v\n", err)
-		return ExitError
-	}
-
-	conn, err := g.openPlatform(ctx, env, token)
+	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box events: %v\n", err)
 		return ExitError
@@ -165,13 +151,7 @@ func boxConnections(ctx context.Context, g *globals, args []string, env *Env) in
 		return ExitUsage
 	}
 
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box connections: %v\n", err)
-		return ExitError
-	}
-
-	conn, err := g.openPlatform(ctx, env, token)
+	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box connections: %v\n", err)
 		return ExitError
@@ -197,9 +177,9 @@ func boxConnections(ctx context.Context, g *globals, args []string, env *Env) in
 	}
 
 	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprint(w, "SINCE\tCLIENT\tACCOUNT\n")
+	fmt.Fprint(w, "SINCE\tCLIENT\tPROJECT\n")
 	for _, c := range connections {
-		fmt.Fprintf(w, "%s\t%s\t%s\n", c.Since, c.Client, c.Account)
+		fmt.Fprintf(w, "%s\t%s\t%s\n", c.Since, c.Client, c.Project)
 	}
 	if err := w.Flush(); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box connections: %v\n", err)
@@ -227,13 +207,7 @@ func boxList(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box list: %v\n", err)
-		return ExitError
-	}
-
-	conn, err := g.openPlatform(ctx, env, token)
+	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box list: %v\n", err)
 		return ExitError
@@ -343,13 +317,7 @@ func boxDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box delete: %v\n", err)
-		return ExitError
-	}
-
-	conn, err := g.openPlatform(ctx, env, token)
+	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box delete: %v\n", err)
 		return ExitError
@@ -397,13 +365,7 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box create: %v\n", err)
-		return ExitError
-	}
-
-	conn, err := g.openPlatform(ctx, env, token)
+	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box create: %v\n", err)
 		return ExitError
@@ -478,12 +440,6 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 		return ExitUsage
 	}
 
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
-		return ExitError
-	}
-
 	listener, err := net.Listen("tcp", spec.Address())
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
@@ -492,8 +448,8 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 	defer listener.Close()
 
 	// The tunnel rides on a certificate the platform issues for this
-	// token — the token itself never reaches the gateway.
-	conn, err := g.openPlatform(ctx, env, token)
+	// project — the private key never reaches the gateway.
+	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
 		return ExitError
@@ -598,15 +554,9 @@ func boxSSHProxy(ctx context.Context, g *globals, args []string, env *Env) int {
 		remotePort = n
 	}
 
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
-		return ExitError
-	}
-
 	// The tunnel rides on a certificate the platform issues for this
-	// token — the token itself never reaches the gateway.
-	platformConn, err := g.openPlatform(ctx, env, token)
+	// project — the private key never reaches the gateway.
+	platformConn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box ssh-proxy: %v\n", err)
 		return ExitError

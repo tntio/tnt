@@ -37,6 +37,7 @@ import (
 	"tnthub.com/tnt/internal/pki"
 	"tnthub.com/tnt/internal/platform"
 	"tnthub.com/tnt/internal/sandbox"
+	"tnthub.com/tnt/internal/sign"
 )
 
 // specDoc is the part of the OpenAPI document this test reads.
@@ -83,10 +84,12 @@ type specSchema struct {
 // It is written out here on purpose: it is the list the spec has to cover.
 var serverRoutes = []string{
 	"GET /healthz",
-	"POST /auth/tokens",
-	"GET /auth/whoami",
-	"POST /auth/certificates",
-	"DELETE /auth/certificates",
+	"POST /projects",
+	"GET /projects/current",
+	"DELETE /projects/{id}",
+	"POST /projects/{id}/key",
+	"POST /projects/{id}/certificates",
+	"DELETE /projects/{id}/certificates",
 	"GET /boxes",
 	"POST /boxes",
 	"DELETE /boxes/{name}",
@@ -118,7 +121,7 @@ type op struct {
 	// plain GET.
 	want int
 	// run makes the request.
-	run func(t *testing.T, base, token string) (int, []byte)
+	run func(t *testing.T, base string, project *testKey) (int, []byte)
 }
 
 func TestOpenAPI和服务器对得上(t *testing.T) {
@@ -148,107 +151,149 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 	go gw.Serve(gwCtx, gwLn)
 	srv.SetGatewayAddr(gwLn.Addr().String())
 
-	// The token the platform hands out, used by everything after it.
-	token := ""
+	// The project the platform handed out, used by everything after it.
+	var project *testKey
+	// rotated is the key a rotation leaves behind.
+	var rotated *testKey
 	// The publish the platform opened, used by the delete below.
 	publishID := ""
-	// The account and the machine the platform registered, used by the
+	// The project and the machine the platform registered, used by the
 	// deletes below.
 	selfID := ""
+	projectID := ""
 	nodeID := ""
 
 	ops := []op{
 		{
 			method: "GET", path: "/healthz", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodGet, base+"/healthz", "", nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodGet, base+"/healthz", nil, nil)
 			},
 		},
 		{
-			method: "POST", path: "/auth/tokens", want: 201,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodPost, base+"/auth/tokens", "", nil)
+			method: "POST", path: "/projects", want: 201,
+			run: func(t *testing.T, base string, _ *testKey) (int, []byte) {
+				key, err := sign.Generate()
+				if err != nil {
+					t.Fatalf("生成密钥失败: %v", err)
+				}
+				status, body := request(t, http.MethodPost, base+"/projects", nil, map[string]string{
+					"name":       "web",
+					"public_key": key.PublicKeyBase64(),
+				})
+				if status == http.StatusCreated {
+					// Everything after this signs with the key the
+					// platform just took.
+					var created struct {
+						ID string `json:"id"`
+					}
+					if err := json.Unmarshal(body, &created); err != nil {
+						t.Fatalf("解析 project 失败: %v\n%s", err, body)
+					}
+					project = &testKey{id: created.ID, key: key}
+				}
+				return status, body
 			},
 		},
 		{
-			method: "GET", path: "/auth/whoami", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodGet, base+"/auth/whoami", token, nil)
+			method: "GET", path: "/projects/current", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodGet, base+"/projects/current", project, nil)
 			},
 		},
 		{
-			method: "POST", path: "/auth/certificates", want: 201,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodPost, base+"/auth/certificates", token, nil)
+			method: "POST", path: "/projects/{id}/key", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				// The old key signs this one; the new one takes over
+				// afterwards.
+				key, err := sign.Generate()
+				if err != nil {
+					t.Fatalf("生成密钥失败: %v", err)
+				}
+				status, body := request(t, http.MethodPost, base+"/projects/"+projectID+"/key", project, map[string]string{
+					"public_key": key.PublicKeyBase64(),
+				})
+				if status == http.StatusOK {
+					// The old key stops working: the rest of the
+					// test signs with the new one. The id stays.
+					rotated = &testKey{id: project.id, key: key}
+				}
+				return status, body
+			},
+		},
+		{
+			method: "POST", path: "/projects/{id}/certificates", want: 201,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodPost, base+"/projects/"+projectID+"/certificates", project, nil)
 			},
 		},
 		{
 			method: "POST", path: "/fleets", want: 201,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodPost, base+"/fleets", token, map[string]string{"name": "team"})
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodPost, base+"/fleets", project, map[string]string{"name": "team"})
 			},
 		},
 		{
 			method: "GET", path: "/fleets", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodGet, base+"/fleets", token, nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodGet, base+"/fleets", project, nil)
 			},
 		},
 		{
 			method: "GET", path: "/fleets/{name}", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodGet, base+"/fleets/team", token, nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodGet, base+"/fleets/team", project, nil)
 			},
 		},
 		{
 			// Public is a property of the fleet, so it is a PATCH on the
 			// fleet itself — there is no `join` verb.
 			method: "PATCH", path: "/fleets/{name}", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodPatch, base+"/fleets/team", token, map[string]bool{"public": true})
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodPatch, base+"/fleets/team", project, map[string]bool{"public": true})
 			},
 		},
 		{
 			method: "POST", path: "/fleets/{name}/members", want: 201,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodPost, base+"/fleets/team/members", token, map[string]string{"account": ""})
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodPost, base+"/fleets/team/members", project, map[string]string{"account": ""})
 			},
 		},
 		{
 			method: "GET", path: "/fleets/{name}/members", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodGet, base+"/fleets/team/members", token, nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodGet, base+"/fleets/team/members", project, nil)
 			},
 		},
 		{
 			method: "POST", path: "/fleets/{name}/nodes", want: 201,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				status, body := request(t, http.MethodPost, base+"/fleets/team/nodes", token, map[string]string{"host": "web-01"})
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				status, body := request(t, http.MethodPost, base+"/fleets/team/nodes", project, map[string]string{"host": "web-01"})
 				if status == http.StatusCreated {
 					// The record is not the machine: the machine is
 					// the connection. Start the real one, so the
 					// publish below has somewhere to go.
-					startNode(t, base, token, "team", "web-01")
+					startNode(t, base, project, "team", "web-01")
 				}
 				return status, body
 			},
 		},
 		{
 			method: "GET", path: "/fleets/{name}/nodes", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodGet, base+"/fleets/team/nodes", token, nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodGet, base+"/fleets/team/nodes", project, nil)
 			},
 		},
 		{
 			method: "POST", path: "/boxes", want: 201,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodPost, base+"/boxes", token, map[string]string{"name": "web"})
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodPost, base+"/boxes", project, map[string]string{"name": "web"})
 			},
 		},
 		{
 			method: "GET", path: "/boxes", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodGet, base+"/boxes", token, nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodGet, base+"/boxes", project, nil)
 			},
 		},
 
@@ -256,18 +301,18 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			// The control channel is a WebSocket upgrade: a plain GET
 			// is not a handshake, so only the route is checked here.
 			method: "GET", path: "/nodes/connect", want: 0,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodGet, base+"/nodes/connect", token, nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodGet, base+"/nodes/connect", project, nil)
 			},
 		},
 		{
 			method: "POST", path: "/boxes/{name}/publishes", want: 201,
-			run: func(t *testing.T, base, token string) (int, []byte) {
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
 				// The machine's connection is a moment behind the
 				// record, so the publish is retried while it settles.
 				deadline := time.Now().Add(5 * time.Second)
 				for {
-					status, body := request(t, http.MethodPost, base+"/boxes/web/publishes", token, map[string]any{
+					status, body := request(t, http.MethodPost, base+"/boxes/web/publishes", project, map[string]any{
 						"port": 22,
 					})
 					if status != http.StatusConflict || time.Now().After(deadline) {
@@ -279,60 +324,60 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 		},
 		{
 			method: "GET", path: "/boxes/{name}/publishes", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodGet, base+"/boxes/web/publishes", token, nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodGet, base+"/boxes/web/publishes", project, nil)
 			},
 		},
 		{
 			method: "GET", path: "/boxes/{name}/events", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodGet, base+"/boxes/web/events", token, nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodGet, base+"/boxes/web/events", project, nil)
 			},
 		},
 		{
 			// The connections are the gateway's picture of who is in
 			// the box right now. Nobody is, in this test.
 			method: "GET", path: "/boxes/{name}/connections", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodGet, base+"/boxes/web/connections", token, nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodGet, base+"/boxes/web/connections", project, nil)
 			},
 		},
 		{
 			method: "DELETE", path: "/boxes/{name}/publishes/{id}", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodDelete, base+"/boxes/web/publishes/"+publishID, token, nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodDelete, base+"/boxes/web/publishes/"+publishID, project, nil)
 			},
 		},
 		{
 			method: "DELETE", path: "/boxes/{name}", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodDelete, base+"/boxes/web", token, nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodDelete, base+"/boxes/web", project, nil)
 			},
 		},
 		{
 			method: "DELETE", path: "/fleets/{name}/nodes/{id}", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodDelete, base+"/fleets/team/nodes/"+nodeID, token, nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodDelete, base+"/fleets/team/nodes/"+nodeID, project, nil)
 			},
 		},
 		{
 			method: "DELETE", path: "/fleets/{name}/members/{id}", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodDelete, base+"/fleets/team/members/"+selfID, token, nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodDelete, base+"/fleets/team/members/"+selfID, project, nil)
 			},
 		},
 		{
 			method: "DELETE", path: "/fleets/{name}", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodDelete, base+"/fleets/team", token, nil)
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodDelete, base+"/fleets/team", project, nil)
 			},
 		},
 		{
-			// Last, like logging out: everything above may have issued
+			// Last, like forgetting: everything above may have issued
 			// certificates, and this is where they stop counting.
-			method: "DELETE", path: "/auth/certificates", want: 200,
-			run: func(t *testing.T, base, token string) (int, []byte) {
-				return request(t, http.MethodDelete, base+"/auth/certificates", token, nil)
+			method: "DELETE", path: "/projects/{id}/certificates", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodDelete, base+"/projects/"+projectID+"/certificates", project, nil)
 			},
 		},
 	}
@@ -355,7 +400,13 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			}
 		}
 
-		status, body := o.run(t, base, token)
+		status, body := o.run(t, base, project)
+		if rotated != nil {
+			// The rotation replaced the key: the rest of the test
+			// signs with the new one.
+			project = rotated
+			rotated = nil
+		}
 		if o.want == 0 {
 			// Only the route: a WebSocket upgrade is not a plain GET.
 			if isNoSuchEndpoint(body) {
@@ -368,15 +419,16 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			continue
 		}
 
-		// The account behind the token — the member delete needs it.
-		if o.path == "/auth/whoami" {
-			var user struct {
+		// The project behind the signature — the member delete needs it.
+		if o.path == "/projects/current" {
+			var p struct {
 				ID string `json:"id"`
 			}
-			if err := json.Unmarshal(body, &user); err != nil {
-				t.Fatalf("解析 whoami 失败: %v\n%s", err, body)
+			if err := json.Unmarshal(body, &p); err != nil {
+				t.Fatalf("解析 projects/current 失败: %v\n%s", err, body)
 			}
-			selfID = user.ID
+			selfID = p.ID
+			projectID = p.ID
 		}
 
 		// The machine the platform just registered — the delete below
@@ -406,21 +458,6 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			}
 		}
 
-		// The token the platform just issued — everything after it
-		// needs one.
-		if o.path == "/auth/tokens" {
-			var issued struct {
-				Token string `json:"token"`
-			}
-			if err := json.Unmarshal(body, &issued); err != nil {
-				t.Fatalf("解析 token 失败: %v\n%s", err, body)
-			}
-			token = issued.Token
-			if token == "" {
-				t.Fatal("平台没有给出 token")
-			}
-		}
-
 		checkShape(t, doc, o, body)
 	}
 
@@ -434,6 +471,16 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 			t.Errorf("平台有 %s，spec 里没有", route)
 		}
 	}
+}
+
+// testKey is a project's key and the id it signs with.
+//
+// The two are apart on purpose: a project that replaces its key keeps
+// its id, so the id is not something derived from the key at the moment
+// of the request.
+type testKey struct {
+	id  string
+	key sign.Keypair
 }
 
 // op returns the operation the spec gives for a method and a path.
@@ -451,7 +498,7 @@ func (d specDoc) op(method, path string) (specOp, bool) {
 
 // startNode starts a real machine on the control channel, so the publish
 // operations have something to publish.
-func startNode(t *testing.T, base, token, fleet, host string) {
+func startNode(t *testing.T, base string, project *testKey, fleet, host string) {
 	t.Helper()
 
 	url, err := node.ControlURL(base)
@@ -459,7 +506,7 @@ func startNode(t *testing.T, base, token, fleet, host string) {
 		t.Fatalf("the control URL: %v", err)
 	}
 
-	platformClient := &api.Client{Endpoint: base, Token: token}
+	platformClient := &api.Client{Endpoint: base, Project: project.id, Key: &project.key}
 
 	publisher := node.NewPublisher(func(ctx context.Context) (*tls.Config, error) {
 		issued, err := platformClient.IssueCertificate(ctx)
@@ -478,7 +525,8 @@ func startNode(t *testing.T, base, token, fleet, host string) {
 
 	client := &node.Client{
 		URL:       url,
-		Token:     token,
+		Project:   project.id,
+		Key:       &project.key,
 		Publisher: publisher,
 		// The stand-in sandbox stands in for the containers: this test
 		// is about the platform's HTTP surface, not about podman.
@@ -575,15 +623,17 @@ func checkShape(t *testing.T, doc specDoc, o op, body []byte) {
 }
 
 // request makes one request and returns the status and the body.
-func request(t *testing.T, method, url, token string, body any) (int, []byte) {
+func request(t *testing.T, method, url string, project *testKey, body any) (int, []byte) {
 	t.Helper()
 
 	var reader io.Reader
+	var raw []byte
 	if body != nil {
-		raw, err := json.Marshal(body)
+		encoded, err := json.Marshal(body)
 		if err != nil {
 			t.Fatalf("编码请求失败: %v", err)
 		}
+		raw = encoded
 		reader = bytes.NewReader(raw)
 	}
 
@@ -592,8 +642,13 @@ func request(t *testing.T, method, url, token string, body any) (int, []byte) {
 		t.Fatalf("建请求失败: %v", err)
 	}
 	req.Header.Set("Accept", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	if project != nil {
+		// The request is signed over the bytes that go on the wire.
+		sig, err := sign.Sign(project.key, project.id, method, req.URL.RequestURI(), raw)
+		if err != nil {
+			t.Fatalf("签名失败: %v", err)
+		}
+		req.Header.Set("Authorization", sig.Header())
 	}
 
 	resp, err := http.DefaultClient.Do(req)
@@ -602,9 +657,9 @@ func request(t *testing.T, method, url, token string, body any) (int, []byte) {
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(resp.Body)
+	answer, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("读回答失败: %v", err)
 	}
-	return resp.StatusCode, raw
+	return resp.StatusCode, answer
 }

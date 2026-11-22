@@ -16,7 +16,7 @@ var ErrNotConnected = errors.New("this machine is not connected to a fleet")
 //
 // It is the record of one join: which fleet this machine serves, what the
 // platform calls it, and which platform it talked to. There is no secret
-// in here — the token stays in the credential file — so the file is
+// in here — the key stays in the project's key file — so the file is
 // readable.
 type Config struct {
 	// NodeID is the id the platform gave this machine.

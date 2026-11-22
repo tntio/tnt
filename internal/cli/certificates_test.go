@@ -12,6 +12,7 @@ import (
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/pki"
+	"tnthub.com/tnt/internal/sign"
 )
 
 func TestCertificateSource_快过期才换(t *testing.T) {
@@ -52,7 +53,7 @@ func TestCertificateSource_快过期才换(t *testing.T) {
 		return calls
 	}
 
-	src := newCertificateSource(&api.Client{Endpoint: server.URL, Token: "tok_abc"})
+	src := newCertificateSource(signedClient(server.URL))
 	now := time.Now()
 	src.now = func() time.Time { return now }
 
@@ -101,7 +102,7 @@ func TestCertificateSource_平台拒绝就说清楚(t *testing.T) {
 	}))
 	defer server.Close()
 
-	src := newCertificateSource(&api.Client{Endpoint: server.URL, Token: "tok_old"})
+	src := newCertificateSource(signedClient(server.URL))
 	if _, err := src.TLSConfig(context.Background()); err == nil {
 		t.Fatal("a refused certificate should have been an error")
 	}
@@ -111,4 +112,14 @@ func TestCertificateSource_平台拒绝就说清楚(t *testing.T) {
 	if err == nil {
 		t.Fatal("the second attempt should have failed too")
 	}
+}
+
+// signedClient returns a client that signs its requests, the way the real
+// one does.
+func signedClient(endpoint string) *api.Client {
+	key, err := sign.Generate()
+	if err != nil {
+		panic(err)
+	}
+	return &api.Client{Endpoint: endpoint, Project: key.ID(), Key: &key}
 }

@@ -12,37 +12,38 @@ import "context"
 // is there and it is being kept out, which is a lot more than it needs to
 // know.
 
-// adminStatus asks the platform whether the current account is an
+// adminStatus asks the platform whether the current project is an
 // administrator.
 //
 // Two results, because "no" and "nobody answered" are different things to
 // keep track of, even though both mean "not an administrator" here:
 //
-//   - admin: the account may run the administrative commands.
+//   - admin: the project may run the administrative commands.
 //   - known: the platform answered, so the answer is worth something.
 //
 // A platform that cannot be reached knows nothing: known is false. So does
-// a machine with no token, or a token the platform does not recognise.
+// a machine with no project — and a machine with no project is not asked
+// to make one here: `tnt help` must not create anything.
 func (g *globals) adminStatus(ctx context.Context, env *Env) (admin bool, known bool) {
-	token, err := tokenFromStore(env)
+	cred, err := credentialFor(env, g.project)
 	if err != nil {
 		return false, false
 	}
 
-	conn, err := g.openPlatform(ctx, env, token)
+	conn, err := g.openProject(ctx, env, cred)
 	if err != nil {
 		return false, false
 	}
 	defer conn.close()
 
-	user, err := conn.client.Whoami(ctx)
+	project, err := conn.client.CurrentProject(ctx)
 	if err != nil {
 		return false, false
 	}
-	return user.Admin, true
+	return project.Admin, true
 }
 
-// isAdmin reports whether the current account is an administrator.
+// isAdmin reports whether the current project is an administrator.
 //
 // When the platform cannot answer, the answer is "no": the command line
 // does not hand out administrative commands on a guess, and the platform

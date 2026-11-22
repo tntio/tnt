@@ -64,7 +64,7 @@ func waitBoxStateIn(t *testing.T, st *store.Store, boxID, want string) store.Box
 func TestNodeHub_机器自报的集合才是权威(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
-	m := connectRaw(t, ts, "team", "web-01", true)
+	m := connectRaw(t, ts, statePath, "tok_abc", "team", "web-01", true)
 	defer closeMachine(t, m, statePath, "team", "web-01")
 
 	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
@@ -103,7 +103,7 @@ func TestNodeHub_机器自报的集合才是权威(t *testing.T) {
 func TestNodeHub_机器多出来的箱子让它放手(t *testing.T) {
 	_, ts, statePath := startHub(t)
 
-	m := connectRaw(t, ts, "team", "web-01", true)
+	m := connectRaw(t, ts, statePath, "tok_abc", "team", "web-01", true)
 	defer closeMachine(t, m, statePath, "team", "web-01")
 
 	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)

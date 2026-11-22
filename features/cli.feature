@@ -18,7 +18,7 @@
     当 我执行 "tnt help"
     那么 退出码应该是 0
     并且 输出应该包含 tnt box
-    并且 输出应该包含 tnt auth
+    并且 输出应该包含 tnt project
     并且 输出应该包含 tnt server
 
   场景: 子命令有自己的帮助
@@ -73,8 +73,8 @@
     那么 退出码应该是 2
     并且 错误输出应该包含 --addr belongs to `tnt server`
 
-  场景: auth 命令不接受 --state
-    当 我执行 "tnt auth whoami --state /tmp/x.json"
+  场景: project 命令不接受 --state
+    当 我执行 "tnt project current --state /tmp/x.json"
     那么 退出码应该是 2
     并且 错误输出应该包含 --state belongs to `tnt server`
 

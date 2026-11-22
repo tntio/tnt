@@ -8,7 +8,7 @@ package main_test
 //
 // 流程和一个人用 tnt 的流程一样：
 //
-//	tnt auth login          登录，拿到 token
+//	tnt project create web  建一个 project，拿到它的 id
 //	tnt fleet create team   建一个机群
 //	tnt fleet connect       把这台机器接进机群
 //	tnt fleet node          守住连接，机器在线
@@ -64,7 +64,7 @@ func Test端到端(t *testing.T) {
 	e.t.Logf("平台起来了: API=%s 网关=%s", e.endpoint, e.channel)
 
 	e.login()
-	e.t.Log("登录成功，账号拿到了 token")
+	e.t.Log("project 建好了，id 拿到了")
 	e.createFleet()
 	e.t.Log("机群 team 建好了")
 	e.joinFleet()
@@ -198,16 +198,22 @@ func (e *e2e) startGateway() {
 	}
 }
 
-// login creates an account and keeps the token.
+// login creates a project and keeps its key.
+//
+// The key is made here, on this machine: the platform only ever sees the
+// public half.
 func (e *e2e) login() {
 	e.t.Helper()
 
-	out, errOut, code := e.run("auth", "login", "--endpoint", e.endpoint)
+	out, errOut, code := e.run("project", "create", "web", "--endpoint", e.endpoint)
 	if code != 0 {
-		e.t.Fatalf("登录失败 (exit=%d)\n%s\n%s", code, out, errOut)
+		e.t.Fatalf("建 project 失败 (exit=%d)\n%s\n%s", code, out, errOut)
 	}
-	if !strings.Contains(out, "Logged in as") {
-		e.t.Fatalf("登录没有报出账号:\n%s", out)
+	if !strings.Contains(out, "Project web created") {
+		e.t.Fatalf("建 project 没有报出 id:\n%s", out)
+	}
+	if !strings.Contains(out, "prj_") {
+		e.t.Fatalf("建 project 没有报出 id:\n%s", out)
 	}
 }
 
@@ -302,17 +308,17 @@ func (e *e2e) checkLocalData() {
 	}
 
 	var state struct {
-		Users  []struct{ Login string }       `json:"users"`
-		Fleets []struct{ Name string }        `json:"fleets"`
-		Nodes  []struct{ Host, State string } `json:"nodes"`
-		Boxes  []struct{ Name, Node string }  `json:"boxes"`
+		Projects []struct{ Name string }        `json:"projects"`
+		Fleets   []struct{ Name string }        `json:"fleets"`
+		Nodes    []struct{ Host, State string } `json:"nodes"`
+		Boxes    []struct{ Name, Node string }  `json:"boxes"`
 	}
 	if err := json.Unmarshal(raw, &state); err != nil {
 		e.t.Fatalf("解析状态文件失败: %v\n%s", err, raw)
 	}
 
-	if len(state.Users) != 1 {
-		e.t.Errorf("状态文件里有 %d 个账号，想要 1 个", len(state.Users))
+	if len(state.Projects) != 1 {
+		e.t.Errorf("状态文件里有 %d 个 project，想要 1 个", len(state.Projects))
 	}
 	if len(state.Fleets) != 1 || state.Fleets[0].Name != "team" {
 		e.t.Errorf("状态文件里的机群不是 team: %+v", state.Fleets)
@@ -476,11 +482,11 @@ func (e *e2e) checkLogs() {
 
 	server := e.serverLog.String()
 	for _, want := range []string{
-		"POST /api/v1/auth/tokens",
+		"POST /api/v1/projects",
 		"POST /api/v1/fleets",
 		"POST /api/v1/boxes",
 		"GET /api/v1/boxes",
-		"connected account=", // the node held the channel open
+		"connected project=", // the node held the channel open
 	} {
 		if !strings.Contains(server, want) {
 			e.t.Errorf("平台的日志里没有 %q:\n%s", want, server)

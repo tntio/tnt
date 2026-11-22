@@ -13,7 +13,7 @@ import (
 // certificateSource is a client certificate that keeps itself fresh.
 //
 // The certificate is short-lived — minutes, not days — because it is a
-// bearer credential: whoever holds it is the account. That is fine for a
+// bearer credential: whoever holds it is the project. That is fine for a
 // connection that is already up, since TLS looks at the certificate once,
 // in the handshake. It is not fine for a command that opens new
 // connections for hours, which is exactly what `tnt box port-forward` does.
@@ -33,7 +33,7 @@ type certificateSource struct {
 }
 
 // newCertificateSource returns a source that buys certificates with the
-// given client's token.
+// given client's project.
 func newCertificateSource(client *api.Client) *certificateSource {
 	return &certificateSource{client: client, now: time.Now}
 }

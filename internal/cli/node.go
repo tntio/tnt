@@ -20,10 +20,10 @@ import (
 // remembers it, and the local file records what it joined. The long-running
 // half is `tnt fleet node`, which holds the connection open.
 //
-// The account is the one from the stored credential — there is no separate
-// join token. The certificate the node later presents is derived from that
-// same account, so the machine is the account's, and the platform holds it
-// to the same rules as everything else that account does.
+// The project is the one the machine speaks for — there is no separate
+// join credential. The certificate the node later presents is derived from
+// that same project, so the machine belongs to it, and the platform holds
+// it to the same rules as everything else that project does.
 func fleetConnect(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet connect: %v\n", err)
@@ -34,13 +34,7 @@ func fleetConnect(ctx context.Context, g *globals, args []string, env *Env) int 
 		return ExitUsage
 	}
 
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt fleet connect: %v\n", err)
-		return ExitError
-	}
-
-	conn, err := g.openPlatform(ctx, env, token)
+	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet connect: %v\n", err)
 		return ExitError
@@ -122,13 +116,7 @@ func fleetDisconnect(ctx context.Context, g *globals, args []string, env *Env) i
 		return ExitError
 	}
 
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt fleet disconnect: %v\n", err)
-		return ExitError
-	}
-
-	conn, err := g.openPlatform(ctx, env, token)
+	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet disconnect: %v\n", err)
 		return ExitError
@@ -175,7 +163,7 @@ func fleetDisconnect(ctx context.Context, g *globals, args []string, env *Env) i
 // the machine publishes the ports the platform asks for.
 //
 // The node proves who it is with a certificate, the same way a tunnel
-// does: it trades the token for a certificate at the platform and presents
+// does: it trades the project for a certificate at the platform and presents
 // it in the handshake.
 func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
@@ -233,13 +221,7 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitError
 	}
 
-	token, err := tokenFromStore(env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
-		return ExitError
-	}
-
-	conn, err := g.openPlatform(ctx, env, token)
+	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
 		return ExitError
@@ -262,7 +244,8 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 
 	client := &node.Client{
 		URL:           url,
-		Token:         token,
+		Project:       conn.credential.ID,
+		Key:           &conn.credential.Key,
 		Publisher:     node.NewPublisher(certificate.TLSConfig),
 		Sandbox:       boxes,
 		Fleet:         cfg.Fleet,

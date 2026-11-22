@@ -11,7 +11,7 @@ func freshCertificate(account, serial string, ttl time.Duration) Certificate {
 	now := time.Now()
 	return Certificate{
 		Serial:    serial,
-		Account:   account,
+		Project:   account,
 		Login:     "joshua",
 		IssuedAt:  now.UTC().Format(time.RFC3339),
 		ExpiresAt: now.Add(ttl).UTC().Format(time.RFC3339),

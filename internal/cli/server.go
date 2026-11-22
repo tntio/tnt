@@ -9,7 +9,7 @@ import (
 
 // DefaultServerAddr is the address the platform API server listens on.
 //
-// It is a loopback address on purpose: the server issues tokens to anyone
+// It is a loopback address on purpose: the server hands out projects to anyone
 // who asks, so it has no business being reachable from outside the
 // machine unless the user says so.
 const DefaultServerAddr = "127.0.0.1:8080"

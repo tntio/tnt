@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"tnthub.com/tnt/internal/sign"
 	"tnthub.com/tnt/internal/store"
 )
 
@@ -19,14 +20,20 @@ type certificateResponse struct {
 }
 
 // issue asks the platform for a client certificate with the token.
-func issue(t *testing.T, base, token string) certificateResponse {
+func issue(t *testing.T, base, statePath, project string) certificateResponse {
 	t.Helper()
 
-	req, err := http.NewRequest(http.MethodPost, base+"/auth/certificates", nil)
+	p := loadTestProject(t, statePath, project)
+	path := "/projects/" + p.id + "/certificates"
+	req, err := http.NewRequest(http.MethodPost, base+path, nil)
 	if err != nil {
 		t.Fatalf("build the request: %v", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	sig, err := sign.Sign(p.key, p.id, http.MethodPost, path, nil)
+	if err != nil {
+		t.Fatalf("sign the request: %v", err)
+	}
+	req.Header.Set("Authorization", sig.Header())
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -46,14 +53,20 @@ func issue(t *testing.T, base, token string) certificateResponse {
 }
 
 // revoke asks the platform to revoke the account's certificates.
-func revoke(t *testing.T, base, token string) int {
+func revoke(t *testing.T, base, statePath, project string) int {
 	t.Helper()
 
-	req, err := http.NewRequest(http.MethodDelete, base+"/auth/certificates", nil)
+	p := loadTestProject(t, statePath, project)
+	path := "/projects/" + p.id + "/certificates"
+	req, err := http.NewRequest(http.MethodDelete, base+path, nil)
 	if err != nil {
 		t.Fatalf("build the request: %v", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	sig, err := sign.Sign(p.key, p.id, http.MethodDelete, path, nil)
+	if err != nil {
+		t.Fatalf("sign the request: %v", err)
+	}
+	req.Header.Set("Authorization", sig.Header())
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -77,7 +90,7 @@ func revoke(t *testing.T, base, token string) int {
 func TestIssueCertificate_签了也记下了(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
-	issued := issue(t, ts.URL, "tok_abc")
+	issued := issue(t, ts.URL, statePath, "tok_abc")
 	if issued.Certificate == "" || issued.PrivateKey == "" || issued.CA == "" {
 		t.Fatal("the platform did not return a whole certificate")
 	}
@@ -98,23 +111,20 @@ func TestIssueCertificate_签了也记下了(t *testing.T) {
 		t.Error("a freshly issued certificate is already revoked")
 	}
 
-	user, err := store.NewStore(statePath).EnsureUserForToken("tok_abc")
-	if err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
-	certs := store.NewStore(statePath).Certificates(user.ID)
+	user := newTestProject(t, store.NewStore(statePath), "tok_abc")
+	certs := store.NewStore(statePath).Certificates(user.id)
 	if len(certs) != 1 || certs[0].Serial != issued.Serial {
 		t.Errorf("the account's certificates = %+v, want the one just issued", certs)
 	}
 }
 
 func TestRevokeCertificates_登出之后不再作数(t *testing.T) {
-	srv, ts, _ := startHub(t)
+	srv, ts, statePath := startHub(t)
 
-	first := issue(t, ts.URL, "tok_abc")
-	second := issue(t, ts.URL, "tok_abc")
+	first := issue(t, ts.URL, statePath, "tok_abc")
+	second := issue(t, ts.URL, statePath, "tok_abc")
 
-	if got := revoke(t, ts.URL, "tok_abc"); got != 2 {
+	if got := revoke(t, ts.URL, statePath, "tok_abc"); got != 2 {
 		t.Errorf("revoked = %d, want 2", got)
 	}
 	for _, serial := range []string{first.Serial, second.Serial} {
@@ -125,7 +135,7 @@ func TestRevokeCertificates_登出之后不再作数(t *testing.T) {
 	}
 
 	// Logging out twice is not an error, and has nothing left to do.
-	if got := revoke(t, ts.URL, "tok_abc"); got != 0 {
+	if got := revoke(t, ts.URL, statePath, "tok_abc"); got != 0 {
 		t.Errorf("revoked = %d after the second logout, want 0", got)
 	}
 }
@@ -134,13 +144,11 @@ func TestRevokeCertificates_别人的证书不受影响(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	// A second account, with its own certificate.
-	if _, err := store.NewStore(statePath).EnsureUserForToken("tok_other"); err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
-	mine := issue(t, ts.URL, "tok_abc")
-	theirs := issue(t, ts.URL, "tok_other")
+	newTestProject(t, store.NewStore(statePath), "tok_other")
+	mine := issue(t, ts.URL, statePath, "tok_abc")
+	theirs := issue(t, ts.URL, statePath, "tok_other")
 
-	if got := revoke(t, ts.URL, "tok_abc"); got != 1 {
+	if got := revoke(t, ts.URL, statePath, "tok_abc"); got != 1 {
 		t.Errorf("revoked = %d, want 1", got)
 	}
 	if _, revoked := srv.store.CertificateStatus(mine.Serial); !revoked {
@@ -151,10 +159,11 @@ func TestRevokeCertificates_别人的证书不受影响(t *testing.T) {
 	}
 }
 
-func TestIssueCertificate_需要token(t *testing.T) {
-	_, ts, _ := startHub(t)
+func TestIssueCertificate_需要签名(t *testing.T) {
+	_, ts, statePath := startHub(t)
 
-	resp, err := http.Post(ts.URL+"/auth/certificates", "application/json", nil)
+	p := loadTestProject(t, statePath, "tok_abc")
+	resp, err := http.Post(ts.URL+"/projects/"+p.id+"/certificates", "application/json", nil)
 	if err != nil {
 		t.Fatalf("the request failed: %v", err)
 	}

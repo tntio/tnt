@@ -18,7 +18,7 @@ const DefaultGatewayAddr = "127.0.0.1:8443"
 // runGateway starts the box gateway.
 //
 // The gateway is the data plane: it carries the tunnel into a box. It does
-// not take tokens — a client proves who it is with a certificate the
+// not take keys — a client proves who it is with a certificate the
 // platform issued, and the gateway checks that certificate against the
 // platform's authority.
 //

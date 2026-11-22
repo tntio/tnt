@@ -9,6 +9,8 @@ import (
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/gateway"
 	"tnthub.com/tnt/internal/platform"
+	"tnthub.com/tnt/internal/project"
+	"tnthub.com/tnt/internal/sign"
 )
 
 // The client speaks two protocols, and both of them go to a server:
@@ -25,6 +27,10 @@ import (
 type platformConn struct {
 	// client talks to the platform API.
 	client *api.Client
+	// credential is the project the client speaks for. It is nil when
+	// the client does not sign — which is only the case while a project
+	// is being created.
+	credential *project.Credential
 	// endpoint is the base URL the client is talking to. It is the one
 	// that was asked for, or the loopback address of the platform this
 	// process started.
@@ -64,11 +70,14 @@ func normalizeEndpoint(raw string) string {
 //
 // With an endpoint the client talks to that server — the real platform, or
 // a `tnt server` running next to it. Without one it starts the platform
-// inside this process, so the command line works with nothing set up.
-func (g *globals) openPlatform(ctx context.Context, env *Env, token string) (*platformConn, error) {
+// inside this process, so the command line works with nothing to set up.
+//
+// The client it returns does not sign: the caller says which project it
+// speaks for.
+func (g *globals) openPlatform(ctx context.Context, env *Env) (*platformConn, error) {
 	if g.endpoint != "" {
 		return &platformConn{
-			client:   &api.Client{Endpoint: g.endpoint, Token: token},
+			client:   &api.Client{Endpoint: g.endpoint},
 			endpoint: g.endpoint,
 			cleanup:  func() {},
 		}, nil
@@ -86,10 +95,81 @@ func (g *globals) openPlatform(ctx context.Context, env *Env, token string) (*pl
 
 	endpoint := "http://" + ln.Addr().String() + platform.APIPrefix
 	return &platformConn{
-		client:   &api.Client{Endpoint: endpoint, Token: token},
+		client:   &api.Client{Endpoint: endpoint},
 		endpoint: endpoint,
 		cleanup:  func() { ln.Close() },
 	}, nil
+}
+
+// openProject opens a connection that speaks for one project.
+//
+// The project may not be the current one: `tnt project rotate other` acts
+// for the project it is given, not for the one the machine happens to be
+// on.
+func (g *globals) openProject(ctx context.Context, env *Env, cred *project.Credential) (*platformConn, error) {
+	conn, err := g.openPlatform(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	conn.credential = cred
+	conn.client.Project = cred.ID
+	conn.client.Key = &cred.Key
+	return conn, nil
+}
+
+// connect opens a connection that signs its requests.
+//
+// The project is resolved first: --project, then $TNT_PROJECT, then the
+// current project of the machine.
+//
+// A machine with no project at all gets one. The first command a person
+// runs should work without a setup step, so a default project is made —
+// named after the OS user — and it becomes the current one. That is also
+// why the first project on a fresh platform is its administrator.
+func (g *globals) connect(ctx context.Context, env *Env) (*platformConn, error) {
+	cred, err := credentialFor(env, g.project)
+	if err == nil {
+		return g.openProject(ctx, env, cred)
+	}
+	if !isNotFound(err) {
+		return nil, err
+	}
+	return g.createDefaultProject(ctx, env)
+}
+
+// createDefaultProject makes the project a machine starts with.
+func (g *globals) createDefaultProject(ctx context.Context, env *Env) (*platformConn, error) {
+	conn, err := g.openPlatform(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+
+	key, err := sign.Generate()
+	if err != nil {
+		conn.close()
+		return nil, err
+	}
+	name := defaultProjectName()
+	created, err := conn.client.CreateProject(ctx, name, key.PublicKeyBase64())
+	if err != nil {
+		conn.close()
+		return nil, err
+	}
+	if err := saveProject(env, name, created.ID, g.savedEndpoint(), key); err != nil {
+		conn.close()
+		return nil, err
+	}
+
+	cred := &project.Credential{
+		Name:     name,
+		ID:       created.ID,
+		Endpoint: conn.endpoint,
+		Key:      key,
+	}
+	conn.credential = cred
+	conn.client.Project = cred.ID
+	conn.client.Key = &key
+	return conn, nil
 }
 
 // gatewayAddress says where the gateway is.
@@ -106,10 +186,10 @@ func (g *globals) gatewayAddress(fromPlatform string) string {
 
 // openTunnel returns the dialer for the box tunnel.
 //
-// The ticket into the gateway is a **client certificate**, not the token:
-// the token is traded for one at the platform, and the gateway asks for the
-// certificate during the TLS handshake. The token itself never goes near
-// the gateway.
+// The ticket into the gateway is a **client certificate**, not the key:
+// the project is traded for one at the platform, and the gateway asks for
+// the certificate during the TLS handshake. The private key itself never
+// goes near the gateway.
 //
 // The certificate is fetched by the dialer, once per connection, and
 // replaced before it expires — a `port-forward` that runs all afternoon

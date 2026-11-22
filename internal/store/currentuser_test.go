@@ -6,7 +6,7 @@ import (
 )
 
 func TestCurrentUserName(t *testing.T) {
-	got := currentUserName()
+	got := CurrentUserName()
 	if got == "" {
 		t.Fatal("currentUserName returned an empty name")
 	}
@@ -48,8 +48,8 @@ func TestLocalPart(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		if got := localPart(c.in); got != c.want {
-			t.Errorf("localPart(%q) = %q, want %q", c.in, got, c.want)
+		if got := LocalPart(c.in); got != c.want {
+			t.Errorf("LocalPart(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
 }
@@ -57,13 +57,13 @@ func TestLocalPart(t *testing.T) {
 func TestLocalPart_不带分隔符(t *testing.T) {
 	// The whole point on Windows: the domain must not leak into the
 	// email address.
-	got := localPart(`MACHINENAME\joshua`)
+	got := LocalPart(`MACHINENAME\joshua`)
 	if got == "MACHINENAME" {
 		t.Fatal("localPart kept the domain instead of the user")
 	}
 	for _, bad := range []string{`\`, "/", "@"} {
 		if contains(got, bad) {
-			t.Errorf("localPart(%q) = %q, want it to contain no %q", `MACHINENAME\joshua`, got, bad)
+			t.Errorf("LocalPart(%q) = %q, want it to contain no %q", `MACHINENAME\joshua`, got, bad)
 		}
 	}
 }

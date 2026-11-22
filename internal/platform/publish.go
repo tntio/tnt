@@ -20,16 +20,11 @@ import (
 // port get two names, and one of them going away does not take the other
 // one with it.
 func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
 	// The box is in the path; the body only says which port inside it.
 	var body struct {
@@ -59,7 +54,7 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 	// A box that has nowhere to go waits for capacity: the client is
 	// told at once, and the platform puts the box on a machine as soon
 	// as one has room.
-	box, found := s.store.BoxByOwner(user.ID, boxName)
+	box, found := s.store.BoxByOwner(project.ID, boxName)
 	if !found {
 		writeError(r, w, http.StatusNotFound, "box_not_found",
 			fmt.Sprintf("box %q does not exist", boxName))
@@ -85,7 +80,7 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 		}
 	}
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	publish, err := backend.CreatePublish(r.Context(), boxName, body.Port)
 	if err != nil {
 		writeFault(r, w, err)
@@ -137,18 +132,13 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxName s
 // A publish is one client's way in, so the list is the account's own: two
 // clients asking for the same port hold two publishes.
 func (s *Server) listPublishes(w http.ResponseWriter, r *http.Request, boxName string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	publishes, err := backend.ListPublishes(r.Context(), boxName)
 	if err != nil {
 		writeFault(r, w, err)
@@ -171,18 +161,13 @@ func (s *Server) listPublishes(w http.ResponseWriter, r *http.Request, boxName s
 // actually opens: a publish id does not become a way into a different box
 // by naming it under that box.
 func (s *Server) deletePublish(w http.ResponseWriter, r *http.Request, boxName, id string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
-	box, ok := s.store.BoxByOwner(user.ID, boxName)
+	box, ok := s.store.BoxByOwner(project.ID, boxName)
 	if !ok {
 		writeError(r, w, http.StatusNotFound, "box_not_found",
 			fmt.Sprintf("box %q does not exist", boxName))
@@ -191,13 +176,13 @@ func (s *Server) deletePublish(w http.ResponseWriter, r *http.Request, boxName, 
 
 	// Find it first: the machine has to be told to stop publishing.
 	publish, found := s.store.FindPublish(id)
-	if !found || publish.Owner != user.ID || publish.Box != box.ID {
+	if !found || publish.Owner != project.ID || publish.Box != box.ID {
 		writeError(r, w, http.StatusNotFound, "publish_not_found",
 			fmt.Sprintf("there is no publish with that id on box %q", boxName))
 		return
 	}
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	if err := backend.DeletePublish(r.Context(), id); err != nil {
 		writeFault(r, w, err)
 		return

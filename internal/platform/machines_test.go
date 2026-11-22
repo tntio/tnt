@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"tnthub.com/tnt/internal/node"
+	"tnthub.com/tnt/internal/sign"
 	"tnthub.com/tnt/internal/store"
 )
 
@@ -35,9 +37,11 @@ func TestNode_机器不合规矩就被拒(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the control URL: %v", err)
 	}
+	project := loadTestProject(t, srv.store.Path(), "tok_abc")
 	client := &node.Client{
 		URL:       url,
-		Token:     "tok_abc",
+		Project:   project.id,
+		Key:       &project.key,
 		Publisher: node.NewPublisher(nil),
 		Fleet:     "team",
 		Host:      "web-02",
@@ -65,7 +69,7 @@ func TestBoxMoves_旧机器回来时被告知放手(t *testing.T) {
 
 	// The machine that carries the box speaks the channel by hand, so
 	// the test can see the frames the platform sends.
-	first := connectRaw(t, ts, "team", "web-01", true)
+	first := connectRaw(t, ts, statePath, "tok_abc", "team", "web-01", true)
 	defer first.conn.Close()
 
 	// The machine that will take the box over.
@@ -91,7 +95,7 @@ func TestBoxMoves_旧机器回来时被告知放手(t *testing.T) {
 
 	// A client asks for a way in: the box goes to the machine that is
 	// there.
-	postPublish(t, ts, "tok_abc", "web", 80)
+	postPublish(t, ts, statePath, "tok_abc", "web", 80)
 
 	moved, ok := srv.store.BoxByID(box.ID)
 	if !ok {
@@ -105,7 +109,7 @@ func TestBoxMoves_旧机器回来时被告知放手(t *testing.T) {
 	}
 
 	// The machine comes back: it is told to let the box go.
-	back := connectRaw(t, ts, "team", "web-01", true)
+	back := connectRaw(t, ts, statePath, "tok_abc", "team", "web-01", true)
 	defer back.conn.Close()
 
 	msg := back.next(t)
@@ -126,7 +130,7 @@ type rawMachine struct {
 }
 
 // connectRaw dials the control channel and says hello.
-func connectRaw(t *testing.T, ts *httptest.Server, fleet, host string, shared bool) *rawMachine {
+func connectRaw(t *testing.T, ts *httptest.Server, statePath, project, fleet, host string, shared bool) *rawMachine {
 	t.Helper()
 
 	url, err := node.ControlURL(ts.URL)
@@ -134,7 +138,13 @@ func connectRaw(t *testing.T, ts *httptest.Server, fleet, host string, shared bo
 		t.Fatalf("the control URL: %v", err)
 	}
 
-	header := map[string][]string{"Authorization": {"Bearer tok_abc"}}
+	// The handshake is signed like any other request.
+	p := loadTestProject(t, statePath, project)
+	sig, err := sign.Sign(p.key, p.id, http.MethodGet, node.ControlPath, nil)
+	if err != nil {
+		t.Fatalf("sign the handshake: %v", err)
+	}
+	header := map[string][]string{"Authorization": {sig.Header()}}
 	conn, _, err := websocket.DefaultDialer.Dial(url, header)
 	if err != nil {
 		t.Fatalf("dial the control channel: %v", err)

@@ -4,8 +4,8 @@
 // signs two kinds of certificate with it.
 //
 //   - A **client** certificate, issued to an account when it presents its
-//     token. That is the exchange that replaces putting the token on the
-//     wire: the token buys a certificate, and the certificate is what the
+//     project. That is the exchange that replaces putting a credential on
+//     the wire: the project buys a certificate, and the certificate is what the
 //     gateway sees.
 //   - A **server** certificate, for the gateway itself, so a client can
 //     verify it.

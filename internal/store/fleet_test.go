@@ -9,10 +9,10 @@ import (
 )
 
 // newFleetBackend returns a backend with a fleet of its own.
-func newFleetBackend(t *testing.T, token string) (*Store, *Backend) {
+func newFleetBackend(t *testing.T, name string) (*Store, *Backend) {
 	t.Helper()
 	store := NewStore(statePath(t))
-	return store, NewBackend(store, token)
+	return store, backendFor(t, store, name)
 }
 
 // statePath returns a temporary state file path.
@@ -42,56 +42,26 @@ func addMachine(t *testing.T, b *Backend, fleet string) {
 	}
 }
 
-// makeAdmin appoints the account behind a token as an administrator.
-//
-// This is the edit an operator makes by hand in the state file — the same
-// thing the platform will grow into a database column.
-func makeAdmin(t *testing.T, store *Store, token string) {
-	t.Helper()
-
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	store.reloadLocked()
-
-	found := false
-	for i := range store.data.Users {
-		if store.data.Users[i].Token == token {
-			store.data.Users[i].Admin = true
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("the state file has no account for token %q", token)
-	}
-	if err := store.save(); err != nil {
-		t.Fatalf("save failed: %v", err)
-	}
-}
-
-// secondAdmin returns a backend for a second account, appointed as an
+// secondAdmin returns a backend for a second project, appointed as an
 // administrator.
 //
 // Fleets have no owner, so some rules only make sense between two
 // administrators: either may manage any fleet.
-func secondAdmin(t *testing.T, store *Store, token string) *Backend {
+func secondAdmin(t *testing.T, store *Store, name string) *Backend {
 	t.Helper()
-	if _, err := store.EnsureUserForToken(token); err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
-	makeAdmin(t, store, token)
-	return NewBackend(store, token)
+	project := ensureProject(t, store, name)
+	makeAdmin(t, store, project.ID)
+	return NewBackend(store, project.ID)
 }
 
-// secondUser returns a backend for a second, ordinary account.
+// secondUser returns a backend for a second, ordinary project.
 //
-// The second account on a platform is not an administrator: the first one
+// The second project on a platform is not an administrator: the first one
 // is, because an empty state file appoints nobody.
-func secondUser(t *testing.T, store *Store, token string) *Backend {
+func secondUser(t *testing.T, store *Store, name string) *Backend {
 	t.Helper()
-	if _, err := store.EnsureUserForToken(token); err != nil {
-		t.Fatalf("EnsureUserForToken failed: %v", err)
-	}
-	return NewBackend(store, token)
+	project := ensureProject(t, store, name)
+	return NewBackend(store, project.ID)
 }
 
 func Test第一个账号是管理员(t *testing.T) {
@@ -99,22 +69,22 @@ func Test第一个账号是管理员(t *testing.T) {
 
 	// The first account on an empty platform is its administrator:
 	// somebody has to be able to create the fleets.
-	user, err := b.Whoami(context.Background())
+	project, err := b.CurrentProject(context.Background())
 	if err != nil {
-		t.Fatalf("Whoami failed: %v", err)
+		t.Fatalf("CurrentProject failed: %v", err)
 	}
-	if !user.Admin {
-		t.Error("the first account should be an administrator")
+	if !project.Admin {
+		t.Error("the first project should be an administrator")
 	}
 
 	// The second one is not.
 	other := secondUser(t, store, "tok_other")
-	otherUser, err := other.Whoami(context.Background())
+	otherProject, err := other.CurrentProject(context.Background())
 	if err != nil {
-		t.Fatalf("Whoami failed: %v", err)
+		t.Fatalf("CurrentProject failed: %v", err)
 	}
-	if otherUser.Admin {
-		t.Error("the second account should not be an administrator")
+	if otherProject.Admin {
+		t.Error("the second project should not be an administrator")
 	}
 }
 
@@ -300,12 +270,7 @@ func TestCreateBox_普通用户看不到机群(t *testing.T) {
 
 	// Give the account usage rights, without making it an administrator.
 	ownerStore := NewStore(store.path)
-	var userID string
-	for _, u := range ownerStore.data.Users {
-		if u.Token == "tok_other" {
-			userID = u.ID
-		}
-	}
+	userID := mustProjectID(t, ownerStore, "tok_other")
 	for i := range ownerStore.data.Fleets {
 		if ownerStore.data.Fleets[i].Name == "team" {
 			ownerStore.data.Fleets[i].Members = append(ownerStore.data.Fleets[i].Members, userID)
@@ -344,12 +309,7 @@ func Test白名单里的用户能用机群(t *testing.T) {
 	// The administrator edits the state by hand: the account goes on the
 	// fleet's member list.
 	otherStore := NewStore(store.path)
-	var userID string
-	for _, u := range otherStore.data.Users {
-		if u.Token == "tok_other" {
-			userID = u.ID
-		}
-	}
+	userID := mustProjectID(t, otherStore, "tok_other")
 	for i := range otherStore.data.Fleets {
 		if otherStore.data.Fleets[i].Name == "team" {
 			otherStore.data.Fleets[i].Members = append(otherStore.data.Fleets[i].Members, userID)
@@ -534,12 +494,7 @@ func TestDeleteBox_机群里的其他人也能删(t *testing.T) {
 
 	// Add it as a member, and the box goes with the fleet.
 	otherStore := NewStore(store.path)
-	var userID string
-	for _, u := range otherStore.data.Users {
-		if u.Token == "tok_other" {
-			userID = u.ID
-		}
-	}
+	userID := mustProjectID(t, otherStore, "tok_other")
 	for i := range otherStore.data.Fleets {
 		if otherStore.data.Fleets[i].Name == "team" {
 			otherStore.data.Fleets[i].Members = append(otherStore.data.Fleets[i].Members, userID)
@@ -605,8 +560,8 @@ func TestAddMember_未知账号(t *testing.T) {
 		t.Fatal("adding an account that does not exist should have failed")
 	}
 	fault, _ := api.AsFault(err)
-	if fault == nil || fault.Code != api.CodeAccountNotFound {
-		t.Errorf("error = %v, want an account_not_found fault", err)
+	if fault == nil || fault.Code != api.CodeProjectNotFound {
+		t.Errorf("error = %v, want a project_not_found fault", err)
 	}
 }
 
@@ -616,12 +571,12 @@ func TestRemoveMember_不在名单上(t *testing.T) {
 
 	// An account that exists, but was never added.
 	other := secondUser(t, store, "tok_other")
-	user, err := other.Whoami(context.Background())
+	project, err := other.CurrentProject(context.Background())
 	if err != nil {
-		t.Fatalf("Whoami failed: %v", err)
+		t.Fatalf("CurrentProject failed: %v", err)
 	}
 
-	err = b.RemoveMember(context.Background(), "team", user.ID)
+	err = b.RemoveMember(context.Background(), "team", project.ID)
 	if err == nil {
 		t.Fatal("removing an account that is not a member should have failed")
 	}

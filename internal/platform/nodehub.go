@@ -45,6 +45,9 @@ var upgrader = websocket.Upgrader{
 type NodeHub struct {
 	store  *store.Store
 	logger *log.Logger
+	// nonces remembers the nonces that have been used, so that a
+	// handshake cannot be replayed.
+	nonces *nonceSet
 
 	mu sync.Mutex
 	// nodes maps a node id to the connection that holds it open.
@@ -115,9 +118,13 @@ func (c *nodeConn) isPending(boxID string) bool {
 }
 
 // NewNodeHub returns a hub over the store at hand.
-func NewNodeHub(st *store.Store) *NodeHub {
+//
+// The nonce set is the platform's: the machine's handshake is signed like
+// any other request, and a nonce may only be spent once.
+func NewNodeHub(st *store.Store, nonces *nonceSet) *NodeHub {
 	return &NodeHub{
 		store:   st,
+		nonces:  nonces,
 		nodes:   map[string]*nodeConn{},
 		waiting: map[string]chan error{},
 	}
@@ -408,22 +415,18 @@ func (h *NodeHub) releasePending(nc *nodeConn, nodeID string) {
 // The connection is upgraded to a WebSocket, the machine says hello, and
 // from then on the platform pushes work down it.
 func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	token, ok := bearerToken(r)
-	if !ok {
-		writeError(r, w, http.StatusUnauthorized, "unauthenticated", "a bearer token is required")
+	// The machine proves which project it speaks for, the same way any
+	// other request does: with a signature over the handshake.
+	project, fault := verify(h.store, h.nonces, r)
+	if fault != nil {
+		writeError(r, w, fault.Status, fault.Code, fault.Message)
 		return
 	}
-
-	user, found := h.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
 	// The fleet is an administrator's business, and a machine belongs to
 	// one — so only an administrator may hold a control connection.
-	if !user.Admin {
+	if !project.Admin {
 		writeError(r, w, http.StatusForbidden, api.CodeAdminRequired,
 			"the fleet commands are for administrators")
 		return
@@ -448,12 +451,12 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	registered, err := h.store.RegisterNodeFor(user.ID, hello.Fleet, hello.Host, hello.CPUs, hello.MemoryMiB, hello.SharedFS)
+	registered, err := h.store.RegisterNodeFor(project.ID, hello.Fleet, hello.Host, hello.CPUs, hello.MemoryMiB, hello.SharedFS)
 	if err != nil {
 		// The machine is told why: the reason is the only thing the
 		// operator can act on. It is the last frame — there is
 		// nothing to say to a machine the platform does not want.
-		h.logf("refused account=%s fleet=%s host=%s: %v", user.Login, hello.Fleet, hello.Host, err)
+		h.logf("refused project=%s fleet=%s host=%s: %v", project.Login, hello.Fleet, hello.Host, err)
 		reason, merr := node.Encode(node.Message{Type: node.TypeError, Error: err.Error()})
 		if merr != nil {
 			reason = []byte(`{"type":"error","error":"refused"}`)
@@ -462,7 +465,7 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	nc := &nodeConn{id: registered.ID, host: registered.Host, account: user.ID, conn: conn}
+	nc := &nodeConn{id: registered.ID, host: registered.Host, account: project.ID, conn: conn}
 
 	h.mu.Lock()
 	h.nodes[registered.ID] = nc
@@ -492,7 +495,7 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.mu.Unlock()
 
-		h.logf("disconnected account=%s fleet=%s host=%s", user.Login, hello.Fleet, hello.Host)
+		h.logf("disconnected project=%s fleet=%s host=%s", project.Login, hello.Fleet, hello.Host)
 	}()
 
 	// The welcome frame says who the platform thinks this machine is,
@@ -515,7 +518,7 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := nc.write(welcome); err != nil {
 		return
 	}
-	h.logf("connected account=%s fleet=%s host=%s node=%s", user.Login, hello.Fleet, hello.Host, registered.ID)
+	h.logf("connected project=%s fleet=%s host=%s node=%s", project.Login, hello.Fleet, hello.Host, registered.ID)
 
 	// The boxes this machine still has to let go: they moved to
 	// another machine while it was away, and its containers are still
@@ -678,18 +681,4 @@ func (h *NodeHub) logf(format string, args ...any) {
 	if h.logger != nil {
 		h.logger.Printf(format, args...)
 	}
-}
-
-// bearerToken pulls the token out of the Authorization header.
-func bearerToken(r *http.Request) (string, bool) {
-	auth := strings.TrimSpace(r.Header.Get("Authorization"))
-	const prefix = "Bearer "
-	if !strings.HasPrefix(auth, prefix) {
-		return "", false
-	}
-	token := strings.TrimSpace(strings.TrimPrefix(auth, prefix))
-	if token == "" {
-		return "", false
-	}
-	return token, true
 }

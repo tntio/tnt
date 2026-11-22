@@ -172,7 +172,7 @@ func TestNodeHub_箱子起不来平台记成error(t *testing.T) {
 	startMachineWith(t, srv, ts, "tok_abc", "team", "web-01", false, nil, brokenSandbox{})
 	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
 
-	backend := store.NewBackend(store.NewStore(statePath), "tok_abc")
+	backend := testBackend(t, store.NewStore(statePath), "tok_abc")
 	box, err := backend.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)

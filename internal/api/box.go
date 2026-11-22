@@ -100,15 +100,15 @@ type Connection struct {
 	BoxName string `json:"box_name,omitempty"`
 	// Publish is the publish the connection came in on.
 	Publish string `json:"publish,omitempty"`
-	// Account is the account that connected.
-	Account string `json:"account,omitempty"`
+	// Project is the project that connected.
+	Project string `json:"project,omitempty"`
 	// Client is where the connection came from.
 	Client string `json:"client,omitempty"`
 	// Since is when the connection opened, in RFC 3339.
 	Since string `json:"since"`
 }
 
-// ListBoxes returns the boxes that belong to the current account.
+// ListBoxes returns the boxes that belong to the current project.
 //
 // The platform might answer with a bare array or with an envelope; both are
 // accepted, because the shape is provisional anyway and a strict reading

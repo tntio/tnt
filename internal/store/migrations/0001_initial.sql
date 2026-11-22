@@ -22,22 +22,29 @@ CREATE TABLE schema_migrations (
   PRIMARY KEY (version)
 );
 
--- An account.
+-- A project.
 --
--- The id is identity. The token is the credential that names the account,
--- and a token is always the same account — that is why it is unique.
--- The login and the email are display names: two tokens opened by the same
--- person are two accounts that share them.
-CREATE TABLE users (
-  id     TEXT NOT NULL PRIMARY KEY,
-  login  TEXT NOT NULL,
-  email  TEXT NOT NULL,
-  token  TEXT NOT NULL,
-  admin  INTEGER NOT NULL DEFAULT 0 CHECK (admin IN (0, 1))
+-- A project is a key pair. The platform keeps the public half and
+-- nothing else — the private key never comes here — and the id is
+-- derived from that public key, so the same key always names the same
+-- project.
+--
+-- The name is what a person calls the project; the login is the OS user
+-- name of whoever created it. Neither is identity.
+--
+-- Admin marks the projects that may run the platform's administrative
+-- commands — the fleet ones.
+CREATE TABLE projects (
+  id         TEXT NOT NULL PRIMARY KEY,
+  name       TEXT NOT NULL,
+  login      TEXT NOT NULL DEFAULT '',
+  public_key TEXT NOT NULL,
+  admin      INTEGER NOT NULL DEFAULT 0 CHECK (admin IN (0, 1)),
+  created_at TEXT NOT NULL
 );
 
-CREATE UNIQUE INDEX users_token ON users (token);
-CREATE INDEX users_login ON users (login);
+CREATE INDEX projects_name ON projects (name);
+CREATE INDEX projects_login ON projects (login);
 
 -- A pool of machines.
 --
@@ -60,17 +67,17 @@ CREATE TABLE fleets (
 CREATE UNIQUE INDEX fleets_name ON fleets (name);
 CREATE UNIQUE INDEX fleets_seq ON fleets (seq);
 
--- The accounts that may use a fleet.
+-- The projects that may use a fleet.
 --
--- A fleet belongs to the platform, not to an account, so membership is a
+-- A fleet belongs to the platform, not to a project, so membership is a
 -- relation of its own rather than a column on either side.
 CREATE TABLE fleet_members (
-  fleet_id TEXT NOT NULL REFERENCES fleets (id) ON DELETE CASCADE,
-  user_id  TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-  PRIMARY KEY (fleet_id, user_id)
+  fleet_id   TEXT NOT NULL REFERENCES fleets (id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  PRIMARY KEY (fleet_id, project_id)
 );
 
-CREATE INDEX fleet_members_user ON fleet_members (user_id);
+CREATE INDEX fleet_members_project ON fleet_members (project_id);
 
 -- A machine serving a fleet.
 --
@@ -95,7 +102,7 @@ CREATE INDEX nodes_fleet ON nodes (fleet_id);
 
 -- A sandbox.
 --
--- A box belongs to one account and lives in one fleet; it runs on one
+-- A box belongs to one project and lives in one fleet; it runs on one
 -- machine of that fleet, or on none while it waits for capacity. The
 -- release_node is the machine that still has to let the box go after a
 -- move: two machines must not write to one box's files.
@@ -104,7 +111,7 @@ CREATE TABLE boxes (
   name            TEXT NOT NULL,
   state           TEXT NOT NULL
     CHECK (state IN ('running', 'suspend', 'error', 'waiting_capacity')),
-  owner_id        TEXT NOT NULL REFERENCES users (id) ON DELETE RESTRICT,
+  owner_id        TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
   fleet_id        TEXT NOT NULL REFERENCES fleets (id) ON DELETE RESTRICT,
   node_id         TEXT REFERENCES nodes (id) ON DELETE RESTRICT,
   release_node_id TEXT REFERENCES nodes (id) ON DELETE RESTRICT,
@@ -135,13 +142,13 @@ CREATE INDEX box_events_at ON box_events (box_id, at);
 -- A way into a port of a box.
 --
 -- A publish is a name the gateway resolves back to a box and a port. It
--- belongs to the account that asked for it and to the machine carrying the
--- box at the time.
+-- belongs to the project that asked for it and to the machine carrying
+-- the box at the time.
 CREATE TABLE publishes (
   id         TEXT NOT NULL PRIMARY KEY,
   box_id     TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
   port       INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
-  owner_id   TEXT NOT NULL REFERENCES users (id) ON DELETE RESTRICT,
+  owner_id   TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
   node_id    TEXT NOT NULL REFERENCES nodes (id) ON DELETE RESTRICT,
   created_at TEXT NOT NULL
 );
@@ -157,14 +164,14 @@ CREATE INDEX publishes_node ON publishes (node_id);
 -- means something while it is alive.
 CREATE TABLE certificates (
   serial     TEXT NOT NULL PRIMARY KEY,
-  account_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-  login      TEXT NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  login      TEXT NOT NULL DEFAULT '',
   issued_at  TEXT NOT NULL,
   expires_at TEXT NOT NULL,
   revoked_at TEXT
 );
 
-CREATE INDEX certificates_account ON certificates (account_id, expires_at);
+CREATE INDEX certificates_project ON certificates (project_id, expires_at);
 CREATE INDEX certificates_expiry ON certificates (expires_at);
 
 -- A client connection into a box, right now.
@@ -177,7 +184,7 @@ CREATE TABLE connections (
   box_id     TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
   box_name   TEXT NOT NULL DEFAULT '',
   publish_id TEXT REFERENCES publishes (id) ON DELETE CASCADE,
-  account_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  project_id TEXT REFERENCES projects (id) ON DELETE SET NULL,
   client     TEXT NOT NULL DEFAULT '',
   since      TEXT NOT NULL,
   last_seen  TEXT NOT NULL,
@@ -187,3 +194,18 @@ CREATE TABLE connections (
 CREATE INDEX connections_box ON connections (box_id);
 CREATE INDEX connections_publish ON connections (publish_id);
 CREATE INDEX connections_gateway ON connections (gateway);
+
+-- The nonces that have been used.
+--
+-- A request carries a nonce, and the platform refuses one it has seen
+-- before: that is what makes a signature single use. The rows are short
+-- lived — as long as the signature they belong to could still be
+-- accepted — and are dropped after that.
+CREATE TABLE request_nonces (
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  nonce      TEXT NOT NULL,
+  at         TEXT NOT NULL,
+  PRIMARY KEY (project_id, nonce)
+);
+
+CREATE INDEX request_nonces_at ON request_nonces (at);

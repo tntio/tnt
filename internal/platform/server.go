@@ -13,10 +13,12 @@
 //
 // The endpoints are:
 //
-//	GET    /api/v1/auth/whoami        the account behind the token
-//	POST   /api/v1/auth/tokens        issue a new token
-//	POST   /api/v1/auth/certificates  trade the token for a client certificate
-//	DELETE /api/v1/auth/certificates  revoke the certificates the token bought
+//	POST   /api/v1/projects           register a project (a public key)
+//	GET    /api/v1/projects/current   the project behind the signature
+//	POST   /api/v1/projects/{id}/key  replace a project's key
+//	DELETE /api/v1/projects/{id}      delete a project
+//	POST   /api/v1/projects/{id}/certificates  trade the project for a certificate
+//	DELETE /api/v1/projects/{id}/certificates  revoke the certificates it holds
 //	GET    /api/v1/boxes              the boxes you own
 //	POST   /api/v1/boxes             create a box
 //	POST   /api/v1/boxes/{name}/publishes   open a way into a port
@@ -54,8 +56,8 @@ import (
 	"time"
 
 	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/credential"
 	"tnthub.com/tnt/internal/pki"
+	"tnthub.com/tnt/internal/project"
 	"tnthub.com/tnt/internal/store"
 )
 
@@ -78,9 +80,9 @@ const (
 
 // DefaultStatePath returns the path of the platform's state file.
 //
-// It sits next to the credential file, so the two live together.
+// It sits next to the project config, so the two live together.
 func DefaultStatePath() string {
-	return filepath.Join(filepath.Dir(credential.DefaultPath()), "state.json")
+	return filepath.Join(filepath.Dir(project.DefaultConfigPath()), "state.json")
 }
 
 // Server serves the platform API over HTTP.
@@ -97,6 +99,10 @@ type Server struct {
 
 	// hub holds the node control connections.
 	hub *NodeHub
+
+	// nonces remembers the nonces that have been used, so that a
+	// signature cannot be replayed.
+	nonces *nonceSet
 
 	// keeper puts the boxes nobody is using to sleep.
 	//
@@ -122,7 +128,8 @@ func (s *Server) SetGatewayAddr(addr string) {
 // NewServer returns a server backed by a local store.
 func NewServer(store *store.Store) *Server {
 	s := &Server{store: store}
-	s.hub = NewNodeHub(store)
+	s.nonces = newNonceSet()
+	s.hub = NewNodeHub(store, s.nonces)
 	s.keeper = NewBoxKeeper(store, s.hub)
 	s.reconciler = NewReconciler(store, s.hub)
 	return s
@@ -305,10 +312,18 @@ func formatErrorCode(code string) string {
 	return " err=" + code
 }
 
-// noteUser records who the request is from.
-func noteUser(r *http.Request, login string) {
+// noteProject records who the request is from.
+func noteProject(r *http.Request, project store.Project) {
 	if rec, ok := r.Context().Value(ctxKeyAccess).(*accessLog); ok {
-		rec.user = login
+		rec.user = project.Login
+	}
+}
+
+// noteProjectName records the name of a project that is not signed for
+// yet — the one being created.
+func noteProjectName(r *http.Request, name string) {
+	if rec, ok := r.Context().Value(ctxKeyAccess).(*accessLog); ok {
+		rec.user = name
 	}
 }
 
@@ -337,14 +352,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "/healthz":
 		s.health(w, r)
-	case path == "/auth/whoami" && r.Method == http.MethodGet:
-		s.whoami(w, r)
-	case path == "/auth/tokens" && r.Method == http.MethodPost:
-		s.createToken(w, r)
-	case path == "/auth/certificates" && r.Method == http.MethodPost:
-		s.issueCertificate(w, r)
-	case path == "/auth/certificates" && r.Method == http.MethodDelete:
-		s.revokeCertificates(w, r)
+	case path == "/projects" && r.Method == http.MethodPost:
+		s.createProject(w, r)
+	case path == "/projects/current" && r.Method == http.MethodGet:
+		s.currentProject(w, r)
+	case strings.HasPrefix(path, "/projects/"):
+		s.routeProject(w, r, strings.TrimPrefix(path, "/projects/"))
 	case path == "/boxes" && r.Method == http.MethodGet:
 		s.listBoxes(w, r)
 	case path == "/boxes" && r.Method == http.MethodPost:
@@ -465,53 +478,146 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// whoami answers who the token belongs to.
-func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
-	token, ok := s.requireToken(w, r)
+// currentProject answers who the signature belongs to.
+func (s *Server) currentProject(w http.ResponseWriter, r *http.Request) {
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-
-	noteUser(r, user.Login)
-	writeJSON(w, http.StatusOK, api.User{
-		ID:    user.ID,
-		Login: user.Login,
-		Email: user.Email,
-		Admin: user.Admin,
+	noteProject(r, project)
+	writeJSON(w, http.StatusOK, api.Project{
+		ID:        project.ID,
+		Name:      project.Name,
+		Login:     project.Login,
+		PublicKey: project.PublicKey,
+		Admin:     project.Admin,
 	})
 }
 
-// createToken issues a new token, which means a new account.
+// createProject registers a project.
 //
-// No authentication is needed — this is how you get one.
-func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
-	backend := store.NewBackend(s.store, "")
-	created, err := backend.CreateToken(r.Context())
-	if err != nil {
-		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+// No signature is needed: the project does not exist yet. What the client
+// sends is a public key, and the platform gives the key an id — derived
+// from the key itself, so that the same key always names the same
+// project and nobody may claim an id that belongs to another key.
+func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
+	var req api.ProjectRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
 		return
 	}
-	noteUser(r, created.User.Login)
+	if strings.TrimSpace(req.Name) == "" {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "the project needs a name")
+		return
+	}
+
+	backend := store.NewBackend(s.store, "")
+	created, err := backend.CreateProject(r.Context(), req.Name, req.PublicKey, "")
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	noteProjectName(r, created.Name)
 	writeJSON(w, http.StatusCreated, created)
 }
 
-// IssueClient signs a client certificate for the account and records it.
+// routeProject handles the paths under /projects.
+//
+// A project owns its key and its certificates, so both live under it:
+// `/projects/{id}/key` and `/projects/{id}/certificates`.
+func (s *Server) routeProject(w http.ResponseWriter, r *http.Request, rest string) {
+	parts := strings.Split(rest, "/")
+	if len(parts) == 0 || parts[0] == "" {
+		writeError(r, w, http.StatusNotFound, "not_found",
+			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
+		return
+	}
+	id, err := url.PathUnescape(parts[0])
+	if err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "the project id is not valid")
+		return
+	}
+
+	switch {
+	case len(parts) == 1 && r.Method == http.MethodDelete:
+		s.deleteProject(w, r, id)
+	case len(parts) == 2 && parts[1] == "key" && r.Method == http.MethodPost:
+		s.rotateProjectKey(w, r, id)
+	case len(parts) == 2 && parts[1] == "certificates" && r.Method == http.MethodPost:
+		s.issueCertificate(w, r, id)
+	case len(parts) == 2 && parts[1] == "certificates" && r.Method == http.MethodDelete:
+		s.revokeCertificates(w, r, id)
+	default:
+		writeError(r, w, http.StatusNotFound, "not_found",
+			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
+	}
+}
+
+// rotateProjectKey replaces a project's key.
+//
+// The request is signed with the old key, so only its holder may replace
+// it. The id stays: it is the project's name in the records, and the boxes
+// it owns still belong to it.
+func (s *Server) rotateProjectKey(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	if project.ID != id {
+		writeError(r, w, http.StatusForbidden, api.CodeInvalidSignature,
+			"the request names another project")
+		return
+	}
+
+	var req api.ProjectRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+
+	backend := store.NewBackend(s.store, project.ID)
+	rotated, err := backend.RotateProjectKey(r.Context(), req.PublicKey)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rotated)
+}
+
+// deleteProject removes a project.
+//
+// It is refused while the project still holds boxes: they would lose
+// their owner.
+func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	if project.ID != id {
+		writeError(r, w, http.StatusForbidden, api.CodeInvalidSignature,
+			"the request names another project")
+		return
+	}
+
+	backend := store.NewBackend(s.store, project.ID)
+	if err := backend.DeleteProject(r.Context()); err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": project.ID})
+}
+
+// IssueClient signs a client certificate for the project and records it.
 //
 // Signing and recording are one step on purpose: a certificate nobody
 // recorded cannot be revoked, and revocation is the only way back from a
 // certificate that got out.
-func (s *Server) IssueClient(accountID, login string) (*pki.Issued, error) {
+func (s *Server) IssueClient(projectID, login string) (*pki.Issued, error) {
 	authority, err := s.pki()
 	if err != nil {
 		return nil, err
 	}
-	issued, err := authority.IssueClient(accountID, login, pki.ClientLifetime)
+	issued, err := authority.IssueClient(projectID, login, pki.ClientLifetime)
 	if err != nil {
 		return nil, err
 	}
@@ -519,7 +625,7 @@ func (s *Server) IssueClient(accountID, login string) (*pki.Issued, error) {
 	now := time.Now()
 	if err := s.store.RecordCertificate(store.Certificate{
 		Serial:    issued.Serial,
-		Account:   accountID,
+		Project:   projectID,
 		Login:     login,
 		IssuedAt:  now.UTC().Format(time.RFC3339),
 		ExpiresAt: issued.ExpiresAt.UTC().Format(time.RFC3339),
@@ -529,26 +635,26 @@ func (s *Server) IssueClient(accountID, login string) (*pki.Issued, error) {
 	return issued, nil
 }
 
-// issueCertificate trades a token for a client certificate.
+// issueCertificate trades the project for a client certificate.
 //
-// This is the handshake before the handshake: the token never travels to
-// the gateway. The client presents it to the platform once, gets a
-// certificate that says which account it is, and the gateway trusts that
+// This is the handshake before the handshake: the private key never
+// travels to the gateway. The client asks the platform once, gets a
+// certificate that says which project it is, and the gateway trusts that
 // certificate because the platform signed it — and because this platform
 // still has it on the list of certificates it vouches for.
-func (s *Server) issueCertificate(w http.ResponseWriter, r *http.Request) {
-	token, ok := s.requireToken(w, r)
+func (s *Server) issueCertificate(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+	if project.ID != id {
+		writeError(r, w, http.StatusForbidden, api.CodeInvalidSignature,
+			"the request names another project")
 		return
 	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
-	issued, err := s.IssueClient(user.ID, user.Login)
+	issued, err := s.IssueClient(project.ID, project.Login)
 	if err != nil {
 		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
 		return
@@ -569,24 +675,24 @@ func (s *Server) issueCertificate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// revokeCertificates revokes every certificate the account still holds.
+// revokeCertificates revokes every certificate the project still holds.
 //
-// It is what logging out calls. The certificates themselves stay valid
-// until their expiry as far as TLS is concerned, so the gateway asks the
-// record — which is why revocation reaches the gateway at all.
-func (s *Server) revokeCertificates(w http.ResponseWriter, r *http.Request) {
-	token, ok := s.requireToken(w, r)
+// It is what forgetting a project calls. The certificates themselves stay
+// valid until their expiry as far as TLS is concerned, so the gateway asks
+// the record — which is why revocation reaches the gateway at all.
+func (s *Server) revokeCertificates(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
+	if project.ID != id {
+		writeError(r, w, http.StatusForbidden, api.CodeInvalidSignature,
+			"the request names another project")
 		return
 	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
-	revoked, err := s.store.RevokeCertificates(user.ID)
+	revoked, err := s.store.RevokeCertificates(project.ID)
 	if err != nil {
 		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
 		return
@@ -594,20 +700,15 @@ func (s *Server) revokeCertificates(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": revoked})
 }
 
-// listBoxes answers with the boxes the token owns.
+// listBoxes answers with the boxes the project owns.
 func (s *Server) listBoxes(w http.ResponseWriter, r *http.Request) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	boxes, err := backend.ListBoxes(r.Context())
 	if err != nil {
 		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
@@ -619,22 +720,17 @@ func (s *Server) listBoxes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"boxes": boxes})
 }
 
-// createBox creates a box owned by the token.
+// createBox creates a box owned by the project.
 //
 // The body may name a fleet, which only an administrator may do. Without a
 // name the platform picks the newest fleet the caller may use — and an
 // ordinary account is not told that fleets exist at all.
 func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
 	// The request names the box and nothing else. There is no fleet
 	// field: the platform picks the fleet, so there is nothing for the
@@ -660,7 +756,7 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	box, err := backend.CreateBox(r.Context(), body.Name)
 	if err != nil {
 		writeFault(r, w, err)
@@ -693,7 +789,7 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 	// The state is the machine's to say, and the machine may have
 	// answered already: the box is asked for, and the answer comes
 	// back on the control channel.
-	view, found := s.store.BoxByOwner(user.ID, box.Name)
+	view, found := s.store.BoxByOwner(project.ID, box.Name)
 	if found {
 		box.State = view.State
 	}
@@ -703,16 +799,11 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 
 // deleteBox deletes a box the caller may delete.
 func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, name string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
 	name, err := url.PathUnescape(name)
 	if err != nil {
@@ -720,7 +811,7 @@ func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, name string) 
 		return
 	}
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	box, publishes, err := backend.DeleteBox(r.Context(), name)
 	if err != nil {
 		writeFault(r, w, err)
@@ -747,18 +838,13 @@ func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, name string) 
 // the box is, the events say how it got there. They are the owner's, so
 // a box that is not yours is not there.
 func (s *Server) listBoxEvents(w http.ResponseWriter, r *http.Request, name string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
-	box, found := s.store.BoxByOwner(user.ID, name)
+	box, found := s.store.BoxByOwner(project.ID, name)
 	if !found {
 		writeError(r, w, http.StatusNotFound, "box_not_found",
 			fmt.Sprintf("box %q does not exist", name))
@@ -785,18 +871,13 @@ func (s *Server) listBoxEvents(w http.ResponseWriter, r *http.Request, name stri
 // somebody is connected to is a box that stays awake, so the list is what
 // the keeper looks at before it puts a box to sleep.
 func (s *Server) listBoxConnections(w http.ResponseWriter, r *http.Request, name string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
-	box, found := s.store.BoxByOwner(user.ID, name)
+	box, found := s.store.BoxByOwner(project.ID, name)
 	if !found {
 		writeError(r, w, http.StatusNotFound, "box_not_found",
 			fmt.Sprintf("box %q does not exist", name))
@@ -810,7 +891,7 @@ func (s *Server) listBoxConnections(w http.ResponseWriter, r *http.Request, name
 			Box:     c.Box,
 			BoxName: c.BoxName,
 			Publish: c.Publish,
-			Account: c.Account,
+			Project: c.Project,
 			Client:  c.Client,
 			Since:   c.Since,
 		})
@@ -842,18 +923,13 @@ func eventLimit(r *http.Request) (int, error) {
 
 // listFleets answers with the fleets the caller can see.
 func (s *Server) listFleets(w http.ResponseWriter, r *http.Request) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	fleets, err := backend.ListFleets(r.Context())
 	if err != nil {
 		writeFault(r, w, err)
@@ -865,18 +941,13 @@ func (s *Server) listFleets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"fleets": fleets})
 }
 
-// createFleet creates a fleet owned by the token.
+// createFleet creates a fleet the project administers.
 func (s *Server) createFleet(w http.ResponseWriter, r *http.Request) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
 	var body struct {
 		Name string `json:"name"`
@@ -898,7 +969,7 @@ func (s *Server) createFleet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	fleet, err := backend.CreateFleet(r.Context(), body.Name, body.FleetSettings)
 	if err != nil {
 		writeFault(r, w, err)
@@ -909,18 +980,13 @@ func (s *Server) createFleet(w http.ResponseWriter, r *http.Request) {
 
 // deleteFleet deletes a fleet.
 func (s *Server) deleteFleet(w http.ResponseWriter, r *http.Request, name string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	if err := backend.DeleteFleet(r.Context(), name); err != nil {
 		writeFault(r, w, err)
 		return
@@ -930,18 +996,13 @@ func (s *Server) deleteFleet(w http.ResponseWriter, r *http.Request, name string
 
 // getFleet answers with one fleet.
 func (s *Server) getFleet(w http.ResponseWriter, r *http.Request, name string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	fleet, err := backend.GetFleet(r.Context(), name)
 	if err != nil {
 		writeFault(r, w, err)
@@ -956,16 +1017,11 @@ func (s *Server) getFleet(w http.ResponseWriter, r *http.Request, name string) {
 // property of the fleet, not a membership, so this is a PATCH on the fleet
 // itself — there is no `join` verb.
 func (s *Server) updateFleet(w http.ResponseWriter, r *http.Request, name string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
 	var body struct {
 		Public *bool `json:"public"`
@@ -984,7 +1040,7 @@ func (s *Server) updateFleet(w http.ResponseWriter, r *http.Request, name string
 		return
 	}
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	fleet, err := backend.SetFleetPublic(r.Context(), name, *body.Public)
 	if err != nil {
 		writeFault(r, w, err)
@@ -995,18 +1051,13 @@ func (s *Server) updateFleet(w http.ResponseWriter, r *http.Request, name string
 
 // listMembers answers with the accounts on a fleet's member list.
 func (s *Server) listMembers(w http.ResponseWriter, r *http.Request, name string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	members, err := backend.ListMembers(r.Context(), name)
 	if err != nil {
 		writeFault(r, w, err)
@@ -1023,19 +1074,14 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request, name string
 // An empty account means the caller. That is how `tnt fleet join` is
 // spelled in the API: a member of the collection, not a verb.
 func (s *Server) addMember(w http.ResponseWriter, r *http.Request, name string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
 	var body struct {
-		Account string `json:"account"`
+		Project string `json:"project"`
 	}
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -1049,8 +1095,8 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request, name string) 
 		}
 	}
 
-	backend := store.NewBackend(s.store, token)
-	fleet, err := backend.AddMember(r.Context(), name, body.Account)
+	backend := store.NewBackend(s.store, project.ID)
+	fleet, err := backend.AddMember(r.Context(), name, body.Project)
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -1060,18 +1106,13 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request, name string) 
 
 // removeMember takes an account off a fleet's member list.
 func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, name, account string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	if err := backend.RemoveMember(r.Context(), name, account); err != nil {
 		writeFault(r, w, err)
 		return
@@ -1084,18 +1125,13 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, name, acco
 // The machine is named by id: the id is its identity, and two machines may
 // report the same host name.
 func (s *Server) removeNode(w http.ResponseWriter, r *http.Request, fleet, nodeID string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	if err := backend.RemoveNode(r.Context(), fleet, nodeID); err != nil {
 		writeFault(r, w, err)
 		return
@@ -1105,18 +1141,13 @@ func (s *Server) removeNode(w http.ResponseWriter, r *http.Request, fleet, nodeI
 
 // listNodes answers with the machines serving a fleet.
 func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, name string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	nodes, err := backend.ListNodes(r.Context(), name)
 	if err != nil {
 		writeFault(r, w, err)
@@ -1130,16 +1161,11 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, name string) 
 
 // registerNode registers the calling machine as a node of a fleet.
 func (s *Server) registerNode(w http.ResponseWriter, r *http.Request, name string) {
-	token, ok := s.requireToken(w, r)
+	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
-	user, found := s.store.UserByToken(token)
-	if !found {
-		writeError(r, w, http.StatusUnauthorized, "invalid_token", "the token was rejected by the platform")
-		return
-	}
-	noteUser(r, user.Login)
+	noteProject(r, project)
 
 	var body struct {
 		Host string `json:"host"`
@@ -1165,38 +1191,13 @@ func (s *Server) registerNode(w http.ResponseWriter, r *http.Request, name strin
 		return
 	}
 
-	backend := store.NewBackend(s.store, token)
+	backend := store.NewBackend(s.store, project.ID)
 	node, err := backend.RegisterNode(r.Context(), name, body.Host, body.SharedFS)
 	if err != nil {
 		writeFault(r, w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, node)
-}
-
-// requireToken pulls the token out of the Authorization header.
-//
-// It answers 401 itself when there is no token, and reports whether the
-// caller may continue.
-func (s *Server) requireToken(w http.ResponseWriter, r *http.Request) (string, bool) {
-	auth := r.Header.Get("Authorization")
-	if auth == "" {
-		writeError(r, w, http.StatusUnauthorized, "unauthenticated", "a bearer token is required")
-		return "", false
-	}
-
-	const prefix = "Bearer "
-	if !strings.HasPrefix(auth, prefix) {
-		writeError(r, w, http.StatusUnauthorized, "unauthenticated", "the authorization header must be a bearer token")
-		return "", false
-	}
-
-	token := strings.TrimSpace(strings.TrimPrefix(auth, prefix))
-	if token == "" {
-		writeError(r, w, http.StatusUnauthorized, "unauthenticated", "the bearer token is empty")
-		return "", false
-	}
-	return token, true
 }
 
 // Listen opens the listener for the API.
@@ -1277,6 +1278,24 @@ func writeFault(r *http.Request, w http.ResponseWriter, err error) {
 		return
 	}
 	writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+}
+
+// decodeBody reads a request's JSON body.
+//
+// The body is read through requestBody, so the signature — which is made
+// over the body — is checked against the same bytes the handler sees.
+func decodeBody(r *http.Request, out any) error {
+	raw, err := requestBody(r)
+	if err != nil {
+		return err
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("the request body is not valid JSON: %w", err)
+	}
+	return nil
 }
 
 // writeError writes an error in the platform's envelope.

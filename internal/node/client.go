@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/sandbox"
+	"tnthub.com/tnt/internal/sign"
 )
 
 // reconnectWait is how long the machine waits before dialling again.
@@ -57,8 +59,13 @@ type Client struct {
 	// URL is the control channel's URL.
 	URL string
 
-	// Token authenticates the machine.
-	Token string
+	// Project is the id of the project the machine speaks for.
+	Project string
+
+	// Key signs the machine's handshake. The private key never leaves
+	// the machine: the platform checks the signature against the public
+	// key it keeps for the project.
+	Key *sign.Keypair
 
 	// Publisher opens the tunnels the platform asks for.
 	Publisher *Publisher
@@ -158,7 +165,21 @@ func (c *Client) Run(ctx context.Context) error {
 // session holds one control connection.
 func (c *Client) session(ctx context.Context) error {
 	header := http.Header{}
-	header.Set("Authorization", "Bearer "+c.Token)
+
+	// The handshake is signed like any other request: the machine
+	// proves which project it speaks for, and the private key never
+	// goes onto the wire.
+	if c.Key != nil && c.Project != "" {
+		path, err := controlPath(c.URL)
+		if err != nil {
+			return err
+		}
+		sig, err := sign.Sign(*c.Key, c.Project, http.MethodGet, path, nil)
+		if err != nil {
+			return fmt.Errorf("sign the handshake: %w", err)
+		}
+		header.Set("Authorization", sig.Header())
+	}
 
 	dial := c.Dial
 	if dial == nil {
@@ -640,4 +661,20 @@ func defaultDial(ctx context.Context, url string, header http.Header) (*websocke
 		return nil, resp, fmt.Errorf("connect to the control channel %s: %w", url, err)
 	}
 	return conn, resp, nil
+}
+
+// controlPath is the path of the control connection.
+//
+// It is what the handshake is signed over: the path as it goes on the
+// wire, exactly as the platform reads it off the request line.
+func controlPath(rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", fmt.Errorf("the control URL %q is not a URL: %w", rawURL, err)
+	}
+	path := u.EscapedPath()
+	if u.RawQuery != "" {
+		path += "?" + u.RawQuery
+	}
+	return path, nil
 }

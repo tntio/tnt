@@ -32,7 +32,7 @@ import (
 //
 // **Who is asking.** The machine presents the client certificate the
 // platform issued for its account, so the gateway knows which account is
-// publishing. The token never travels to the gateway.
+// publishing. The private key never travels to the gateway.
 const (
 	// ProtocolVersion is the framing version of the machine's link.
 	ProtocolVersion = "TNT/2"

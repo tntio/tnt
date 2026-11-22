@@ -29,11 +29,6 @@ func runService(ctx context.Context, g *globals, args []string, env *Env, group 
 		return ExitUsage
 	}
 
-	if g.hasToken {
-		fmt.Fprintf(env.Stderr, "tnt %s service: --token belongs to `tnt auth login`; service commands use the stored credential\n", group)
-		return ExitUsage
-	}
-
 	action := args[0]
 	rest := args[1:]
 

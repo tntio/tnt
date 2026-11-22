@@ -6,36 +6,44 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"tnthub.com/tnt/internal/sign"
 )
 
-func TestWhoami_带Bearer认证(t *testing.T) {
+func TestCurrentProject_请求带签名(t *testing.T) {
 	var gotAuth, gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		gotPath = r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"id":"u_1","login":"joshua","email":"joshua@example.com"}`))
+		w.Write([]byte(`{"id":"prj_1","name":"web","login":"joshua"}`))
 	}))
 	defer srv.Close()
 
-	c := &Client{Endpoint: srv.URL, Token: "tok-123"}
-	user, err := c.Whoami(context.Background())
+	key, err := sign.Generate()
 	if err != nil {
-		t.Fatalf("Whoami failed: %v", err)
+		t.Fatalf("generate a key: %v", err)
+	}
+	c := &Client{Endpoint: srv.URL, Project: key.ID(), Key: &key}
+	project, err := c.CurrentProject(context.Background())
+	if err != nil {
+		t.Fatalf("CurrentProject failed: %v", err)
 	}
 
-	if gotAuth != "Bearer tok-123" {
-		t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer tok-123")
+	// The signature says which project, and it is the one the client
+	// says it is.
+	if !strings.HasPrefix(gotAuth, sign.Scheme+" Credential="+key.ID()) {
+		t.Errorf("Authorization = %q, want a signature for %q", gotAuth, key.ID())
 	}
-	if gotPath != pathWhoami {
-		t.Errorf("path = %q, want %q", gotPath, pathWhoami)
+	if gotPath != pathCurrentProject {
+		t.Errorf("path = %q, want %q", gotPath, pathCurrentProject)
 	}
-	if user.Login != "joshua" {
-		t.Errorf("Login = %q, want %q", user.Login, "joshua")
+	if project.Login != "joshua" {
+		t.Errorf("Login = %q, want %q", project.Login, "joshua")
 	}
 }
 
-func TestWhoami_没Token时不发认证头(t *testing.T) {
+func TestCurrentProject_没有钥匙时不发认证头(t *testing.T) {
 	var hadAuth bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, hadAuth = r.Header["Authorization"]
@@ -44,23 +52,23 @@ func TestWhoami_没Token时不发认证头(t *testing.T) {
 	defer srv.Close()
 
 	c := &Client{Endpoint: srv.URL}
-	if _, err := c.Whoami(context.Background()); err != nil {
-		t.Fatalf("Whoami failed: %v", err)
+	if _, err := c.CurrentProject(context.Background()); err != nil {
+		t.Fatalf("CurrentProject failed: %v", err)
 	}
 	if hadAuth {
-		t.Error("no token should mean no Authorization header")
+		t.Error("a client without a key should send no Authorization header")
 	}
 }
 
-func TestWhoami_解析错误信封(t *testing.T) {
+func TestCurrentProject_解析错误信封(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
-		w.Write([]byte(`{"error":{"code":"invalid_token","message":"token rejected","request_id":"req_2f8a41"}}`))
+		w.Write([]byte(`{"error":{"code":"invalid_signature","message":"signature rejected","request_id":"req_2f8a41"}}`))
 	}))
 	defer srv.Close()
 
-	c := &Client{Endpoint: srv.URL, Token: "bad"}
-	_, err := c.Whoami(context.Background())
+	c := &Client{Endpoint: srv.URL}
+	_, err := c.CurrentProject(context.Background())
 	if err == nil {
 		t.Fatal("expected an error")
 	}
@@ -72,8 +80,8 @@ func TestWhoami_解析错误信封(t *testing.T) {
 	if apiErr.Status != 401 {
 		t.Errorf("Status = %d, want 401", apiErr.Status)
 	}
-	if apiErr.Code != "invalid_token" {
-		t.Errorf("Code = %q, want %q", apiErr.Code, "invalid_token")
+	if apiErr.Code != "invalid_signature" {
+		t.Errorf("Code = %q, want %q", apiErr.Code, "invalid_signature")
 	}
 	if apiErr.RequestID != "req_2f8a41" {
 		t.Errorf("RequestID = %q, want %q", apiErr.RequestID, "req_2f8a41")
@@ -83,7 +91,7 @@ func TestWhoami_解析错误信封(t *testing.T) {
 	}
 }
 
-func TestWhoami_信封解不开时保留状态码(t *testing.T) {
+func TestCurrentProject_信封解不开时保留状态码(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 		w.Write([]byte(`upstream is down`))
@@ -91,7 +99,7 @@ func TestWhoami_信封解不开时保留状态码(t *testing.T) {
 	defer srv.Close()
 
 	c := &Client{Endpoint: srv.URL}
-	_, err := c.Whoami(context.Background())
+	_, err := c.CurrentProject(context.Background())
 	if err == nil {
 		t.Fatal("expected an error")
 	}
@@ -107,7 +115,7 @@ func TestWhoami_信封解不开时保留状态码(t *testing.T) {
 	}
 }
 
-func TestWhoami_HTML错误页不进消息(t *testing.T) {
+func TestCurrentProject_HTML错误页不进消息(t *testing.T) {
 	// A proxy or a misrouted request answers with an HTML error page.
 	// Dumping that into the CLI output buries the actual problem, so it
 	// is dropped and only the status is reported.
@@ -118,7 +126,7 @@ func TestWhoami_HTML错误页不进消息(t *testing.T) {
 	defer srv.Close()
 
 	c := &Client{Endpoint: srv.URL}
-	_, err := c.Whoami(context.Background())
+	_, err := c.CurrentProject(context.Background())
 	if err == nil {
 		t.Fatal("expected an error")
 	}
@@ -134,44 +142,48 @@ func TestWhoami_HTML错误页不进消息(t *testing.T) {
 	}
 }
 
-func TestCreateToken(t *testing.T) {
+func TestCreateProject(t *testing.T) {
 	var gotMethod, gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method
 		gotPath = r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"token":"tok_new","user":{"id":"u_9","login":"newuser"}}`))
+		w.Write([]byte(`{"id":"prj_9","name":"web","login":"newuser"}`))
 	}))
 	defer srv.Close()
 
-	c := &Client{Endpoint: srv.URL}
-	tok, err := c.CreateToken(context.Background())
+	key, err := sign.Generate()
 	if err != nil {
-		t.Fatalf("CreateToken failed: %v", err)
+		t.Fatalf("generate a key: %v", err)
 	}
-	if tok.Token != "tok_new" {
-		t.Errorf("Token = %q, want %q", tok.Token, "tok_new")
+	c := &Client{Endpoint: srv.URL}
+	project, err := c.CreateProject(context.Background(), "web", key.PublicKeyBase64())
+	if err != nil {
+		t.Fatalf("CreateProject failed: %v", err)
 	}
-	if tok.User.Login != "newuser" {
-		t.Errorf("User.Login = %q, want %q", tok.User.Login, "newuser")
+	if project.ID != "prj_9" {
+		t.Errorf("ID = %q, want %q", project.ID, "prj_9")
+	}
+	if project.Login != "newuser" {
+		t.Errorf("Login = %q, want %q", project.Login, "newuser")
 	}
 	if gotMethod != http.MethodPost {
 		t.Errorf("method = %q, want POST", gotMethod)
 	}
-	if gotPath != pathCreateToken {
-		t.Errorf("path = %q, want %q", gotPath, pathCreateToken)
+	if gotPath != pathProjects {
+		t.Errorf("path = %q, want %q", gotPath, pathProjects)
 	}
 }
 
-func TestCreateToken_空token算失败(t *testing.T) {
+func TestCreateProject_空id算失败(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"token":""}`))
+		w.Write([]byte(`{"id":""}`))
 	}))
 	defer srv.Close()
 
 	c := &Client{Endpoint: srv.URL}
-	if _, err := c.CreateToken(context.Background()); err == nil {
-		t.Fatal("expected an error for an empty token")
+	if _, err := c.CreateProject(context.Background(), "web", "key"); err == nil {
+		t.Fatal("expected an error for an empty id")
 	}
 }
 
@@ -189,7 +201,7 @@ func TestCreateBox(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := &Client{Endpoint: srv.URL, Token: "tok-123"}
+	c := signedClient(srv.URL)
 	box, err := c.CreateBox(context.Background(), "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
@@ -201,8 +213,8 @@ func TestCreateBox(t *testing.T) {
 	if gotPath != pathCreateBox {
 		t.Errorf("path = %q, want %q", gotPath, pathCreateBox)
 	}
-	if gotAuth != "Bearer tok-123" {
-		t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer tok-123")
+	if !strings.HasPrefix(gotAuth, sign.Scheme+" ") {
+		t.Errorf("Authorization = %q, want a signature", gotAuth)
 	}
 	if !strings.Contains(gotBody, `"name":"web"`) {
 		t.Errorf("body = %q, want it to carry the name", gotBody)
@@ -223,7 +235,7 @@ func TestListBoxes(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := &Client{Endpoint: srv.URL, Token: "tok-123"}
+	c := signedClient(srv.URL)
 	boxes, err := c.ListBoxes(context.Background())
 	if err != nil {
 		t.Fatalf("ListBoxes failed: %v", err)
@@ -235,8 +247,8 @@ func TestListBoxes(t *testing.T) {
 	if gotPath != pathListBoxes {
 		t.Errorf("path = %q, want %q", gotPath, pathListBoxes)
 	}
-	if gotAuth != "Bearer tok-123" {
-		t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer tok-123")
+	if !strings.HasPrefix(gotAuth, sign.Scheme+" ") {
+		t.Errorf("Authorization = %q, want a signature", gotAuth)
 	}
 	if len(boxes) != 1 {
 		t.Fatalf("got %d boxes, want 1", len(boxes))
@@ -284,4 +296,14 @@ func TestListBoxes_接受多种响应形状(t *testing.T) {
 			}
 		})
 	}
+}
+
+// signedClient returns a client that signs its requests, the way the real
+// one does.
+func signedClient(endpoint string) *Client {
+	key, err := sign.Generate()
+	if err != nil {
+		panic(err)
+	}
+	return &Client{Endpoint: endpoint, Project: key.ID(), Key: &key}
 }

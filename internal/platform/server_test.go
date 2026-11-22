@@ -3,12 +3,15 @@ package platform
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"tnthub.com/tnt/internal/api"
+	"tnthub.com/tnt/internal/sign"
 	"tnthub.com/tnt/internal/store"
 )
 
@@ -20,7 +23,10 @@ func newTestServer(t *testing.T) (*Server, *store.Store) {
 }
 
 // do runs a request against the server and decodes the JSON response.
-func do(t *testing.T, s *Server, method, path, token string, body string) (int, map[string]any) {
+//
+// The request is signed when a project is named: that is how a client
+// asks the platform for anything.
+func do(t *testing.T, s *Server, method, path, project string, body string) (int, map[string]any) {
 	t.Helper()
 
 	var rdr *strings.Reader
@@ -31,8 +37,13 @@ func do(t *testing.T, s *Server, method, path, token string, body string) (int, 
 	}
 
 	req := httptest.NewRequest(method, path, rdr)
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	if project != "" {
+		p := loadTestProject(t, s.store.Path(), project)
+		sig, err := sign.Sign(p.key, p.id, method, path, []byte(body))
+		if err != nil {
+			t.Fatalf("sign the request: %v", err)
+		}
+		req.Header.Set("Authorization", sig.Header())
 	}
 
 	rec := httptest.NewRecorder()
@@ -47,18 +58,36 @@ func do(t *testing.T, s *Server, method, path, token string, body string) (int, 
 	return rec.Code, out
 }
 
-// newToken issues a token through the server.
-func newToken(t *testing.T, s *Server) string {
+// projectCount names the projects the tests make, so that two of them
+// are never the same project.
+var projectCount int
+
+// newProject makes a project through the server and returns its name.
+//
+// The tests speak about projects by name; the name is what the helper
+// looks up when it signs a request.
+func newProject(t *testing.T, s *Server) string {
 	t.Helper()
-	code, out := do(t, s, http.MethodPost, "/api/v1/auth/tokens", "", "")
+
+	projectCount++
+	name := fmt.Sprintf("project-%d", projectCount)
+
+	key, err := sign.Generate()
+	if err != nil {
+		t.Fatalf("generate a key: %v", err)
+	}
+	body := `{"name":"` + name + `","public_key":"` + key.PublicKeyBase64() + `"}`
+	code, out := do(t, s, http.MethodPost, "/api/v1/projects", "", body)
 	if code != http.StatusCreated {
-		t.Fatalf("create token: status = %d, want 201\nbody: %v", code, out)
+		t.Fatalf("create project: status = %d, want 201\nbody: %v", code, out)
 	}
-	token, _ := out["token"].(string)
-	if token == "" {
-		t.Fatalf("create token: no token in %v", out)
+	id, _ := out["id"].(string)
+	if id == "" {
+		t.Fatalf("create project: no id in %v", out)
 	}
-	return token
+	login, _ := out["login"].(string)
+	saveTestProject(t, s.store.Path(), name, testProject{id: id, login: login, key: key})
+	return name
 }
 
 // newFleet creates a fleet owned by the token and returns its name.
@@ -79,30 +108,36 @@ func newFleet(t *testing.T, s *Server, token, name string) string {
 	return name
 }
 
-func TestCreateToken(t *testing.T) {
+func TestCreateProject(t *testing.T) {
 	s, _ := newTestServer(t)
 
-	code, out := do(t, s, http.MethodPost, "/api/v1/auth/tokens", "", "")
+	key, err := sign.Generate()
+	if err != nil {
+		t.Fatalf("generate a key: %v", err)
+	}
+	body := `{"name":"web","public_key":"` + key.PublicKeyBase64() + `"}`
+	code, out := do(t, s, http.MethodPost, "/api/v1/projects", "", body)
 	if code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201\nbody: %v", code, out)
 	}
-	if out["token"] == "" {
-		t.Error("no token in the response")
+	if out["id"] == "" {
+		t.Error("no id in the response")
 	}
-	user, ok := out["user"].(map[string]any)
-	if !ok {
-		t.Fatalf("no user in the response: %v", out)
+	if out["name"] != "web" {
+		t.Errorf("name = %v, want web", out["name"])
 	}
-	if user["login"] == "" {
-		t.Errorf("the user has no login: %v", user)
+	// The id is derived from the key: that is what makes it the
+	// project's identity.
+	if want := sign.IDFor(key.Public); out["id"] != want {
+		t.Errorf("id = %v, want %v", out["id"], want)
 	}
 }
 
-func TestWhoami(t *testing.T) {
+func TestCurrentProject(t *testing.T) {
 	s, _ := newTestServer(t)
-	token := newToken(t, s)
+	project := newProject(t, s)
 
-	code, out := do(t, s, http.MethodGet, "/api/v1/auth/whoami", token, "")
+	code, out := do(t, s, http.MethodGet, "/api/v1/projects/current", project, "")
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want 200\nbody: %v", code, out)
 	}
@@ -114,32 +149,48 @@ func TestWhoami(t *testing.T) {
 	}
 }
 
-func TestWhoami_没有token(t *testing.T) {
+func TestCurrentProject_没有签名(t *testing.T) {
 	s, _ := newTestServer(t)
 
-	code, out := do(t, s, http.MethodGet, "/api/v1/auth/whoami", "", "")
+	code, out := do(t, s, http.MethodGet, "/api/v1/projects/current", "", "")
 	if code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", code)
 	}
-	assertErrorCode(t, out, "unauthenticated")
+	assertErrorCode(t, out, api.CodeInvalidSignature)
 }
 
-func TestWhoami_无效token(t *testing.T) {
+func TestCurrentProject_不认识的签名(t *testing.T) {
 	s, _ := newTestServer(t)
 
-	code, out := do(t, s, http.MethodGet, "/api/v1/auth/whoami", "not-a-real-token", "")
-	if code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401", code)
+	// A signature from a project the platform never saw.
+	key, err := sign.Generate()
+	if err != nil {
+		t.Fatalf("generate a key: %v", err)
 	}
-	assertErrorCode(t, out, "invalid_token")
+	sig, err := sign.Sign(key, key.ID(), http.MethodGet, "/api/v1/projects/current", nil)
+	if err != nil {
+		t.Fatalf("sign the request: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/current", strings.NewReader(""))
+	req.Header.Set("Authorization", sig.Header())
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("the response is not JSON: %v", err)
+	}
+	assertErrorCode(t, out, api.CodeUnknownProject)
 }
 
 func TestWhoami_前缀可选(t *testing.T) {
 	s, _ := newTestServer(t)
-	token := newToken(t, s)
+	token := newProject(t, s)
 
 	// Both the production-shaped endpoint and the short one work.
-	for _, path := range []string{"/api/v1/auth/whoami", "/auth/whoami"} {
+	for _, path := range []string{"/api/v1/projects/current", "/projects/current"} {
 		code, out := do(t, s, http.MethodGet, path, token, "")
 		if code != http.StatusOK {
 			t.Errorf("%s: status = %d, want 200\nbody: %v", path, code, out)
@@ -149,7 +200,7 @@ func TestWhoami_前缀可选(t *testing.T) {
 
 func TestListBoxes(t *testing.T) {
 	s, _ := newTestServer(t)
-	token := newToken(t, s)
+	token := newProject(t, s)
 	newFleet(t, s, token, "test")
 
 	// An empty list is an empty list, not null.
@@ -190,8 +241,8 @@ func TestListBoxes(t *testing.T) {
 
 func TestListBoxes_只列自己的(t *testing.T) {
 	s, _ := newTestServer(t)
-	tokenA := newToken(t, s)
-	tokenB := newToken(t, s)
+	tokenA := newProject(t, s)
+	tokenB := newProject(t, s)
 	newFleet(t, s, tokenA, "test")
 
 	do(t, s, http.MethodPost, "/api/v1/boxes", tokenA, `{"name":"mine"}`)
@@ -202,11 +253,11 @@ func TestListBoxes_只列自己的(t *testing.T) {
 	}
 	boxes, _ := out["boxes"].([]any)
 	if len(boxes) != 0 {
-		t.Errorf("got %d boxes, want 0 — a box belongs to one account", len(boxes))
+		t.Errorf("got %d boxes, want 0 — a box belongs to one project", len(boxes))
 	}
 }
 
-func TestListBoxes_需要token(t *testing.T) {
+func TestListBoxes_需要签名(t *testing.T) {
 	s, _ := newTestServer(t)
 
 	code, _ := do(t, s, http.MethodGet, "/api/v1/boxes", "", "")
@@ -217,7 +268,7 @@ func TestListBoxes_需要token(t *testing.T) {
 
 func TestCreateBox(t *testing.T) {
 	s, _ := newTestServer(t)
-	token := newToken(t, s)
+	token := newProject(t, s)
 	newFleet(t, s, token, "test")
 
 	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
@@ -234,7 +285,7 @@ func TestCreateBox(t *testing.T) {
 
 func TestCreateBox_请求里的机群不算数(t *testing.T) {
 	s, _ := newTestServer(t)
-	token := newToken(t, s)
+	token := newProject(t, s)
 	newFleet(t, s, token, "one")
 	newFleet(t, s, token, "two")
 
@@ -252,7 +303,7 @@ func TestCreateBox_请求里的机群不算数(t *testing.T) {
 
 func TestCreateBox_重名(t *testing.T) {
 	s, _ := newTestServer(t)
-	token := newToken(t, s)
+	token := newProject(t, s)
 	newFleet(t, s, token, "test")
 
 	do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
@@ -266,7 +317,7 @@ func TestCreateBox_重名(t *testing.T) {
 
 func TestCreateBox_缺少名字(t *testing.T) {
 	s, _ := newTestServer(t)
-	token := newToken(t, s)
+	token := newProject(t, s)
 
 	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{}`)
 	if code != http.StatusBadRequest {
@@ -287,7 +338,7 @@ func Test未知路径(t *testing.T) {
 
 func Test方法不对(t *testing.T) {
 	s, _ := newTestServer(t)
-	token := newToken(t, s)
+	token := newProject(t, s)
 
 	code, out := do(t, s, http.MethodDelete, "/api/v1/boxes", token, "")
 	if code != http.StatusNotFound {
@@ -325,9 +376,9 @@ func Test日志记录每个请求(t *testing.T) {
 	var buf bytes.Buffer
 	s.SetLogger(&buf)
 
-	token := newToken(t, s)
-	do(t, s, http.MethodGet, "/api/v1/auth/whoami", token, "")
-	do(t, s, http.MethodGet, "/api/v1/auth/whoami", "bogus", "")
+	project := newProject(t, s)
+	do(t, s, http.MethodGet, "/api/v1/projects/current", project, "")
+	do(t, s, http.MethodGet, "/api/v1/projects/current", "", "")
 	do(t, s, http.MethodGet, "/api/v1/nope", "", "")
 
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
@@ -335,13 +386,13 @@ func Test日志记录每个请求(t *testing.T) {
 		t.Fatalf("got %d log lines, want 4:\n%s", len(lines), buf.String())
 	}
 
-	// The token request is the first line — it is a request too.
-	if !strings.Contains(lines[0], "POST /api/v1/auth/tokens 201") {
-		t.Errorf("line = %q, want the token request", lines[0])
+	// The project request is the first line — it is a request too.
+	if !strings.Contains(lines[0], "POST /api/v1/projects 201") {
+		t.Errorf("line = %q, want the project request", lines[0])
 	}
 
 	// The successful request: who was asking, and what happened.
-	if !strings.Contains(lines[1], "GET /api/v1/auth/whoami") {
+	if !strings.Contains(lines[1], "GET /api/v1/projects/current") {
 		t.Errorf("line = %q, want the method and the path", lines[1])
 	}
 	if !strings.Contains(lines[1], " 200 ") {
@@ -355,7 +406,7 @@ func Test日志记录每个请求(t *testing.T) {
 	if !strings.Contains(lines[2], " 401 ") {
 		t.Errorf("line = %q, want the status 401", lines[2])
 	}
-	if !strings.Contains(lines[2], "err=invalid_token") {
+	if !strings.Contains(lines[2], "err=invalid_signature") {
 		t.Errorf("line = %q, want the error code", lines[2])
 	}
 	if !strings.Contains(lines[2], "user=-") {
@@ -377,7 +428,7 @@ func Test日志里的request_id跟响应里的一致(t *testing.T) {
 
 	// A failing request: the response carries the request id, and the log
 	// line has to carry the same one.
-	code, out := do(t, s, http.MethodGet, "/api/v1/auth/whoami", "bogus", "")
+	code, out := do(t, s, http.MethodGet, "/api/v1/projects/current", "", "")
 	if code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", code)
 	}
@@ -396,8 +447,8 @@ func Test不记日志时也不报错(t *testing.T) {
 	s, _ := newTestServer(t)
 	s.SetLogger(nil)
 
-	token := newToken(t, s)
-	code, _ := do(t, s, http.MethodGet, "/api/v1/auth/whoami", token, "")
+	project := newProject(t, s)
+	code, _ := do(t, s, http.MethodGet, "/api/v1/projects/current", project, "")
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", code)
 	}

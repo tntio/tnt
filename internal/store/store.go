@@ -2,18 +2,19 @@
 //
 // The platform API does not exist yet — https://tnthub.com/api/v1/ answers
 // 404 for every path. Until it does, the platform lives in this package: a
-// local file holding the users and the boxes.
+// local file holding the projects and the boxes.
 //
-// The data lives in one JSON file next to the credential file:
+// The data lives in one JSON file next to the project config:
 //
 //	~/.config/tnt/state.json
 //
 // The rules mirror the platform's, so switching to the real API later does
 // not change any behaviour that is observable from the command line:
 //
-//   - The token identifies the user. The same token is always the same user.
-//   - A new token is a new user.
-//   - A box belongs to the user that created it.
+//   - A project is a key pair. Its public key is what the platform keeps.
+//   - The id of a project is derived from that key, so the same key always
+//     names the same project.
+//   - A box belongs to the project that created it.
 //
 // This package is server side. The client — the tnt command line — talks
 // to the platform over HTTP and never opens the state file itself.
@@ -31,34 +32,41 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"tnthub.com/tnt/internal/api"
+	"tnthub.com/tnt/internal/sign"
 )
 
-// User is a local account.
+// Project is what the platform knows about one project.
 //
-// Only the id is identity. The login is the OS user name captured when the
-// token was first seen, and the email is derived from it; both are display
-// names, and neither is unique. Two tokens opened by the same person are
-// two accounts that share a login and an email — which is what makes a
-// second account possible at all, and why nothing may be keyed by either.
+// A project is a key pair: the public key is what the platform keeps, and
+// the id is derived from it — the same key always names the same project,
+// and nobody may claim an id that belongs to another key.
 //
-// Admin marks the accounts that may run the platform's administrative
+// The name is what a person calls the project. The login is the OS user
+// name of whoever created it: a display name, nothing more, and it is not
+// unique.
+//
+// Admin marks the projects that may run the platform's administrative
 // commands — the fleet ones. An administrator is appointed by editing the
 // state file, which is what an operator will do in the database it will
 // become.
-type User struct {
-	// ID is the account's identity, derived from the token.
+type Project struct {
+	// ID is the project's identity, derived from its public key.
 	ID string `json:"id"`
-	// Login is the display name: the OS user name at first use.
+	// Name is what the project is called.
+	Name string `json:"name"`
+	// Login is the OS user name of whoever created it.
 	Login string `json:"login"`
-	// Email is the display address, `<login>@tnthub.local`.
-	Email string `json:"email"`
-	// Token is the credential that names the account.
-	Token string `json:"token"`
-	// Admin says whether the account is an administrator. The field is
+	// PublicKey is the project's public key, in base64url. The private
+	// half never comes here.
+	PublicKey string `json:"public_key"`
+	// Admin says whether the project is an administrator. The field is
 	// always written, so an operator can see it and flip it.
 	Admin bool `json:"admin"`
+	// CreatedAt is when the project was created.
+	CreatedAt string `json:"created_at"`
 }
 
 // Box is a local sandbox record.
@@ -102,10 +110,10 @@ type Box struct {
 // to put an account on its allow list — so every field has a plain,
 // readable name.
 type state struct {
-	Users  []User  `json:"users"`
-	Boxes  []Box   `json:"boxes"`
-	Fleets []Fleet `json:"fleets"`
-	Nodes  []Node  `json:"nodes"`
+	Projects []Project `json:"projects"`
+	Boxes    []Box     `json:"boxes"`
+	Fleets   []Fleet   `json:"fleets"`
+	Nodes    []Node    `json:"nodes"`
 	// Publishes are the open ways into the boxes. A publish is a name
 	// the gateway resolves back to a box and a port.
 	Publishes []Publish `json:"publishes"`
@@ -230,8 +238,8 @@ func (s *Store) saveConnections() error {
 func (s *Store) writeLocked() error {
 	// Keep the lists as [] rather than null — an empty list reads better
 	// in a file someone might open and edit.
-	if s.data.Users == nil {
-		s.data.Users = []User{}
+	if s.data.Projects == nil {
+		s.data.Projects = []Project{}
 	}
 	if s.data.Boxes == nil {
 		s.data.Boxes = []Box{}
@@ -274,62 +282,214 @@ func (s *Store) writeLocked() error {
 // Backend adapts the store to what the CLI needs from the platform.
 type Backend struct {
 	store *Store
-	token string
+	// project is the id of the project the caller speaks for. It is
+	// known: the platform checked the signature before it got here.
+	project string
 }
 
-// NewBackend returns a backend bound to a token.
-func NewBackend(store *Store, token string) *Backend {
-	return &Backend{store: store, token: token}
+// NewBackend returns a backend bound to a project.
+func NewBackend(store *Store, project string) *Backend {
+	return &Backend{store: store, project: project}
 }
 
-// ErrUnauthorized is returned when the token does not belong to anyone.
-var ErrUnauthorized = errors.New("invalid token")
+// ErrUnauthorized is returned when the caller does not name a project.
+var ErrUnauthorized = errors.New("unknown project")
 
-// Whoami resolves the user behind a token.
+// CurrentProject returns the project the caller speaks for.
 //
-// A token that has never been seen becomes a new local user, so that
-// `tnt auth login --token whatever` works the way the platform will make
-// it work: the token decides who you are.
-func (b *Backend) Whoami(ctx context.Context) (*api.User, error) {
+// The caller is known: the platform checked the signature before it got
+// here. What is left is to say what that project is called and whether it
+// is an administrator.
+func (b *Backend) CurrentProject(ctx context.Context) (*api.Project, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	u, err := b.store.userForToken(b.token)
+	p, err := b.store.projectByID(b.project)
 	if err != nil {
 		return nil, err
 	}
-	if err := b.store.save(); err != nil {
-		return nil, err
-	}
-	return &api.User{ID: u.ID, Login: u.Login, Email: u.Email, Admin: u.Admin}, nil
+	return &api.Project{
+		ID:        p.ID,
+		Name:      p.Name,
+		Login:     p.Login,
+		PublicKey: p.PublicKey,
+		Admin:     p.Admin,
+	}, nil
 }
 
-// CreateToken issues a new token, which means a new user.
-func (b *Backend) CreateToken(ctx context.Context) (*api.Token, error) {
+// CreateProject registers a project.
+//
+// The public key is the whole credential: the platform keeps it and
+// nothing else, and the id is derived from it — the same key always names
+// the same project.
+//
+// The first project on an empty platform is its administrator: somebody
+// has to be able to create the fleets, and an empty platform appoints
+// nobody. After that, administrators are appointed by editing the file.
+func (b *Backend) CreateProject(ctx context.Context, name, publicKey, id string) (*api.Project, error) {
+	p, err := b.store.CreateProject(ctx, name, publicKey, id)
+	if err != nil {
+		return nil, err
+	}
+	return &api.Project{
+		ID:        p.ID,
+		Name:      p.Name,
+		Login:     p.Login,
+		PublicKey: p.PublicKey,
+		Admin:     p.Admin,
+	}, nil
+}
+
+// EnsureProject makes a project with a fresh key, if the store does not
+// have one with that name already.
+//
+// The platform creates projects through the API; this is the same thing
+// without the HTTP round trip, for the callers that only need an
+// identity to work with.
+func (s *Store) EnsureProject(name string) (Project, error) {
+	s.mu.Lock()
+	s.reloadLocked()
+	for _, p := range s.data.Projects {
+		if p.Name == name {
+			s.mu.Unlock()
+			return p, nil
+		}
+	}
+	s.mu.Unlock()
+
+	key, err := sign.Generate()
+	if err != nil {
+		return Project{}, fmt.Errorf("generate a key: %w", err)
+	}
+	return s.CreateProject(context.Background(), name, key.PublicKeyBase64(), "")
+}
+
+// CreateProject registers a project in the store.
+//
+// It is the store's half of the platform's project creation: the public
+// key comes in, the project goes into the records, and the id is derived
+// from the key.
+func (s *Store) CreateProject(ctx context.Context, name, publicKey, id string) (Project, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadLocked()
+
+	// The id is a promise about the key: it is derived from it. A
+	// project that claims another project's id is refused — that is the
+	// whole point of deriving it.
+	want, err := sign.IDForBase64(publicKey)
+	if err != nil {
+		return Project{}, api.NewFault(400, api.CodeBadRequest,
+			"the public key is not a key: %v", err)
+	}
+	if id == "" {
+		id = want
+	}
+	if id != want {
+		return Project{}, api.NewFault(400, api.CodeBadRequest,
+			"the project id %q does not match its key — this key names %q", id, want)
+	}
+	for _, existing := range s.data.Projects {
+		if existing.ID == id {
+			return Project{}, api.NewFault(409, api.CodeProjectExists,
+				"the project %q is already there", id)
+		}
+	}
+
+	p := Project{
+		ID:        id,
+		Name:      name,
+		Login:     CurrentUserName(),
+		PublicKey: publicKey,
+		Admin:     len(s.data.Projects) == 0,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	s.data.Projects = append(s.data.Projects, p)
+
+	if err := s.save(); err != nil {
+		return Project{}, err
+	}
+	return p, nil
+}
+
+// RotateProjectKey replaces the project's public key.
+//
+// The id stays: it is the project's name in the platform's records, and
+// the boxes it owns still belong to it. What goes away is the old key —
+// whoever held it can no longer sign anything, which is the point.
+//
+// The caller signs this request with the old key, so only the holder of
+// the key may replace it.
+func (b *Backend) RotateProjectKey(ctx context.Context, publicKey string) (*api.Project, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	token, err := randomToken()
+	p, err := b.store.projectByID(b.project)
 	if err != nil {
 		return nil, err
 	}
-
-	u, err := b.store.newUser(token)
-	if err != nil {
-		return nil, err
+	if _, err := sign.IDForBase64(publicKey); err != nil {
+		return nil, api.NewFault(400, api.CodeBadRequest,
+			"the public key is not a key: %v", err)
 	}
-	b.store.data.Users = append(b.store.data.Users, u)
+	for i := range b.store.data.Projects {
+		if b.store.data.Projects[i].ID == p.ID {
+			b.store.data.Projects[i].PublicKey = publicKey
+		}
+	}
 
 	if err := b.store.save(); err != nil {
 		return nil, err
 	}
-
-	return &api.Token{
-		Token: token,
-		User:  api.User{ID: u.ID, Login: u.Login, Email: u.Email, Admin: u.Admin},
+	return &api.Project{
+		ID:        p.ID,
+		Name:      p.Name,
+		Login:     p.Login,
+		PublicKey: publicKey,
+		Admin:     p.Admin,
 	}, nil
+}
+
+// DeleteProject removes a project.
+//
+// A project that still holds boxes is not deleted: the boxes would lose
+// their owner, and the machines carrying them would keep running
+// something nobody may reach. Delete the boxes first.
+func (b *Backend) DeleteProject(ctx context.Context) error {
+	b.store.mu.Lock()
+	defer b.store.mu.Unlock()
+	b.store.reloadLocked()
+
+	p, err := b.store.projectByID(b.project)
+	if err != nil {
+		return err
+	}
+	if n := b.store.countProjectBoxes(p.ID); n > 0 {
+		return api.NewFault(409, api.CodeProjectNotEmpty,
+			"the project %q still holds %d box(es) — delete them first", p.Name, n)
+	}
+
+	kept := b.store.data.Projects[:0]
+	for _, existing := range b.store.data.Projects {
+		if existing.ID != p.ID {
+			kept = append(kept, existing)
+		}
+	}
+	b.store.data.Projects = kept
+
+	// The certificates the project got are bearer credentials: they have
+	// to go with it.
+	keptCerts := b.store.data.Certificates[:0]
+	for _, c := range b.store.data.Certificates {
+		if c.Project != p.ID {
+			keptCerts = append(keptCerts, c)
+		}
+	}
+	b.store.data.Certificates = keptCerts
+
+	return b.store.save()
 }
 
 // CreateBox creates a sandbox owned by the current user.
@@ -350,7 +510,7 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	owner, err := b.store.userForToken(b.token)
+	owner, err := b.store.projectByID(b.project)
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +581,7 @@ func (b *Backend) DeleteBox(ctx context.Context, name string) (Box, []Publish, e
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	owner, err := b.store.userForToken(b.token)
+	owner, err := b.store.projectByID(b.project)
 	if err != nil {
 		return Box{}, nil, err
 	}
@@ -493,7 +653,7 @@ func (b *Backend) ListBoxes(ctx context.Context) ([]api.Box, error) {
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
 
-	owner, err := b.store.userForToken(b.token)
+	owner, err := b.store.projectByID(b.project)
 	if err != nil {
 		return nil, err
 	}
@@ -538,86 +698,56 @@ func (s *Store) AllBoxes() []Box {
 	return boxes
 }
 
-// userForToken returns the user for a token, creating one if needed.
-//
-// The caller must hold the lock.
-func (s *Store) userForToken(token string) (User, error) {
-	for _, u := range s.data.Users {
-		if u.Token == token {
-			return u, nil
+// countProjectBoxes counts the boxes a project owns.
+func (s *Store) countProjectBoxes(ownerID string) int {
+	n := 0
+	for _, box := range s.data.Boxes {
+		if box.Owner == ownerID {
+			n++
 		}
 	}
-	u, err := s.newUser(token)
-	if err != nil {
-		return User{}, err
+	return n
+}
+
+// projectByID returns the project with that id.
+//
+// The caller must hold the lock. A project that is not there is a fault:
+// the signature was checked before, so the caller named a project that
+// does not exist.
+func (s *Store) projectByID(id string) (Project, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return Project{}, api.NewFault(401, api.CodeUnknownProject,
+			"the request names no project")
 	}
-	s.data.Users = append(s.data.Users, u)
-	return u, nil
+	for _, p := range s.data.Projects {
+		if p.ID == id {
+			return p, nil
+		}
+	}
+	return Project{}, api.NewFault(401, api.CodeUnknownProject,
+		"the platform does not know the project %q", id)
 }
 
-// newUser builds a user record for a token. The caller must hold the lock.
+// ProjectByID returns the project with that id, if it is known.
 //
-// The login name is the account running the process — the same thing
-// whoami prints. The id is derived from the token, so the same token always
-// maps to the same account and different tokens stay separate even though
-// they share a login name.
-//
-// The first account on an empty platform is its administrator: somebody has
-// to be able to create the fleets, and an empty state file appoints nobody.
-// After that, administrators are appointed by editing the file.
-func (s *Store) newUser(token string) (User, error) {
-	login := currentUserName()
-	return User{
-		ID:    "u_" + shortHash(token),
-		Login: login,
-		Email: localPart(login) + "@tnthub.local",
-		Token: token,
-		Admin: len(s.data.Users) == 0,
-	}, nil
-}
-
-// EnsureUserForToken returns the user for a token, creating one if the
-// token has not been seen before.
-//
-// This is how a token becomes an account. The account id is derived from
-// the token, so the same token always names the same account and two
-// different tokens never share one.
-func (s *Store) EnsureUserForToken(token string) (User, error) {
+// This is the strict lookup: it never invents a project. The platform API
+// server uses it to find the key a signature has to be checked against.
+func (s *Store) ProjectByID(id string) (Project, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadLocked()
 
-	u, err := s.userForToken(token)
-	if err != nil {
-		return User{}, err
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return Project{}, false
 	}
-	if err := s.save(); err != nil {
-		return User{}, err
-	}
-	return u, nil
-}
-
-// UserByToken returns the user for a token, if the token is known.
-//
-// This is the strict lookup: unlike EnsureUserForToken it never invents a
-// user. The platform API server uses it to tell a token it issued from a
-// bogus one — the platform signs its own tokens, so an unknown one is
-// rejected.
-func (s *Store) UserByToken(token string) (User, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-
-	token = TrimToken(token)
-	if token == "" {
-		return User{}, false
-	}
-	for _, u := range s.data.Users {
-		if u.Token == token {
-			return u, true
+	for _, p := range s.data.Projects {
+		if p.ID == id {
+			return p, true
 		}
 	}
-	return User{}, false
+	return Project{}, false
 }
 
 // Path returns the state file the store serves.
@@ -649,15 +779,6 @@ func (s *Store) BoxByOwner(ownerID, name string) (Box, bool) {
 	return Box{}, false
 }
 
-// randomToken returns a fresh token.
-func randomToken() (string, error) {
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("generate token: %w", err)
-	}
-	return "tnt_" + hex.EncodeToString(buf), nil
-}
-
 // randomID returns a fresh identifier with a prefix.
 func randomID(prefix string, n int) (string, error) {
 	buf := make([]byte, n)
@@ -665,34 +786,4 @@ func randomID(prefix string, n int) (string, error) {
 		return "", fmt.Errorf("generate id: %w", err)
 	}
 	return prefix + hex.EncodeToString(buf), nil
-}
-
-// shortHash derives a short, stable suffix from a token, so that the same
-// token always maps to the same id and a different token maps to a
-// different one.
-func shortHash(token string) string {
-	h := sha256Sum(token)
-	return hex.EncodeToString(h[:4])
-}
-
-// sha256Sum is a tiny helper so the package does not need the whole
-// crypto/sha256 import in two places.
-func sha256Sum(s string) []byte {
-	// FNV-1a is enough here — this is a display suffix, not a security
-	// boundary.
-	var h uint64 = 14695981039346656037
-	for i := 0; i < len(s); i++ {
-		h ^= uint64(s[i])
-		h *= 1099511628211
-	}
-	out := make([]byte, 8)
-	for i := 0; i < 8; i++ {
-		out[i] = byte(h >> (8 * i))
-	}
-	return out
-}
-
-// TrimToken normalises a token for comparison.
-func TrimToken(t string) string {
-	return strings.TrimSpace(t)
 }
