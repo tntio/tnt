@@ -402,7 +402,8 @@ The state says where the box is, and there are four answers:
 A new box is `running`: a box is a machine, and a machine that was just
 built has to be booted. The platform puts it on a machine of its fleet and
 tells that machine to start it — nobody has to come along to wake it up.
-The first connection finds it awake. When every machine is full the box
+The first connection finds it awake. When there is no machine to put it
+on — the fleet has none connected, or every machine of it is full — the box
 is made `waiting_capacity` instead, and the platform puts it on a machine
 as soon as one has room.
 
@@ -470,7 +471,8 @@ fleet.
 
 The fleet is also the unit of access: it decides who may place work on
 those machines. The platform refuses to create a box when the account may
-use no fleet at all, and when the fleet has no machine to run it on.
+use no fleet at all — but a fleet with no machine in it is not a refusal:
+the box waits for one.
 
 The fleet is an **administrator's concept**. An ordinary account never
 sees it, never picks it, and is never told which fleet or which machine
@@ -670,8 +672,7 @@ administrator. The platform does both steps:
 | The account may use no fleet | `no_permission` — `you do not have permission to create boxes — ask an administrator for access` |
 | One fleet, or several | The **newest** one |
 | An administrator has no fleet | `no_fleet` — `no fleet is available — create one with tnt fleet create` |
-| The fleet has no machine | `no_node` — `no machine is serving fleet "team" — connect one with tnt fleet connect` |
-| An ordinary account, no machine | `no_permission` — `no machine is available to run the box — ask an administrator for access` |
+| The fleet has no machine | The box is created in **`waiting_capacity`**, and the platform puts it on a machine as soon as one comes up |
 | Every machine is full | The box is created in **`waiting_capacity`**, and the platform puts it on a machine as soon as one has room |
 
 **A machine has a line.** A machine is full when the boxes on it ask for

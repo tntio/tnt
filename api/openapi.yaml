@@ -88,7 +88,6 @@ info:
     | `project_exists` | 409 | A project with that id is already there. |
     | `project_not_empty` | 409 | The project still holds sandboxes. |
     | `fleet_not_empty` | 409 | The fleet still holds machines or sandboxes. |
-    | `no_node` | 409 | The fleet has no machine to carry the sandbox. Administrators only. |
     | `fleet_machine_conflict` | 409 | The fleet may not have another machine: a box cannot be handed over unless every machine keeps its fleet directory on JuiceFS. |
     | `no_fleet` | 409 | The account may use no fleet at all. Administrators only. |
     | `publish_not_found` | 404 | No publish with that id. |
@@ -365,9 +364,10 @@ paths:
         all. An administrator is told `no_fleet`; an ordinary account is
         told `no_permission`, because it is not told that fleets exist.
 
-        When every machine of the fleet is full, the sandbox is created in
-        the `waiting_capacity` state and the platform puts it on a machine
-        as soon as one has room.
+        When there is no machine to put it on — the fleet has none
+        connected, or every machine of it is full — the sandbox is created
+        in the `waiting_capacity` state and the platform puts it on a
+        machine as soon as one has room.
       requestBody:
         required: true
         content:
@@ -398,8 +398,8 @@ paths:
         "409":
           description: |
             The sandbox cannot be created: the name is taken
-            (`box_exists`), the account may use no fleet (`no_fleet`), or
-            the fleet has no machine to carry it (`no_node`).
+            (`box_exists`), or the account may use no fleet
+            (`no_fleet`).
           content:
             application/json:
               schema:
@@ -995,7 +995,11 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: The machine carrying the box is not connected (`no_node`).
+          description: |
+            The box has no machine to run on: every machine of its fleet
+            is full, or none of them is there (`waiting_capacity`). The
+            box waits, and the platform puts it on a machine as soon as
+            one has room.
           content:
             application/json:
               schema:

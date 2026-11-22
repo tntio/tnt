@@ -956,48 +956,6 @@ func (s *Store) pickFleet(project Project) (Fleet, error) {
 	return newest, nil
 }
 
-// pickNode picks the machine a new box runs on.
-//
-// A fleet is a **pool of machines**, and the machines are its members. A
-// box goes on one of the ones that are connected — a machine that is not
-// there cannot run anything — and the least busy one gets it, so a pool of
-// two spreads the work instead of stacking everything on the first.
-//
-// One rule narrows it down further: **room.** A machine that is already
-// full is not asked to take another box. The fleet says how full a
-// machine may get, and the line is the fleet's oversubscription ratio.
-//
-// When every machine of the fleet is full there is no machine to pick:
-// the box waits for capacity, and that is not an error — the platform
-// puts it on a machine as soon as one has room.
-//
-// The caller must hold the lock.
-func (s *Store) pickNode(project Project, fleet Fleet) (Node, bool, error) {
-	nodes := s.readyNodes(fleet)
-
-	// Only a machine that is connected can take a new box: a box on a
-	// machine that is not there is a box that does not run.
-	if len(nodes) == 0 {
-		if project.Admin {
-			return Node{}, false, api.NewFault(409, api.CodeNoNode,
-				"no machine is serving fleet %q — connect one with `tnt fleet connect`", fleet.Name)
-		}
-		// The account is not told about fleets, and the machine is part
-		// of that layer, so the platform says the only thing that
-		// matters to the user: no permission.
-		return Node{}, false, api.NewFault(403, api.CodeNoPermission,
-			"no machine is available to run the box — ask an administrator for access")
-	}
-
-	free := s.withRoom(nodes, fleet)
-	if len(free) == 0 {
-		// Every machine is full. The box waits.
-		return Node{}, false, nil
-	}
-
-	return free[0], true, nil
-}
-
 // readyNodes returns the fleet's machines that are connected.
 //
 // The caller must hold the lock.
@@ -1114,15 +1072,25 @@ func nodeLoad(boxes, nodeCPUs, nodeMemoryMiB, boxCPUs, boxMemoryMiB int) float64
 	return cpu
 }
 
-// placeBox picks the machine a box that is not running should run on.
+// placeBox picks the machine a box should run on.
 //
-// It is the wake-up path: the machine that carried the box is gone, so
-// the box is put on the fleet's least loaded machine that still has
+// A fleet is a **pool of machines**, and the machines are its members. A
+// box goes on one of the ones that are connected — a machine that is not
+// there cannot run anything — and the least busy one gets it, so a pool of
+// two spreads the work instead of stacking everything on the first.
+//
+// One rule narrows it down further: **room.** A machine that is already
+// full is not asked to take another box. The fleet says how full a
+// machine may get, and the line is the fleet's oversubscription ratio.
+//
+// When there is no machine to pick — the fleet has none connected, or all
+// of them are full — there is nowhere to put the box, and false says so.
+// That is not a failure: the box waits for capacity, and the platform puts
+// it on a machine as soon as one has room.
+//
+// It is also the wake-up path: the machine that carried the box is gone,
+// so the box is put on the fleet's least loaded machine that still has
 // room.
-//
-// A machine that is not connected is not picked at all. The platform
-// does not wait for a machine to come back — the box waits for capacity
-// instead, and the client is told at once.
 //
 // The caller must hold the lock.
 func (s *Store) placeBox(fleet Fleet) (Node, bool) {

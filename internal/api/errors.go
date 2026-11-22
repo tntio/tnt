@@ -102,8 +102,6 @@ const (
 	// CodeMemberNotFound means the account is not on the fleet's member
 	// list.
 	CodeMemberNotFound = "member_not_found"
-	// CodeNoNode means the fleet has no machine to run the box on.
-	CodeNoNode = "no_node"
 	// CodeWaitingCapacity means the box has no machine to run on yet.
 	//
 	// Every machine of the fleet is full, or none of them is there: the

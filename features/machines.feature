@@ -4,12 +4,12 @@
   我要有一组机器可以跑沙箱
   以便沙箱有地方落脚
 
-  场景: 机群里没有机器就建不了沙箱
+  场景: 机群里没有机器沙箱就等着
     假如 我有一个 project
     并且 我创建了空机群 team
     当 我执行 "tnt box create web"
-    那么 退出码应该是 1
-    并且 错误输出应该包含 no machine is serving fleet
+    那么 退出码应该是 0
+    并且 输出应该包含 waiting_capacity
 
   场景: 沙箱落在机群的机器上
     假如 我有一个 project
@@ -79,15 +79,15 @@
     那么 退出码应该是 0
     并且 沙箱没有落在掉线的机器上
 
-  场景: 机群里的机器全部掉线就建不了沙箱
+  场景: 机群里的机器全部掉线沙箱就等着
     假如 我有一个 project
     并且 我创建了空机群 team
     并且 我给机群 team 加两台机器
     并且 我把机群 team 里的机器 machine-a 标记为掉线
     并且 我把机群 team 里的机器 machine-b 标记为掉线
     当 我执行 "tnt box create web"
-    那么 退出码应该是 1
-    并且 错误输出应该包含 no machine is serving fleet
+    那么 退出码应该是 0
+    并且 输出应该包含 waiting_capacity
 
   场景: 机器满了新箱子就等着
     假如 我有一个 project

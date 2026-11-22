@@ -520,13 +520,11 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 		return nil, err
 	}
 
-	// The machine the box runs on. There may be none: every machine of
-	// the fleet may be full. That is not a failure — the box waits for
-	// capacity.
-	node, placed, err := b.store.pickNode(owner, fleet)
-	if err != nil {
-		return nil, err
-	}
+	// The machine the box runs on. There may be none: the fleet may
+	// have no machine connected, or every machine of it may be full.
+	// That is not a failure — the box waits for capacity, and the
+	// platform puts it on a machine as soon as one has room.
+	node, placed := b.store.placeBox(fleet)
 
 	for _, existing := range b.store.data.Boxes {
 		if existing.Owner == owner.ID && existing.Name == name {
@@ -544,7 +542,7 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 	// come along to wake it up — the first connection finds it awake.
 	//
 	// A box that has no machine to run on is not made running: it waits
-	// for one that has room.
+	// for one to come up.
 	state := api.BoxStateRunning
 	if !placed {
 		state = api.BoxStateWaitingCapacity

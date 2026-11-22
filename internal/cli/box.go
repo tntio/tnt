@@ -395,10 +395,18 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	if box.NodeHost == "" {
 		fmt.Fprintf(env.Stdout, "Box %s created (id=%s, state=%s, fleet=%s)\n", box.Name, box.ID, state, box.Fleet)
-		return ExitOK
+	} else {
+		fmt.Fprintf(env.Stdout, "Box %s created (id=%s, state=%s, fleet=%s, node=%s)\n",
+			box.Name, box.ID, state, box.Fleet, box.NodeHost)
 	}
-	fmt.Fprintf(env.Stdout, "Box %s created (id=%s, state=%s, fleet=%s, node=%s)\n",
-		box.Name, box.ID, state, box.Fleet, box.NodeHost)
+	// The box has no machine to run on: it waits for one. The
+	// administrator is the one who can bring one, so the client says so
+	// instead of leaving the box to wait in silence.
+	if state == api.BoxStateWaitingCapacity {
+		fmt.Fprintf(env.Stdout,
+			"The box is waiting for a machine of fleet %s — connect one with `tnt fleet connect`\n",
+			box.Fleet)
+	}
 	return ExitOK
 }
 

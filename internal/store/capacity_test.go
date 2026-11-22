@@ -55,6 +55,51 @@ func TestCreateBox_机器满了箱子就等着(t *testing.T) {
 	}
 }
 
+// TestCreateBox_机群里没有机器箱子就等着 is the same rule, one step
+// further.
+//
+// The fleet has no machine at all — nobody has joined it. The box has
+// nowhere to go, so it waits for one: that is not an error, the box
+// exists all the same, and it is put on a machine as soon as one comes
+// up.
+func TestCreateBox_机群里没有机器箱子就等着(t *testing.T) {
+	store, backend := newFleetBackend(t, "tok_abc")
+	createFleet(t, backend, "team")
+
+	box, err := backend.CreateBox(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("the box could not be made: %v — a fleet without a machine is not an error", err)
+	}
+	if box.State != api.BoxStateWaitingCapacity {
+		t.Errorf("the box is %q, want %q — there is no machine to put it on",
+			box.State, api.BoxStateWaitingCapacity)
+	}
+	if box.Node != "" {
+		t.Errorf("the box is on %q, want no machine at all", box.Node)
+	}
+	// The box knows its fleet: it has a home, and the home is where it
+	// waits.
+	if box.Fleet == "" {
+		t.Error("the box has no fleet")
+	}
+
+	// A machine joins the fleet: the box goes on it.
+	addMachine(t, backend, "team")
+	promoted, node, ok, err := store.PromoteWaitingBox(box.ID)
+	if err != nil {
+		t.Fatalf("PromoteWaitingBox failed: %v", err)
+	}
+	if !ok {
+		t.Fatal("the box was not put on the machine that came up")
+	}
+	if promoted.Node != node.ID {
+		t.Errorf("the box is on %q, want %q", promoted.Node, node.ID)
+	}
+	if promoted.State != api.BoxStateRunning {
+		t.Errorf("the box is %q, want %q", promoted.State, api.BoxStateRunning)
+	}
+}
+
 // TestCreateBox_超卖比让机器多接箱子 is the operator's line.
 //
 // A fleet may ask its machines for more than they have: a ratio of 2.0
