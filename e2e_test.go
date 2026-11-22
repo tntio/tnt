@@ -19,7 +19,7 @@ package main_test
 //	tnt box delete web      删沙箱
 //	tnt fleet disconnect    机器离开机群
 //
-// 数据在本地：一个 state.json，平台和网关读的是同一份，证书权威也在它
+// 数据在本地：一个 state.db，平台和网关读的是同一份，证书权威也在它
 // 旁边。平台和网关都把沙箱模拟出来：22 端口回声，其它端口答一段 HTTP。
 //
 // 这个测试不 fork 客户端以外的任何东西，也不连外网 —— 但它连的东西都是
@@ -28,14 +28,16 @@ package main_test
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
+	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -112,24 +114,50 @@ type e2e struct {
 	nodeLog    *logBuffer
 }
 
-// newE2E compiles the binary and prepares a directory for the local data.
+// newE2E prepares a directory for the local data.
+//
+// The binary is built once for the whole run: building it again for
+// every journey would cost more than the journeys themselves.
 func newE2E(t *testing.T) *e2e {
 	t.Helper()
-
-	bin := filepath.Join(t.TempDir(), "tnt")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Env = os.Environ()
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("编译 tnt 失败: %v\n%s", err, out)
-	}
 
 	dir := t.TempDir()
 	return &e2e{
 		t:         t,
-		bin:       bin,
+		bin:       sharedBinary(t),
 		configDir: dir,
-		statePath: filepath.Join(dir, "state.json"),
+		statePath: filepath.Join(dir, "state.db"),
 	}
+}
+
+// sharedBin is the binary the end-to-end tests use.
+var (
+	sharedBinOnce sync.Once
+	sharedBinPath string
+	sharedBinErr  error
+)
+
+// sharedBinary builds the binary once and says where it is.
+func sharedBinary(t *testing.T) string {
+	t.Helper()
+
+	sharedBinOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "tnt-e2e")
+		if err != nil {
+			sharedBinErr = fmt.Errorf("建临时目录失败: %v", err)
+			return
+		}
+		sharedBinPath = filepath.Join(dir, "tnt")
+		build := exec.Command("go", "build", "-o", sharedBinPath, ".")
+		build.Env = os.Environ()
+		if out, err := build.CombinedOutput(); err != nil {
+			sharedBinErr = fmt.Errorf("编译 tnt 失败: %v\n%s", err, out)
+		}
+	})
+	if sharedBinErr != nil {
+		t.Fatalf("%v", sharedBinErr)
+	}
+	return sharedBinPath
 }
 
 // env is the environment every child process gets.
@@ -296,41 +324,88 @@ func (e *e2e) createBox() {
 // checkLocalData looks at the local data the platform and the gateway
 // share.
 //
-// This is the "simulated with local data" part: there is no database, and
-// there is no other machine — one file holds the accounts, the fleets, the
-// machines and the sandboxes.
+// This is the "simulated with local data" part: there is no other machine
+// — one database holds the projects, the fleets, the machines and the
+// sandboxes, and the two processes read the same file.
 func (e *e2e) checkLocalData() {
 	e.t.Helper()
 
-	raw, err := os.ReadFile(e.statePath)
+	db, err := sql.Open("sqlite", "file:"+e.statePath)
 	if err != nil {
-		e.t.Fatalf("读状态文件失败: %v", err)
+		e.t.Fatalf("打开数据库失败: %v", err)
+	}
+	defer db.Close()
+
+	var projects int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM projects`).Scan(&projects); err != nil {
+		e.t.Fatalf("读数据库失败: %v", err)
+	}
+	if projects != 1 {
+		e.t.Errorf("数据库里有 %d 个 project，想要 1 个", projects)
 	}
 
-	var state struct {
-		Projects []struct{ Name string }        `json:"projects"`
-		Fleets   []struct{ Name string }        `json:"fleets"`
-		Nodes    []struct{ Host, State string } `json:"nodes"`
-		Boxes    []struct{ Name, Node string }  `json:"boxes"`
+	var fleet string
+	fleets, err := db.Query(`SELECT name FROM fleets`)
+	if err != nil {
+		e.t.Fatalf("读数据库失败: %v", err)
 	}
-	if err := json.Unmarshal(raw, &state); err != nil {
-		e.t.Fatalf("解析状态文件失败: %v\n%s", err, raw)
+	defer fleets.Close()
+	count := 0
+	for fleets.Next() {
+		if err := fleets.Scan(&fleet); err != nil {
+			e.t.Fatalf("读数据库失败: %v", err)
+		}
+		count++
+	}
+	if count != 1 || fleet != "team" {
+		e.t.Errorf("数据库里的机群不是 team: %+v", fleet)
 	}
 
-	if len(state.Projects) != 1 {
-		e.t.Errorf("状态文件里有 %d 个 project，想要 1 个", len(state.Projects))
+	var nodeState string
+	nodes, err := db.Query(`SELECT state FROM nodes`)
+	if err != nil {
+		e.t.Fatalf("读数据库失败: %v", err)
 	}
-	if len(state.Fleets) != 1 || state.Fleets[0].Name != "team" {
-		e.t.Errorf("状态文件里的机群不是 team: %+v", state.Fleets)
+	defer nodes.Close()
+	count = 0
+	for nodes.Next() {
+		if err := nodes.Scan(&nodeState); err != nil {
+			e.t.Fatalf("读数据库失败: %v", err)
+		}
+		count++
 	}
-	if len(state.Nodes) != 1 || state.Nodes[0].State != "ready" {
-		e.t.Errorf("状态文件里的机器不是就绪的: %+v", state.Nodes)
+	if count != 1 || nodeState != "ready" {
+		e.t.Errorf("数据库里的机器不是就绪的: %+v", nodeState)
 	}
-	if len(state.Boxes) != 1 || state.Boxes[0].Name != "web" {
-		e.t.Errorf("状态文件里的沙箱不是 web: %+v", state.Boxes)
+
+	var boxName, boxNode string
+	boxes, err := db.Query(`SELECT name, node_id FROM boxes`)
+	if err != nil {
+		e.t.Fatalf("读数据库失败: %v", err)
 	}
-	if len(state.Boxes) == 1 && state.Boxes[0].Node == "" {
+	defer boxes.Close()
+	count = 0
+	for boxes.Next() {
+		if err := boxes.Scan(&boxName, &boxNode); err != nil {
+			e.t.Fatalf("读数据库失败: %v", err)
+		}
+		count++
+	}
+	if count != 1 || boxName != "web" {
+		e.t.Errorf("数据库里的沙箱不是 web: %+v", boxName)
+	}
+	if count == 1 && boxNode == "" {
 		e.t.Error("沙箱没有落在任何机器上")
+	}
+
+	// The events are in the database too: the history of the sandbox is
+	// a table, not a line in a file.
+	var events int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM box_events`).Scan(&events); err != nil {
+		e.t.Fatalf("读数据库失败: %v", err)
+	}
+	if events == 0 {
+		e.t.Error("数据库里没有沙箱的事件")
 	}
 }
 
@@ -515,8 +590,18 @@ func (e *e2e) checkLogs() {
 func (e *e2e) run(args ...string) (string, string, int) {
 	e.t.Helper()
 
+	return e.runEnv(nil, args...)
+}
+
+// runEnv runs one tnt command with extra environment variables.
+//
+// It is how a script would talk to the platform: the key in the
+// environment, and nothing on this machine.
+func (e *e2e) runEnv(extra map[string]string, args ...string) (string, string, int) {
+	e.t.Helper()
+
 	cmd := exec.Command(e.bin, args...)
-	cmd.Env = e.env()
+	cmd.Env = append(e.env(), envOf(extra)...)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -532,6 +617,16 @@ func (e *e2e) run(args ...string) (string, string, int) {
 		code = exit.ExitCode()
 	}
 	return stdout.String(), stderr.String(), code
+}
+
+// envOf turns a map into environment variables.
+func envOf(extra map[string]string) []string {
+	out := make([]string, 0, len(extra))
+	for name, value := range extra {
+		out = append(out, name+"="+value)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // start begins a tnt process and watches what it says.
