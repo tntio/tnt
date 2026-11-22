@@ -16,10 +16,10 @@ package store
 // What the database gives that a flat file did not:
 //
 //   - The schema says what the data is. The tables carry the rules the
-//     code relies on: a fleet's name is unique, a box's name is unique
-//     within its project, and a box's state is one of the four the
-//     platform knows. The database refuses the rows the code would have
-//     to check for.
+//     code relies on: a fleet's name is unique, a box's state is one of
+//     the four the platform knows, and a box belongs to exactly one
+//     project. The database refuses the rows the code would have to check
+//     for.
 //   - A write is a transaction. A box and the event that says it was
 //     created go in together, or not at all.
 //   - Two processes write at the same time without a lock file of our

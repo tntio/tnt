@@ -1762,7 +1762,7 @@ files, applied in order, each one recorded in `schema_migrations`. So the
 data is not a pile of JSON any more:
 
 - **The schema says what the data is.** A fleet's name is unique, a
-  box's name is unique within its project, a box's state is one of the
+  box's state is one of the
   four the platform knows, and a box always belongs to a project that is
   there. The database refuses the rows the code would have to check for.
 - **A write is a transaction.** A box and the event that says it was

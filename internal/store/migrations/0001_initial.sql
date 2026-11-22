@@ -108,6 +108,10 @@ CREATE INDEX nodes_fleet ON nodes (fleet_id);
 --
 -- A box belongs to one project and lives in one fleet; it runs on one
 -- machine of that fleet, or on none while it waits for capacity.
+--
+-- The name is a label the project gave the box, and it is not unique: two
+-- boxes of the same project may carry the same name, and the id is what
+-- tells them apart. The client asks for the id when a name is not enough.
 CREATE TABLE boxes (
   id         TEXT NOT NULL PRIMARY KEY,
   name       TEXT NOT NULL,
@@ -115,8 +119,7 @@ CREATE TABLE boxes (
     CHECK (state IN ('running', 'suspend', 'error', 'waiting_capacity')),
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
   fleet_id   TEXT NOT NULL REFERENCES fleets (id) ON DELETE RESTRICT,
-  node_id    TEXT REFERENCES nodes (id) ON DELETE RESTRICT,
-  UNIQUE (project_id, name)
+  node_id    TEXT REFERENCES nodes (id) ON DELETE RESTRICT
 );
 
 CREATE INDEX boxes_project ON boxes (project_id);
