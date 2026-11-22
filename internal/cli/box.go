@@ -23,7 +23,7 @@ const eventCount = 10
 // runBox dispatches the box subcommands.
 func runBox(ctx context.Context, g *globals, args []string, env *Env) int {
 	if len(args) == 0 {
-		fmt.Fprintln(env.Stderr, "tnt box: expected a subcommand (create, list, delete, start, stop, port-forward, events, connections)")
+		fmt.Fprintln(env.Stderr, "tnt box: expected a subcommand (create, list, delete, start, stop, ssh, port-forward, events, connections)")
 		return ExitUsage
 	}
 
@@ -46,6 +46,8 @@ func runBox(ctx context.Context, g *globals, args []string, env *Env) int {
 		return boxStart(ctx, g, rest, env)
 	case "stop":
 		return boxStop(ctx, g, rest, env)
+	case "ssh":
+		return boxSSH(ctx, g, rest, env)
 	case "port-forward":
 		return boxPortForward(ctx, g, rest, env)
 	case "events", "history":
@@ -650,13 +652,13 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 //
 // The returned reader must be used for the tunnel: it may already hold bytes
 // that were buffered while reading the reply.
-func dialGateway(ctx context.Context, dialer *gateway.Dialer, publishID string, remotePort int) (net.Conn, *bufio.Reader, error) {
+func dialGateway(ctx context.Context, dialer *gateway.Dialer, publishID string, req gateway.Request) (net.Conn, *bufio.Reader, error) {
 	conn, err := dialer.Dial(ctx, publishID)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	br, reply, err := gateway.Handshake(conn, gateway.Request{RemotePort: remotePort})
+	br, reply, err := gateway.Handshake(conn, req)
 	if err != nil {
 		conn.Close()
 		return nil, nil, err
@@ -670,7 +672,7 @@ func dialGateway(ctx context.Context, dialer *gateway.Dialer, publishID string, 
 
 // tunnel pipes a local connection through the gateway to the box.
 func tunnel(ctx context.Context, dialer *gateway.Dialer, publishID string, remotePort int, local net.Conn) error {
-	conn, br, err := dialGateway(ctx, dialer, publishID, remotePort)
+	conn, br, err := dialGateway(ctx, dialer, publishID, gateway.Request{RemotePort: remotePort})
 	if err != nil {
 		return err
 	}

@@ -8,12 +8,12 @@ import (
 	"tnthub.com/tnt/internal/api"
 )
 
-// Publish is a published endpoint: one box, one port, one name.
+// Publish is a published endpoint: one box, one way in, one name.
 //
-// The client asks for a publish when it wants to reach a port inside a
-// box. The platform answers with a name — <id>.tnthub.app — and the
-// gateway resolves that name back to the box and the port when the
-// traffic arrives.
+// The client asks for a publish when it wants to reach a box: a port
+// inside it, or the box itself. The platform answers with a name —
+// <id>.tnthub.app — and the gateway resolves that name back to the box
+// when the traffic arrives.
 //
 // A publish is neither the box nor the port: it is one client's way in.
 // Two clients asking for the same port get two names, and one of them
@@ -25,8 +25,12 @@ type Publish struct {
 	ID string
 	// Box is the id of the box the publish reaches.
 	Box string
-	// Port is the port inside the box.
+	// Port is the port inside the box. Zero for a publish of the box
+	// itself: the session runs in the box, not in a port of it.
 	Port int
+	// Kind says what the publish opens: a port of the box, or the box
+	// itself.
+	Kind string
 	// Project is the project that asked for the publish.
 	Project string
 	// CreatedAt is when the publish was created.
@@ -40,6 +44,19 @@ type Publish struct {
 //
 // The box is named by its id.
 func (b *Backend) CreatePublish(ctx context.Context, boxID string, port int) (*Publish, error) {
+	return b.createPublish(ctx, boxID, port, api.PublishKindPort)
+}
+
+// CreateShellPublish opens a way into the box itself.
+//
+// The session runs in the box: what the client talks to is the machine's
+// SSH endpoint, and the box needs no sshd of its own.
+func (b *Backend) CreateShellPublish(ctx context.Context, boxID string) (*Publish, error) {
+	return b.createPublish(ctx, boxID, 0, api.PublishKindShell)
+}
+
+// createPublish opens a way in, of the kind it is asked for.
+func (b *Backend) createPublish(ctx context.Context, boxID string, port int, kind string) (*Publish, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
 	b.store.reloadLocked()
@@ -49,9 +66,19 @@ func (b *Backend) CreatePublish(ctx context.Context, boxID string, port int) (*P
 		return nil, err
 	}
 
-	if port < 1 || port > 65535 {
+	switch kind {
+	case api.PublishKindPort:
+		if port < 1 || port > 65535 {
+			return nil, api.NewFault(400, "bad_request",
+				"port %d is out of range — a published port is between 1 and 65535", port)
+		}
+	case api.PublishKindShell:
+		// The session runs in the box, not in a port of it: there is
+		// no port to name.
+		port = 0
+	default:
 		return nil, api.NewFault(400, "bad_request",
-			"port %d is out of range — a published port is between 1 and 65535", port)
+			"a publish opens a port or a box, not %q", kind)
 	}
 
 	var box Box
@@ -76,6 +103,7 @@ func (b *Backend) CreatePublish(ctx context.Context, boxID string, port int) (*P
 		ID:        id,
 		Box:       box.ID,
 		Port:      port,
+		Kind:      kind,
 		Project:   owner.ID,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
@@ -152,6 +180,7 @@ func (b *Backend) ListPublishes(ctx context.Context, boxID string) ([]api.Publis
 			Host:  PublishName(publish.ID),
 			Box:   box.Name,
 			Port:  publish.Port,
+			Kind:  publish.Kind,
 			State: api.PublishReady,
 		})
 	}
@@ -161,6 +190,7 @@ func (b *Backend) ListPublishes(ctx context.Context, boxID string) ([]api.Publis
 		}
 		return publishes[i].Port < publishes[j].Port
 	})
+
 	return publishes, nil
 }
 

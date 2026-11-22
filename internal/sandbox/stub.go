@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -127,6 +128,29 @@ func (s *Stub) Stop(_ context.Context, name string) error {
 //
 // The stand-in runs no container, so it has no use for the limits.
 func (s *Stub) SetLimits(int, int) {}
+
+// Exec pretends to run a command in a box.
+//
+// The stand-in has no container to run it in: it says what it would
+// have run and comes back with the status the command asked for. A
+// stand-in that could only ever answer "fine" could not tell whether a
+// client carries a status back the way it should.
+func (s *Stub) Exec(_ context.Context, name string, spec ExecSpec, _ io.Reader, stdout, _ io.Writer) (int, error) {
+	s.mu.Lock()
+	s.running[name] = true
+	s.mu.Unlock()
+
+	command := strings.TrimSpace(spec.Command)
+	if command == "" {
+		command = "the login shell"
+	}
+	fmt.Fprintf(stdout, "TNT local box %q (simulated) ran: %s\n", name, command)
+
+	if code, ok := exitStatus(command); ok {
+		return code, nil
+	}
+	return 0, nil
+}
 
 // Close closes the listeners the stand-in holds.
 //

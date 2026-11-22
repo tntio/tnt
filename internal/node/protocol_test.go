@@ -91,8 +91,15 @@ func TestPublishFrame_缺东西就拒绝(t *testing.T) {
 	}
 
 	b.Reset()
-	if err := WritePublish(&b, "pub-1a2b3c", "nod_7f3a", 0); err == nil {
-		t.Error("a publish with no port should have been refused")
+	if err := WritePublish(&b, "pub-1a2b3c", "nod_7f3a", 70000); err == nil {
+		t.Error("a publish with a port that is not a port should have been refused")
+	}
+
+	// A publish of a box's shell has no port: the session runs in the
+	// box, and there is no port of it to name.
+	b.Reset()
+	if err := WritePublish(&b, "pub-1a2b3c", "nod_7f3a", 0); err != nil {
+		t.Errorf("a publish of a box's shell should have been allowed: %v", err)
 	}
 }
 

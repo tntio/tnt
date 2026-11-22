@@ -340,6 +340,8 @@ tnt box stop <box>                 Put a sandbox to sleep by hand.
 tnt box events <box>               Show what happened to a sandbox, newest first.
 tnt box connections <box>         Show who is connected to a sandbox right now.
 tnt box port-forward <box> [L:]R   Forward a local port to a port inside the box.
+tnt box ssh <box> [--stdio] [-- c] Run a command in a box, over SSH. The box
+                                    needs no sshd of its own.
 tnt fleet create <name>            Create a fleet. --idle-minutes <n> says
                                     how long its boxes may sit idle;
                                     --cpus and --memory-mib say how big
@@ -1581,6 +1583,82 @@ from the certificate:
 2026/11/21 00:07:28 tunnel project=prj_6f54e07c publish=pub-1a2b3c4d5e6f port=80 from=127.0.0.1:51805
 ```
 
+## ssh into a box
+
+A box needs no sshd of its own. The machine that carries it speaks the SSH
+protocol, and the session runs **in the box**: the box's own filesystem, the
+box's own processes, the box's own network. The command is run with
+`podman exec`, in the box's container.
+
+```
+$ tnt box ssh web -- ls -l
+$ tnt box ssh web                     # a shell in the box
+$ tnt box ssh --print-config          # the ssh configuration to use
+```
+
+The exit code is the command's own, so a script that runs something in a box
+can see how it ended.
+
+**The way in is a publish, like any other.** It is a publish of kind
+`shell` rather than `port`: the session runs in the box, and there is no
+port of it to name.
+
+```
+POST /api/v1/boxes/web/publishes       Authorization: Tnt-Sig-V1 Credential=<project id>, …
+{"kind": "shell"}
+→ {"id": "pub-1a2b3c4d5e6f",
+   "host": "pub-1a2b3c4d5e6f.tnthub.app",
+   "kind": "shell", "port": 0, …}
+```
+
+The machine publishes it like any other port, and when the client arrives
+the gateway asks it for a work connection as usual. What the machine does
+with that connection is different: instead of dialing a port of the box, it
+hands it to its own SSH endpoint — and the box it belongs to goes with it.
+
+**Which box is not up to the SSH login name.** A machine carries many boxes,
+and the name on the login is something the client chose; the box is named by
+the tunnel, because the publish is the box's and the platform checked it. A
+client that asks for another project's box gets nothing: the publish is not
+its, and the gateway refuses the connection before a byte of the session is
+exchanged.
+
+**The ordinary `ssh` works too.** With `--stdio` the client line is a byte
+pipe: the bytes go straight through, and the system's own `ssh` does the
+talking.
+
+```
+$ tnt box ssh --print-config
+# ------------START-TNT---------------
+# This section is managed by tnt. DO NOT EDIT.
+#
+# The host is the box's name: ssh mybox.tnthub goes into mybox.
+Host *.tnthub
+	ProxyCommand tnt box ssh --stdio %h
+	StrictHostKeyChecking=no
+	UserKnownHostsFile=/dev/null
+# ------------END-TNT---------------
+```
+
+```
+$ ssh mybox.tnthub
+```
+
+The host key is the machine's, and it is not checked: the tunnel is already
+the client's proof of who it is, and the key says nothing about the box. The
+key belongs to the machine — it is the same for every box the machine
+carries, and it survives a restart, so a client that remembers it is not told
+something new every time the machine comes back. It lives next to the node
+file, in `ssh_host_ed25519`.
+
+**What the SSH protocol does not do.** The terminal's size is set when the
+session starts, and it does not follow a resize: the runtime's `exec` has no
+way of saying it, and the same is true of `docker exec`. A signal the client
+sends ends the session — it cannot be handed to the process inside the box,
+so the machine says so in its log rather than pretending it was delivered.
+The `Ctrl-C` of a terminal is not a signal request, though: it is a byte, and
+the terminal inside the box does with it what a terminal does.
+
 ## ⚠️ Provisional: the wire protocols
 
 The framings are not final. They are confined to a few files so they can be
@@ -1590,6 +1668,7 @@ changed in one place when the real protocols land.
 
 ```
 client -> gateway:  "TNT/1 port=8080\n"
+client -> gateway:  "TNT/1 kind=shell\n"    (a publish of the box itself)
 gateway -> client:  "TNT/1 200 ok\n"        (optional)
 then raw bytes in both directions
 ```
@@ -1706,6 +1785,13 @@ lingua franca.
 | `--memory-mib <n>` | How much memory each box of a new fleet gets (`tnt fleet create`) |
 | `--oversubscription-ratio <f>` | How full a machine of a new fleet may get before it takes no more boxes (`tnt fleet create`) |
 
+Flags of one command (`tnt box ssh` only):
+
+| Flag | Meaning |
+|---|---|
+| `--stdio` | The bytes are piped straight through: the system's own `ssh` does the talking |
+| `--print-config` | Print the ssh configuration that puts the ordinary `ssh` into a box |
+
 There is no `--local` / `--remote` switch any more: the client always talks
 to a server, and the flags say *which* one. Without them it starts the
 platform and the gateway inside its own process.
@@ -1742,6 +1828,9 @@ Environment:
 | 0 | Success |
 | 1 | Runtime failure (API error, network error, no such box) |
 | 2 | Usage error (unknown command, unknown flag, bad arguments) |
+
+`tnt box ssh` is the exception: it exits with the status of the command it
+ran in the box, so a script can see how it ended.
 
 ## Credentials and state
 
@@ -1904,6 +1993,7 @@ tnt/
 │   ├── server.feature       tnt server — the platform over real HTTP
 │   ├── machines.feature     The pool: machines, placement, leaving
 │   ├── node.feature         Joining a fleet: connect and node
+│   ├── ssh.feature          Into a box, over SSH: the box needs no sshd
 │   └── service.feature      The server, gateway and fleet node services
 ├── features_test.go         godog suite + step definitions + the fakes
 ├── e2e_test.go              The whole journey: real binary, real processes
@@ -1916,6 +2006,7 @@ tnt/
     ├── gateway/             TLS dialer with SNI, client certificate, wire framing
     ├── node/                The control channel, the publisher, the local node file
     ├── sandbox/             The stand-in for the workload a box runs
+    ├── sshd/                The machine's SSH endpoint: the sessions run in the boxes
     ├── pki/                 The certificate authority: client and server certificates
     ├── platform/            The platform: API server + gateway
     ├── service/             Long-running daemons: unit files, pid files, logs
@@ -1970,5 +2061,11 @@ func StepDefinitioninition1() error {
 | `github.com/cucumber/godog` | BDD framework (tests only) |
 | `github.com/cucumber/messages` | pulled in by godog |
 | `gopkg.in/yaml.v3` | reads `api/openapi.yaml` (tests only) |
+| `github.com/gorilla/websocket` | the node's control channel |
+| `github.com/gliderlabs/ssh` | the SSH protocol, server side: the machine's SSH endpoint |
+| `golang.org/x/crypto` | the SSH protocol, client side: `tnt box ssh` |
+| `golang.org/x/term` | the local terminal: is there one, and how big is it |
+| `modernc.org/sqlite` | the platform's database — the pure Go SQLite, so no cgo |
 
-The runtime has no third-party dependencies — standard library only.
+All of them are pure Go: no cgo, so the binary still cross-compiles like a Go
+binary does.

@@ -415,7 +415,7 @@ func loadBoxes(db *sql.DB, into *state) error {
 // loadPublishes reads the ways into the boxes.
 func loadPublishes(db *sql.DB, into *state) error {
 	rows, err := db.Query(
-		`SELECT id, box_id, port, project_id, created_at
+		`SELECT id, box_id, port, kind, project_id, created_at
 		 FROM publishes ORDER BY id`)
 	if err != nil {
 		return fmt.Errorf("read the publishes: %w", err)
@@ -424,9 +424,11 @@ func loadPublishes(db *sql.DB, into *state) error {
 
 	for rows.Next() {
 		var p Publish
-		if err := rows.Scan(&p.ID, &p.Box, &p.Port, &p.Project, &p.CreatedAt); err != nil {
+		var port sql.NullInt64
+		if err := rows.Scan(&p.ID, &p.Box, &port, &p.Kind, &p.Project, &p.CreatedAt); err != nil {
 			return fmt.Errorf("read the publishes: %w", err)
 		}
+		p.Port = int(port.Int64)
 		into.Publishes = append(into.Publishes, p)
 	}
 	return rows.Err()
@@ -644,9 +646,10 @@ func writePlatform(tx *sql.Tx, base, data state) error {
 			continue
 		}
 		if _, err := tx.Exec(
-			`UPDATE publishes SET box_id = ?, port = ?, project_id = ?, created_at = ?
+			`UPDATE publishes SET box_id = ?, port = ?, kind = ?, project_id = ?,
+			        created_at = ?
 			 WHERE id = ?`,
-			p.Box, p.Port, p.Project, p.CreatedAt, p.ID,
+			p.Box, nullInt(p.Port), p.Kind, p.Project, p.CreatedAt, p.ID,
 		); err != nil {
 			return fmt.Errorf("update the publish %s: %w", p.ID, err)
 		}
@@ -847,9 +850,9 @@ func insertBox(tx *sql.Tx, b Box) error {
 // insertPublish writes a new publish.
 func insertPublish(tx *sql.Tx, p Publish) error {
 	_, err := tx.Exec(
-		`INSERT INTO publishes (id, box_id, port, project_id, created_at)
-		 VALUES (?, ?, ?, ?, ?)`,
-		p.ID, p.Box, p.Port, p.Project, p.CreatedAt,
+		`INSERT INTO publishes (id, box_id, port, kind, project_id, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		p.ID, p.Box, nullInt(p.Port), p.Kind, p.Project, p.CreatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("write the publish %s: %w", p.ID, err)
@@ -932,6 +935,17 @@ func boolInt(v bool) int {
 // sandbox that waits for capacity is on no machine at all.
 func nullString(v string) any {
 	if v == "" {
+		return nil
+	}
+	return v
+}
+
+// nullInt leaves a number out when there is none.
+//
+// A publish of a box's shell has no port: the session runs in the box,
+// not in a port of it.
+func nullInt(v int) any {
+	if v == 0 {
 		return nil
 	}
 	return v
@@ -1052,8 +1066,8 @@ func sameBox(a, b Box) bool {
 
 // samePublish says whether two publish rows say the same thing.
 func samePublish(a, b Publish) bool {
-	return a.Box == b.Box && a.Port == b.Port && a.Project == b.Project &&
-		a.CreatedAt == b.CreatedAt
+	return a.Box == b.Box && a.Port == b.Port && a.Kind == b.Kind &&
+		a.Project == b.Project && a.CreatedAt == b.CreatedAt
 }
 
 // sameCertificate says whether two certificate rows say the same thing.

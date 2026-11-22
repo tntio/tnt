@@ -76,6 +76,8 @@ func Test端到端(t *testing.T) {
 	e.t.Log("节点守住了连接，机器在线")
 	e.createBox()
 	e.t.Log("沙箱建好了，平台自己挑了机群和机器")
+	e.ssh()
+	e.t.Log("ssh 进去了，命令在箱子里跑起来了")
 	e.checkLocalData()
 	e.t.Log("本地数据里账号、机群、机器、沙箱都在")
 	e.listBoxes()
@@ -333,6 +335,22 @@ func (e *e2e) createBox() {
 	}
 	if !strings.Contains(out, "node=") {
 		e.t.Fatalf("沙箱没有落在任何机器上:\n%s", out)
+	}
+}
+
+// ssh connects to the box's shell and runs a command in it.
+//
+// The box needs no sshd of its own: the machine speaks the SSH
+// protocol, and the session runs in the box.
+func (e *e2e) ssh() {
+	e.t.Helper()
+
+	out, errOut, code := e.run("box", "ssh", "web", "--", "echo", "hello")
+	if code != 0 {
+		e.t.Fatalf("ssh 失败 (exit=%d)\n%s\n%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "echo hello") {
+		e.t.Fatalf("ssh 没有把命令跑起来:\n%s", out)
 	}
 }
 

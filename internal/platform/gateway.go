@@ -316,7 +316,8 @@ func (g *Gateway) handle(raw net.Conn) {
 		return
 	}
 
-	g.tunnel(conn, br, account, serverName, parseRequest(line), from)
+	port, kind := parseRequest(line)
+	g.tunnel(conn, br, account, serverName, port, kind, from)
 }
 
 // publish takes a machine's control connection.
@@ -408,7 +409,7 @@ func (g *Gateway) work(conn net.Conn, publishID, workID string, from string) {
 // The client names the publish in the handshake, so the gateway knows
 // which port it wants before a byte of application data is exchanged. The
 // gateway then asks the machine for a connection to carry those bytes.
-func (g *Gateway) tunnel(conn net.Conn, br *bufio.Reader, account, serverName string, port int, from string) {
+func (g *Gateway) tunnel(conn net.Conn, br *bufio.Reader, account, serverName string, port int, kind, from string) {
 	name := strings.TrimSuffix(serverName, ".tnthub.app")
 
 	publish, ok := g.store.FindPublish(name)
@@ -419,6 +420,14 @@ func (g *Gateway) tunnel(conn net.Conn, br *bufio.Reader, account, serverName st
 	}
 	if publish.Project != account {
 		g.logf("refused account=%s publish=%s: it is not this account's", account, name)
+		conn.Write([]byte("TNT/1 404 no such publish\n"))
+		return
+	}
+	// The request says which kind of way in it wants, and it has to be
+	// the kind the publish is: a client that asks for the box of a
+	// publish that opens a port gets nothing.
+	if kind != "" && kind != publish.Kind {
+		g.logf("refused account=%s publish=%s: that is not the published kind", account, name)
 		conn.Write([]byte("TNT/1 404 no such publish\n"))
 		return
 	}
@@ -565,15 +574,21 @@ func (g *Gateway) logf(format string, args ...any) {
 	}
 }
 
-// parseRequest pulls the port out of a request frame.
+// parseRequest pulls the port and the kind out of a request frame.
 //
 // Who is asking is not in the frame — that came from the certificate.
-func parseRequest(line string) int {
-	port := 0
+func parseRequest(line string) (port int, kind string) {
 	for _, field := range strings.Fields(strings.TrimSpace(line)) {
-		if strings.HasPrefix(field, "port=") {
-			fmt.Sscanf(strings.TrimPrefix(field, "port="), "%d", &port)
+		name, value, found := strings.Cut(field, "=")
+		if !found {
+			continue
+		}
+		switch name {
+		case "port":
+			fmt.Sscanf(value, "%d", &port)
+		case "kind":
+			kind = value
 		}
 	}
-	return port
+	return port, kind
 }

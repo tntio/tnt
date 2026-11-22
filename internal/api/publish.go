@@ -9,11 +9,11 @@ import (
 	"strings"
 )
 
-// Publish is an open way into a port of a box.
+// Publish is an open way into a box.
 //
-// The client asks for one when it wants to reach a port: the platform
-// answers with a name, and the gateway resolves that name back to the box
-// and the port when the traffic arrives.
+// The client asks for one when it wants to reach a box: a port of it, or
+// the box itself. The platform answers with a name, and the gateway
+// resolves that name back to the box when the traffic arrives.
 type Publish struct {
 	// ID is the publish's identifier, and the label in the name.
 	ID string `json:"id"`
@@ -22,14 +22,28 @@ type Publish struct {
 	Host string `json:"host"`
 	// Box is the box's name.
 	Box string `json:"box"`
-	// Port is the port inside the box.
+	// Port is the port inside the box. Zero for a publish of the box
+	// itself: the session runs in the box, not in a port of it.
 	Port int `json:"port"`
+	// Kind says what the publish opens: "port" or "shell".
+	Kind string `json:"kind"`
 	// Gateway is where the gateway listens. The node publishes there,
 	// so the client goes there too.
 	Gateway string `json:"gateway"`
 	// State is "ready" once the machine has published the port.
 	State string `json:"state"`
 }
+
+// The kinds of publish.
+const (
+	// PublishKindPort is a way into a port of a box.
+	PublishKindPort = "port"
+	// PublishKindShell is a way into the box itself.
+	//
+	// The session runs in the box: the machine's SSH endpoint is what
+	// the client talks to, and the box needs no sshd of its own.
+	PublishKindShell = "shell"
+)
 
 // Publish states.
 const (
@@ -49,11 +63,27 @@ const (
 // `POST /boxes/{id}/publishes`. The box is already in the path; the body
 // only says which port.
 func (c *Client) CreatePublish(ctx context.Context, boxID string, port int) (*Publish, error) {
-	body, err := json.Marshal(map[string]any{"port": port})
+	body, err := json.Marshal(map[string]any{"kind": PublishKindPort, "port": port})
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
+	return c.createPublish(ctx, boxID, body)
+}
 
+// CreateShellPublish asks for a way into the box itself.
+//
+// It is not a port: the session runs in the box, and what the client
+// talks to is the machine's SSH endpoint.
+func (c *Client) CreateShellPublish(ctx context.Context, boxID string) (*Publish, error) {
+	body, err := json.Marshal(map[string]any{"kind": PublishKindShell})
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	return c.createPublish(ctx, boxID, body)
+}
+
+// createPublish asks the platform for a way in.
+func (c *Client) createPublish(ctx context.Context, boxID string, body []byte) (*Publish, error) {
 	var p Publish
 	if err := c.do(ctx, http.MethodPost, boxPublishPath(boxID), body, &p); err != nil {
 		return nil, err

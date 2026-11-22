@@ -146,12 +146,21 @@ CREATE TABLE box_events (
 -- belongs to the project that asked for it. Which machine carries the
 -- box is the box's own business: the machine is read from boxes.node_id,
 -- so a publish follows the box when it moves.
+-- A publish is one client's way in: a name the gateway can resolve.
+--
+-- Two kinds: a port of the box, or the box itself. A shell publish has no
+-- port -- the session runs in the box, not in a port of it.
 CREATE TABLE publishes (
   id         TEXT NOT NULL PRIMARY KEY,
   box_id     TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
-  port       INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+  port       INTEGER,
+  kind       TEXT NOT NULL DEFAULT 'port' CHECK (kind IN ('port', 'shell')),
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  CHECK (
+    (kind = 'port' AND port BETWEEN 1 AND 65535) OR
+    (kind = 'shell' AND port IS NULL)
+  )
 );
 
 CREATE INDEX publishes_box ON publishes (box_id);

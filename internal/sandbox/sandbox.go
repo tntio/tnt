@@ -32,6 +32,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -85,6 +86,39 @@ type Sandbox interface {
 	// checks its own picture against it, so a box the machine does not
 	// have is a box that is not running — whatever the platform thought.
 	Running(ctx context.Context) ([]string, error)
+
+	// Exec runs a command inside a box.
+	//
+	// The box is woken up first if it is asleep: a command needs a
+	// machine to run on. The streams are the command's own — what comes
+	// in on stdin goes out on stdout and stderr as the command writes
+	// it — and the number it returns is the command's exit status.
+	//
+	// This is how a person gets into a box: the machine runs the
+	// command inside the box's container, so the box needs no sshd of
+	// its own.
+	Exec(ctx context.Context, box string, spec ExecSpec, stdin io.Reader, stdout, stderr io.Writer) (int, error)
+}
+
+// ExecSpec says what to run inside a box.
+type ExecSpec struct {
+	// Command is the command line to run, the way a person would type
+	// it. Empty means the box's login shell.
+	Command string
+	// Env are the environment variables the command gets.
+	Env []string
+	// TTY says whether the command wants a terminal.
+	TTY bool
+	// Term is the kind of terminal it wants, when it wants one.
+	Term string
+	// Width and Height are how big the terminal is.
+	Width  int
+	Height int
+	// Workdir is where the command starts, inside the box.
+	Workdir string
+	// User is who the command runs as. Empty means the runtime's own
+	// choice.
+	User string
 }
 
 // initBinary is the container's PID 1: the rootfs's own init.

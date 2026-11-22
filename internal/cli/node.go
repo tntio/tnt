@@ -12,6 +12,7 @@ import (
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/node"
 	"tnthub.com/tnt/internal/sandbox"
+	"tnthub.com/tnt/internal/sshd"
 )
 
 // fleetConnect joins this machine to a fleet.
@@ -256,11 +257,34 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 
 	logf := func(format string, args ...any) { fmt.Fprintf(env.Stderr, format+"\n", args...) }
 
+	// The machine's SSH endpoint.
+	//
+	// It is not a socket: the connections come from the publisher, and
+	// only for a publish of a box's shell. The sessions it serves run
+	// in the boxes, so a box needs no sshd of its own.
+	hostKey, err := sshd.LoadHostKey(sshd.HostKeyPath(env.nodePath()))
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt fleet node: %v\n", err)
+		return ExitError
+	}
+	shell := sshd.New(boxes, hostKey)
+	shell.Logf = logf
+
+	publisher := node.NewPublisher(certificate.TLSConfig)
+	publisher.Shell = shell
+	publisher.Logf = logf
+
+	go func() {
+		if err := shell.Serve(ctx); err != nil {
+			fmt.Fprintf(env.Stderr, "tnt fleet node: the ssh endpoint: %v\n", err)
+		}
+	}()
+
 	client := &node.Client{
 		URL:           url,
 		Project:       conn.credential.ID,
 		Key:           &conn.credential.Key,
-		Publisher:     node.NewPublisher(certificate.TLSConfig),
+		Publisher:     publisher,
 		Sandbox:       boxes,
 		Fleet:         cfg.Fleet,
 		Host:          cfg.Host,

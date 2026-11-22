@@ -6,6 +6,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"tnthub.com/tnt/internal/api"
 )
 
 // The framing below is provisional.
@@ -17,6 +19,7 @@ import (
 // The shape:
 //
 //	client -> gateway:  "TNT/1 port=8080\n"
+//	client -> gateway:  "TNT/1 kind=shell\n"
 //	gateway -> client:  "TNT/1 200 ok\n"        (optional)
 //	then raw bytes in both directions
 //
@@ -32,19 +35,45 @@ import (
 // ProtocolVersion is the framing version sent on the request line.
 const ProtocolVersion = "TNT/1"
 
+// The kinds of request.
+//
+// They are the kinds of publish: the request says which kind of way in
+// the client wants.
+const (
+	// KindPort asks for a port inside the box.
+	KindPort = api.PublishKindPort
+	// KindShell asks for the box itself: the session runs in it.
+	KindShell = api.PublishKindShell
+)
+
 // Request is the first thing the client sends after the TLS handshake.
 type Request struct {
 	// RemotePort is the port inside the box to connect to.
 	RemotePort int
+	// Kind says what the client wants: a port of the box, or the box
+	// itself.
+	Kind string
 }
 
 // WriteRequest writes the request frame.
+//
+// A port is asked for the way it always was. A box is asked for by its
+// kind: there is no port of it to name, because the session runs in the
+// box.
 func WriteRequest(w io.Writer, req Request) error {
-	if req.RemotePort <= 0 || req.RemotePort > 65535 {
-		return fmt.Errorf("invalid remote port %d", req.RemotePort)
+	var line string
+	switch req.Kind {
+	case "", KindPort:
+		if req.RemotePort <= 0 || req.RemotePort > 65535 {
+			return fmt.Errorf("invalid remote port %d", req.RemotePort)
+		}
+		line = fmt.Sprintf("%s port=%d\n", ProtocolVersion, req.RemotePort)
+	case KindShell:
+		line = fmt.Sprintf("%s kind=%s\n", ProtocolVersion, KindShell)
+	default:
+		return fmt.Errorf("unknown request kind %q", req.Kind)
 	}
 
-	line := fmt.Sprintf("%s port=%d\n", ProtocolVersion, req.RemotePort)
 	if _, err := io.WriteString(w, line); err != nil {
 		return fmt.Errorf("write gateway request: %w", err)
 	}

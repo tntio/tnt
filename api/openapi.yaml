@@ -1040,7 +1040,7 @@ paths:
     post:
       operationId: createPublish
       tags: [publishes]
-      summary: Open a way into a port of a box
+      summary: Open a way into a box
       description: |
         The client asks for a way in; the platform picks the machine that
         carries the box, tells it to publish the port to the gateway, and
@@ -1048,7 +1048,13 @@ paths:
         client uses from then on.
 
         A publish belongs to a box, so the collection lives under it. The
-        body only names the port inside the box.
+        body says what to open:
+
+        - `port` — a port inside the box. The usual way in.
+        - `shell` — the box itself. The session runs **in** the box: the
+          machine speaks the SSH protocol, and the command is run in the
+          box's own container. A box needs no sshd of its own this way,
+          and no change to its rootfs.
 
         The name is per publish, not per box: two clients asking for the
         same port get two names, and one of them going away does not take
@@ -1064,11 +1070,19 @@ paths:
           application/json:
             schema:
               type: object
-              required: [port]
               properties:
+                kind:
+                  type: string
+                  description: |
+                    What to open: `port` (a port inside the box) or
+                    `shell` (the box itself). The default is `port`.
+                  enum: [port, shell]
+                  example: port
                 port:
                   type: integer
-                  description: The port inside the box.
+                  description: |
+                    The port inside the box. Not needed for a publish of
+                    the box itself.
                   example: 22
             example:
               port: 22
@@ -1629,7 +1643,7 @@ components:
 
     Publish:
       type: object
-      required: [id, host, box, port]
+      required: [id, host, box, kind]
       properties:
         id:
           type: string
@@ -1645,8 +1659,18 @@ components:
           example: web
         port:
           type: integer
-          description: The port inside the box.
+          description: |
+            The port inside the box. Zero for a publish of the box
+            itself: the session runs in the box, not in a port of it.
           example: 22
+        kind:
+          type: string
+          description: |
+            What the publish opens: `port` (a port of the box) or
+            `shell` (the box itself — the session runs in it, and the
+            box needs no sshd of its own).
+          enum: [port, shell]
+          example: port
         gateway:
           type: string
           description: |

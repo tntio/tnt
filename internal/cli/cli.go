@@ -160,8 +160,21 @@ type globals struct {
 	// given, so that they can be refused where they mean nothing.
 	fleetSettingsSet bool
 
+	// stdio says the box's shell is reached by piping the bytes: the
+	// system's own ssh does the talking.
+	stdio    bool
+	stdioSet bool
+
+	// printConfig says the ssh configuration is wanted, not a session.
+	printConfig bool
+
 	rest    []string
 	unknown []string
+	// trailing is what came after the separator.
+	//
+	// Everything after `--` belongs to the command being run, not to
+	// tnt: its flags are the command's flags.
+	trailing []string
 }
 
 // parseGlobals extracts the global flags, leaving positionals in rest.
@@ -182,6 +195,14 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+
+		// Everything after the separator belongs to the command that
+		// is being run: `tnt box ssh web -- ls -l` runs `ls -l`, and
+		// the `-l` is the command's flag, not tnt's.
+		if arg == "--" {
+			g.trailing = append(g.trailing, args[i+1:]...)
+			break
+		}
 
 		if !strings.HasPrefix(arg, "-") {
 			g.rest = append(g.rest, arg)
@@ -256,6 +277,11 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 			}
 			g.fleet = v
 			g.fleetSet = true
+		case "--stdio":
+			g.stdio = true
+			g.stdioSet = true
+		case "--print-config":
+			g.printConfig = true
 		case "--sandbox":
 			v, err := needValue()
 			if err != nil {
@@ -408,6 +434,17 @@ func Run(ctx context.Context, args []string, env *Env) int {
 
 	group := g.rest[0]
 	rest := g.rest[1:]
+
+	// The flags that belong to one command are refused everywhere else.
+	// Silently ignoring them would hide a wrong command line.
+	if g.stdioSet && !(group == "box" && len(rest) > 0 && rest[0] == "ssh") {
+		fmt.Fprintln(env.Stderr, "tnt: --stdio belongs to `tnt box ssh`")
+		return ExitUsage
+	}
+	if g.printConfig && !(group == "box" && len(rest) > 0 && rest[0] == "ssh") {
+		fmt.Fprintln(env.Stderr, "tnt: --print-config belongs to `tnt box ssh`")
+		return ExitUsage
+	}
 
 	switch group {
 	case "project":

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"tnthub.com/tnt/internal/sshd"
 )
 
 // The data link: a machine publishes a port to the gateway.
@@ -65,6 +67,16 @@ type Publisher struct {
 	// reaches. nil means net.Dialer.
 	Local func(ctx context.Context, network, addr string) (net.Conn, error)
 
+	// Shell is the machine's SSH endpoint.
+	//
+	// A publish of a box's shell does not reach a port of the box: it
+	// reaches this, and the session it carries runs in the box. It may
+	// be nil — a machine without it simply has no shell to give.
+	Shell *sshd.Server
+
+	// Logf writes a line to the log. nil means no logging.
+	Logf func(format string, args ...any)
+
 	mu sync.Mutex
 	// gateway is where the gateway listens, e.g. "127.0.0.1:8443". The
 	// platform says so when the machine connects.
@@ -80,6 +92,13 @@ type Publisher struct {
 	published map[string]publishedPort
 }
 
+// logf writes one log line, if logging is on.
+func (p *Publisher) logf(format string, args ...any) {
+	if p.Logf != nil {
+		p.Logf(format, args...)
+	}
+}
+
 // LocalResolver gives the address to dial for a published port.
 //
 // refresh asks the machine to look at the box again: it is what the
@@ -89,13 +108,16 @@ type Publisher struct {
 type LocalResolver func(ctx context.Context, refresh bool) (string, error)
 
 // publishedPort is what a publish offers: a port and the local endpoint
-// it reaches.
+// it reaches — or the box's shell, which is not a port at all.
 type publishedPort struct {
 	port int
 	// box is the box this publish reaches, by id.
 	box string
 	// local gives the address to dial, right now.
 	local LocalResolver
+	// shell says the publish opens the box itself: the tunnel carries
+	// an SSH session, and the session runs in the box.
+	shell bool
 }
 
 // controlConn is the machine's control connection to the gateway.
@@ -161,6 +183,20 @@ func (p *Publisher) Publish(ctx context.Context, id, box string, port int, local
 	return p.register(ctx, id, port)
 }
 
+// PublishShell publishes the box's shell.
+//
+// The tunnel does not reach a port of the box: it reaches the machine's
+// SSH endpoint, and the box it belongs to goes with it. That is what
+// keeps a project inside its own boxes — the box is named by the
+// tunnel, not by the name on the SSH login.
+func (p *Publisher) PublishShell(ctx context.Context, id, box string) error {
+	p.mu.Lock()
+	p.published[id] = publishedPort{box: box, shell: true}
+	p.mu.Unlock()
+
+	return p.register(ctx, id, 0)
+}
+
 // register opens the control connection for a published port.
 func (p *Publisher) register(ctx context.Context, id string, port int) error {
 	addr := p.gatewayAddress()
@@ -196,15 +232,9 @@ func (p *Publisher) register(ctx context.Context, id string, port int) error {
 		go old.conn.Close()
 	}
 	p.controls[id] = control
-	local := LocalResolver(nil)
-	box := ""
-	if entry, ok := p.published[id]; ok {
-		local = entry.local
-		box = entry.box
-	}
 	p.mu.Unlock()
 
-	go p.serve(ctx, control, id, box, local)
+	go p.serve(ctx, control, id)
 	return nil
 }
 
@@ -239,7 +269,7 @@ func (p *Publisher) Close() {
 //
 // A control connection that drops is opened again: a published port that
 // stops being published is a port that quietly stops working.
-func (p *Publisher) serve(ctx context.Context, control *controlConn, id, box string, local LocalResolver) {
+func (p *Publisher) serve(ctx context.Context, control *controlConn, id string) {
 	for {
 		line, err := control.br.ReadString('\n')
 		if err != nil {
@@ -251,14 +281,14 @@ func (p *Publisher) serve(ctx context.Context, control *controlConn, id, box str
 			continue
 		}
 
-		go p.openWork(ctx, id, workID, box, local)
+		go p.openWork(ctx, id, workID)
 	}
 
 	// The connection is gone. Open it again, unless the publish was
 	// taken away in the meantime.
 	for ctx.Err() == nil {
 		p.mu.Lock()
-		port, wanted := p.published[id]
+		entry, wanted := p.published[id]
 		p.mu.Unlock()
 		if !wanted {
 			return
@@ -270,7 +300,7 @@ func (p *Publisher) serve(ctx context.Context, control *controlConn, id, box str
 		case <-time.After(retryWait):
 		}
 
-		if err := p.register(ctx, id, port.port); err == nil {
+		if err := p.register(ctx, id, entry.port); err == nil {
 			return
 		}
 	}
@@ -280,7 +310,7 @@ func (p *Publisher) serve(ctx context.Context, control *controlConn, id, box str
 //
 // The gateway is waiting for it: it asked over the control connection and
 // will not answer the client until this arrives.
-func (p *Publisher) openWork(ctx context.Context, publishID, workID, box string, local LocalResolver) {
+func (p *Publisher) openWork(ctx context.Context, publishID, workID string) {
 	addr := p.gatewayAddress()
 	if addr == "" {
 		return
@@ -306,12 +336,33 @@ func (p *Publisher) openWork(ctx context.Context, publishID, workID, box string,
 		return
 	}
 
+	p.mu.Lock()
+	entry, wanted := p.published[publishID]
+	p.mu.Unlock()
+	if !wanted {
+		conn.Close()
+		return
+	}
+
+	// A publish of the box's shell does not reach a port of the box: it
+	// reaches the machine's SSH endpoint, and the session it carries
+	// runs in the box.
+	if entry.shell {
+		if p.Shell == nil {
+			p.logf("the publish %s wants a shell, and this machine has none", publishID)
+			conn.Close()
+			return
+		}
+		p.Shell.Accept(entry.box, conn)
+		return
+	}
+
 	dialLocal := p.Local
 	if dialLocal == nil {
 		dialLocal = (&net.Dialer{}).DialContext
 	}
 
-	localConn, err := p.dialLocal(ctx, dialLocal, local)
+	localConn, err := p.dialLocal(ctx, dialLocal, entry.local)
 	if err != nil {
 		conn.Close()
 		return
@@ -408,6 +459,9 @@ func closeWrite(conn net.Conn) {
 //
 // The machine says which node it is, so the gateway can check that the
 // machine publishing the port is the one carrying the box.
+//
+// The port is zero for a publish of a box's shell: the session runs in
+// the box, and there is no port of it to name.
 func WritePublish(w io.Writer, id, nodeID string, port int) error {
 	if strings.TrimSpace(id) == "" {
 		return fmt.Errorf("the publish needs an id")
@@ -415,7 +469,7 @@ func WritePublish(w io.Writer, id, nodeID string, port int) error {
 	if strings.TrimSpace(nodeID) == "" {
 		return fmt.Errorf("the publish needs a node")
 	}
-	if port < 1 || port > 65535 {
+	if port < 0 || port > 65535 {
 		return fmt.Errorf("the publish needs a port")
 	}
 	_, err := fmt.Fprintf(w, "%s %s id=%s node=%s port=%d\n", ProtocolVersion, VerbPublish, id, nodeID, port)

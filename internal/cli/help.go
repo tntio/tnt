@@ -78,6 +78,7 @@ var helpTopics = map[string]helpKind{
 	"box events":       helpOfLeaf,
 	"box connections":  helpOfLeaf,
 	"box port-forward": helpOfLeaf,
+	"box ssh":          helpOfLeaf,
 
 	"fleet create":          helpOfLeaf,
 	"fleet list":            helpOfLeaf,
@@ -233,6 +234,30 @@ The last ten events are shown: created, running, suspend, error and moved.`)
   tnt box port-forward mybox 8080:80   # local 8080 -> remote 80
   tnt box port-forward mybox :80       # local port picked automatically
   tnt box port-forward mybox 9000      # local 9000 -> remote 9000`)
+	case "box ssh":
+		writeHelp(w, "tnt box ssh", "Run a command in a box, over SSH.", `  tnt box ssh <box> [--stdio] [-- command]
+
+The box needs no sshd of its own: the machine that carries it speaks the
+SSH protocol, and the session runs in the box.
+
+Examples:
+  tnt box ssh mybox -- ls -l           # run a command in the box
+  tnt box ssh mybox                    # a shell in the box
+  tnt box ssh mybox --stdio            # the bytes are piped; the system's
+                                       # own ssh does the talking
+  tnt box ssh --print-config           # the ssh configuration to use
+
+The exit code is the command's own.
+
+With --stdio the bytes go straight through, so the ordinary ssh can be
+used. Put this in ~/.ssh/config:
+
+  Host *.tnthub
+  	ProxyCommand tnt box ssh --stdio %h
+  	StrictHostKeyChecking=no
+  	UserKnownHostsFile=/dev/null
+
+and then ssh mybox.tnthub goes into mybox.`)
 	case "fleet":
 		fleetHelp(w)
 	case "fleet create":
@@ -378,6 +403,7 @@ Commands:
   tnt box events <box>                   Show what happened to a sandbox
   tnt box connections <box>              Show who is connected right now
   tnt box port-forward <box> [L:]R       Forward a local port to a port in the box
+  tnt box ssh <box> [--stdio] [-- cmd]   Run a command in a box, over SSH
 
 The platform picks the fleet and the machine: a box does not name either.
 

@@ -193,7 +193,7 @@ func (h *NodeHub) HostOnline(host string) bool {
 // waits instead — it is left for a machine with room — and the client is
 // told at once, rather than sitting on a connection that may never come
 // back.
-func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int) error {
+func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int, kind string) error {
 	conn, ok := h.connection(nodeID)
 	if !ok {
 		return api.NewFault(409, api.CodeWaitingCapacity,
@@ -225,6 +225,7 @@ func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int) error {
 		BoxID: boxID,
 		Box:   box,
 		Port:  port,
+		Kind:  kind,
 	})
 	if err != nil {
 		return err

@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"tnthub.com/tnt/internal/api"
+	"tnthub.com/tnt/internal/sandbox"
 	"tnthub.com/tnt/internal/store"
 )
 
@@ -55,6 +57,15 @@ func (s *countingSandbox) Stop(_ context.Context, box string) error {
 }
 
 func (s *countingSandbox) SetLimits(int, int) {}
+
+// Exec pretends to run a command in a box.
+//
+// The stand-in has no container: it says what it would have run and
+// comes back with a status.
+func (s *countingSandbox) Exec(_ context.Context, box string, spec sandbox.ExecSpec, _ io.Reader, stdout, _ io.Writer) (int, error) {
+	fmt.Fprintf(stdout, "ran %s in %s\n", spec.Command, box)
+	return 0, nil
+}
 
 // Running says what the machine has running: the boxes it started and
 // that it has not stopped.
@@ -158,6 +169,11 @@ func (brokenSandbox) Stop(context.Context, string) error { return nil }
 // SetLimits says how much of the machine the box may use.
 func (brokenSandbox) SetLimits(int, int) {}
 
+// Exec fails: the box does not come up, so there is nothing to run in.
+func (brokenSandbox) Exec(context.Context, string, sandbox.ExecSpec, io.Reader, io.Writer, io.Writer) (int, error) {
+	return 0, fmt.Errorf("the box cannot boot: this init gives up")
+}
+
 // Running says what the machine has running: nothing, because the box
 // never came up.
 func (brokenSandbox) Running(context.Context) ([]string, error) { return nil, nil }
@@ -180,7 +196,7 @@ func TestNodeHub_箱子起不来平台记成error(t *testing.T) {
 
 	// The platform asks the machine to publish the box's port. The
 	// machine tries to start the box first, and that is where it fails.
-	srv.hub.Assign(box.Node, "pub_1", box.ID, "web", 22)
+	srv.hub.Assign(box.Node, "pub_1", box.ID, "web", 22, api.PublishKindPort)
 
 	deadline := time.Now().Add(3 * time.Second)
 	var got boxRecord

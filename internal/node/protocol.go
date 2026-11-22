@@ -13,6 +13,8 @@
 // The shapes:
 //
 //	node -> platform:  {"type":"hello","fleet":"team","host":"web-01",…}
+//	platform -> node:  {"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80}
+//	platform -> node:  {"type":"assign","id":"pub-x","box_id":"box_y","box":"web","kind":"shell"}
 //	platform -> node:  {"type":"welcome","node_id":"nod_x","fleet":"team","gateway":"host:port"}
 //	platform -> node:  {"type":"start","box_id":"box_y","box":"web"}
 //	platform -> node:  {"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80}
@@ -161,6 +163,12 @@ type Message struct {
 	// rule itself is the platform's business — it is the one that
 	// decides — so it is not repeated on every box.
 	IdleSeconds int `json:"idle_seconds,omitempty"`
+
+	// assign: what kind of publish this is.
+	//
+	// A port publish opens a port of the box; a shell publish opens the
+	// box itself, and the session it carries runs in the box.
+	Kind string `json:"kind,omitempty"`
 
 	// assign, unassign, published and remove: which publish this is
 	// about.

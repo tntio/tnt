@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/node"
+	"tnthub.com/tnt/internal/sandbox"
 	"tnthub.com/tnt/internal/sign"
 	"tnthub.com/tnt/internal/store"
 )
@@ -281,4 +283,12 @@ func (s *recordingSandbox) SetLimits(cpus, memoryMiB int) {
 	defer s.mu.Unlock()
 	s.cpus = cpus
 	s.memory = memoryMiB
+}
+
+// Exec pretends to run a command in a box.
+//
+// This stand-in has no container, and the tests that use it do not run
+// anything in one.
+func (s *recordingSandbox) Exec(context.Context, string, sandbox.ExecSpec, io.Reader, io.Writer, io.Writer) (int, error) {
+	return 0, nil
 }

@@ -232,3 +232,51 @@ func TestDeleteBox_箱子没了入口也没了(t *testing.T) {
 		t.Error("the publish is still there after the box was deleted")
 	}
 }
+
+// TestCreateShellPublish_箱子自己就是入口 is the shell.
+//
+// A publish of the box itself has no port: the session runs in the box,
+// and there is no port of it to name.
+func TestCreateShellPublish_箱子自己就是入口(t *testing.T) {
+	backend := setupPublish(t)
+
+	publish, err := backend.CreateShellPublish(context.Background(), boxIDOf(t, backend, "web"))
+	if err != nil {
+		t.Fatalf("CreateShellPublish failed: %v", err)
+	}
+	if publish.Kind != api.PublishKindShell {
+		t.Errorf("Kind = %q, want %q", publish.Kind, api.PublishKindShell)
+	}
+	if publish.Port != 0 {
+		t.Errorf("Port = %d, want 0 — a shell publish has no port", publish.Port)
+	}
+
+	// It is recorded, and it is recorded as what it is: the gateway
+	// has to be able to tell a port from a box.
+	found, ok := backend.store.FindPublish(publish.ID)
+	if !ok {
+		t.Fatal("the publish was not recorded")
+	}
+	if found.Kind != api.PublishKindShell {
+		t.Errorf("the recorded kind is %q, want %q", found.Kind, api.PublishKindShell)
+	}
+	if found.Port != 0 {
+		t.Errorf("the recorded port is %d, want 0", found.Port)
+	}
+}
+
+// TestCreatePublish_端口的发布是端口 is the other kind.
+func TestCreatePublish_端口的发布是端口(t *testing.T) {
+	backend := setupPublish(t)
+
+	publish, err := backend.CreatePublish(context.Background(), boxIDOf(t, backend, "web"), 8080)
+	if err != nil {
+		t.Fatalf("CreatePublish failed: %v", err)
+	}
+	if publish.Kind != api.PublishKindPort {
+		t.Errorf("Kind = %q, want %q", publish.Kind, api.PublishKindPort)
+	}
+	if publish.Port != 8080 {
+		t.Errorf("Port = %d, want 8080", publish.Port)
+	}
+}

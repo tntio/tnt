@@ -397,6 +397,14 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 		return
 	}
 
+	// A publish of the box's shell is not a port: the session runs in
+	// the box, and what the client talks to is this machine's SSH
+	// endpoint.
+	if msg.Kind == api.PublishKindShell {
+		c.assignShell(ctx, conn, msg)
+		return
+	}
+
 	// The box is named by its id: a name is unique per account, and two
 	// accounts may each own a box called "web".
 	//
@@ -432,6 +440,48 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 	}
 
 	c.logf("published %s:%d as %s", msg.Box, msg.Port, msg.ID)
+	c.reply(conn, Message{Type: TypePublished, ID: msg.ID})
+}
+
+// assignShell publishes the box's shell.
+//
+// The session runs in the box: what the client talks to is this
+// machine's SSH endpoint, and the box needs no sshd of its own.
+//
+// The box is started first. A session needs a machine to run on, and a
+// box that is asleep is a box that has to be booted before anything can
+// happen in it.
+func (c *Client) assignShell(ctx context.Context, conn *websocket.Conn, msg Message) {
+	if c.Sandbox == nil {
+		err := "this machine has no sandbox to run boxes in"
+		c.logf("could not publish the shell of %s: %s", msg.Box, err)
+		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err})
+		return
+	}
+	if c.Publisher == nil || c.Publisher.Shell == nil {
+		err := "this machine has no ssh endpoint"
+		c.logf("could not publish the shell of %s: %s", msg.Box, err)
+		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err})
+		return
+	}
+
+	if err := c.Sandbox.Start(ctx, msg.BoxID); err != nil {
+		c.logf("could not run the box %s: %v", msg.Box, err)
+		c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
+		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
+		return
+	}
+
+	c.ReportState(msg.BoxID, api.BoxStateRunning, "the box came up")
+	c.reportRunningNow()
+
+	if err := c.Publisher.PublishShell(ctx, msg.ID, msg.BoxID); err != nil {
+		c.logf("could not publish the shell of %s: %v", msg.Box, err)
+		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
+		return
+	}
+
+	c.logf("published the shell of %s as %s", msg.Box, msg.ID)
 	c.reply(conn, Message{Type: TypePublished, ID: msg.ID})
 }
 

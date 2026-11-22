@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -53,6 +54,10 @@ type Options struct {
 	// carry an init — see the package comment.
 	RootFS string
 
+	// Shell is the shell a command runs in inside a box. Empty means
+	// DefaultShell.
+	Shell string
+
 	// BoxesDir is where the boxes keep their files.
 	BoxesDir string
 
@@ -76,6 +81,14 @@ type Manager struct {
 	// place, so the shapes the sandbox asks the runtime for can be
 	// checked without a container runtime.
 	runner func(ctx context.Context, args ...string) ([]byte, error)
+
+	// execRunner runs a command in a container.
+	//
+	// It is the podman CLI as well, but it streams: the command's own
+	// input and output are the session's. The tests put a stand-in in
+	// its place, so the shape of the call can be checked without a
+	// container runtime.
+	execRunner func(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) error
 
 	mu    sync.Mutex
 	boxes map[string]*box

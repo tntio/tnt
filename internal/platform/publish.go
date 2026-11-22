@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/store"
@@ -26,9 +27,11 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxID str
 	}
 	noteProject(r, project)
 
-	// The box is in the path; the body only says which port inside it.
+	// The box is in the path; the body says what to open: a port of the
+	// box, or the box itself.
 	var body struct {
-		Port int `json:"port"`
+		Kind string `json:"kind"`
+		Port int    `json:"port"`
 	}
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -41,9 +44,24 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxID str
 			return
 		}
 	}
-	if body.Port < 1 || body.Port > 65535 {
+
+	kind := strings.TrimSpace(body.Kind)
+	if kind == "" {
+		kind = api.PublishKindPort
+	}
+	switch kind {
+	case api.PublishKindPort:
+		if body.Port < 1 || body.Port > 65535 {
+			writeError(r, w, http.StatusBadRequest, "bad_request",
+				"the port is required — it is the port inside the box")
+			return
+		}
+	case api.PublishKindShell:
+		// The session runs in the box: there is no port of it to name.
+		body.Port = 0
+	default:
 		writeError(r, w, http.StatusBadRequest, "bad_request",
-			"the port is required — it is the port inside the box")
+			"a publish opens a port of a box or the box itself")
 		return
 	}
 
@@ -79,7 +97,12 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxID str
 	}
 
 	backend := store.NewBackend(s.store, project.ID)
-	publish, err := backend.CreatePublish(r.Context(), boxID, body.Port)
+	var publish *store.Publish
+	if kind == api.PublishKindShell {
+		publish, err = backend.CreateShellPublish(r.Context(), boxID)
+	} else {
+		publish, err = backend.CreatePublish(r.Context(), boxID, body.Port)
+	}
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -103,7 +126,7 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxID str
 	// The machine may not be there after all. The box waits for a
 	// machine then, and the client is told at once rather than waiting
 	// for one that may never come back.
-	if err := s.hub.Assign(machine.ID, publish.ID, publish.Box, box.Name, publish.Port); err != nil {
+	if err := s.hub.Assign(machine.ID, publish.ID, publish.Box, box.Name, publish.Port, publish.Kind); err != nil {
 		backend.DeletePublish(r.Context(), publish.ID)
 		if fault, ok := api.AsFault(err); ok && fault.Code == api.CodeWaitingCapacity {
 			if err := s.store.WaitForCapacity(placed.ID,
@@ -120,6 +143,7 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxID str
 		Host:    store.PublishName(publish.ID),
 		Box:     box.Name,
 		Port:    publish.Port,
+		Kind:    publish.Kind,
 		Gateway: s.hub.gateway(),
 		State:   api.PublishReady,
 	})
