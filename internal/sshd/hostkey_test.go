@@ -6,13 +6,13 @@ import (
 	"testing"
 )
 
-// TestLoadHostKey_机器的钥匙留在机器上 is the key.
+// TestLoadHostKey_TheMachinesKeyStaysOnTheMachine is the key.
 //
 // It belongs to the machine, not to a box: every box the machine
 // carries is reached with the same key, and the key survives a restart,
 // so a client that remembers it is not told something new every time
 // the machine comes back.
-func TestLoadHostKey_机器的钥匙留在机器上(t *testing.T) {
+func TestLoadHostKey_TheMachinesKeyStaysOnTheMachine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ssh_host_ed25519")
 
 	first, err := LoadHostKey(path)
@@ -37,10 +37,10 @@ func TestLoadHostKey_机器的钥匙留在机器上(t *testing.T) {
 	}
 }
 
-// TestHostKeyPath_钥匙跟着节点文件 is where the key lives.
+// TestHostKeyPath_TheKeyFollowsTheNodeFile is where the key lives.
 //
 // It sits next to the node file, so $TNT_CONFIG_DIR moves both.
-func TestHostKeyPath_钥匙跟着节点文件(t *testing.T) {
+func TestHostKeyPath_TheKeyFollowsTheNodeFile(t *testing.T) {
 	path := HostKeyPath("/home/somebody/.config/tnt/node.json")
 	want := "/home/somebody/.config/tnt/ssh_host_ed25519"
 	if path != want {

@@ -10,7 +10,7 @@ import (
 	"tnthub.com/tnt/internal/sign"
 )
 
-func TestCurrentProject_请求带签名(t *testing.T) {
+func TestCurrentProject_SendsTheSignature(t *testing.T) {
 	var gotAuth, gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
@@ -43,7 +43,7 @@ func TestCurrentProject_请求带签名(t *testing.T) {
 	}
 }
 
-func TestCurrentProject_没有钥匙时不发认证头(t *testing.T) {
+func TestCurrentProject_NoKeyMeansNoAuthHeader(t *testing.T) {
 	var hadAuth bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, hadAuth = r.Header["Authorization"]
@@ -60,7 +60,7 @@ func TestCurrentProject_没有钥匙时不发认证头(t *testing.T) {
 	}
 }
 
-func TestCurrentProject_解析错误信封(t *testing.T) {
+func TestCurrentProject_ParsesTheErrorEnvelope(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		w.Write([]byte(`{"error":{"code":"invalid_signature","message":"signature rejected","request_id":"req_2f8a41"}}`))
@@ -91,7 +91,7 @@ func TestCurrentProject_解析错误信封(t *testing.T) {
 	}
 }
 
-func TestCurrentProject_信封解不开时保留状态码(t *testing.T) {
+func TestCurrentProject_KeepsTheStatusWhenTheEnvelopeIsBroken(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 		w.Write([]byte(`upstream is down`))
@@ -115,7 +115,7 @@ func TestCurrentProject_信封解不开时保留状态码(t *testing.T) {
 	}
 }
 
-func TestCurrentProject_HTML错误页不进消息(t *testing.T) {
+func TestCurrentProject_AnHTMLPageIsNotAMessage(t *testing.T) {
 	// A proxy or a misrouted request answers with an HTML error page.
 	// Dumping that into the CLI output buries the actual problem, so it
 	// is dropped and only the status is reported.
@@ -175,7 +175,7 @@ func TestCreateProject(t *testing.T) {
 	}
 }
 
-func TestCreateProject_空id算失败(t *testing.T) {
+func TestCreateProject_AnEmptyIDIsAFailure(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"id":""}`))
 	}))
@@ -258,7 +258,7 @@ func TestListBoxes(t *testing.T) {
 	}
 }
 
-func TestListBoxes_接受多种响应形状(t *testing.T) {
+func TestListBoxes_AcceptsSeveralResponseShapes(t *testing.T) {
 	// The platform response shape is provisional, so the client accepts
 	// a bare array and an envelope.
 	cases := []struct {

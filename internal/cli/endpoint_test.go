@@ -2,12 +2,12 @@ package cli
 
 import "testing"
 
-// TestNormalizeEndpoint_版本前缀是协议的一部分 is the one address shape.
+// TestNormalizeEndpoint_TheVersionIsPartOfTheURL is the one address shape.
 //
 // The user names the platform; the version prefix is the protocol's
 // business. Both spellings mean the same server, and neither one is
 // carried around to every command afterwards.
-func TestNormalizeEndpoint_版本前缀是协议的一部分(t *testing.T) {
+func TestNormalizeEndpoint_TheVersionIsPartOfTheURL(t *testing.T) {
 	cases := []struct {
 		in   string
 		want string

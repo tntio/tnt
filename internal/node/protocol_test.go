@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestControlURL_端点换成控制通道(t *testing.T) {
+func TestControlURL_TheEndpointBecomesTheControlChannel(t *testing.T) {
 	cases := map[string]string{
 		"http://127.0.0.1:8080/api/v1": "ws://127.0.0.1:8080/api/v1/nodes/connect",
 		"http://127.0.0.1:8080":        "ws://127.0.0.1:8080/nodes/connect",
@@ -23,7 +23,7 @@ func TestControlURL_端点换成控制通道(t *testing.T) {
 	}
 }
 
-func TestControlURL_不是HTTP端点(t *testing.T) {
+func TestControlURL_NotAnHTTPEndpoint(t *testing.T) {
 	for _, endpoint := range []string{"", "   ", "ftp://example.com", "not a url"} {
 		if _, err := ControlURL(endpoint); err == nil {
 			t.Errorf("ControlURL(%q) should have failed", endpoint)
@@ -31,7 +31,7 @@ func TestControlURL_不是HTTP端点(t *testing.T) {
 	}
 }
 
-func TestMessage_编码解码(t *testing.T) {
+func TestMessage_RoundTrips(t *testing.T) {
 	raw, err := Encode(Message{
 		Type:  TypeAssign,
 		ID:    "pub-1a2b3c",
@@ -58,13 +58,13 @@ func TestMessage_编码解码(t *testing.T) {
 	}
 }
 
-func TestDecode_没有类型(t *testing.T) {
+func TestDecode_NoType(t *testing.T) {
 	if _, err := Decode([]byte(`{"id":"pub-x"}`)); err == nil {
 		t.Fatal("a message with no type should have been refused")
 	}
 }
 
-func TestPublishFrame_来回(t *testing.T) {
+func TestPublishFrame_RoundTrips(t *testing.T) {
 	var b strings.Builder
 	if err := WritePublish(&b, "pub-1a2b3c", "nod_7f3a", 22); err != nil {
 		t.Fatalf("WritePublish failed: %v", err)
@@ -79,7 +79,7 @@ func TestPublishFrame_来回(t *testing.T) {
 	}
 }
 
-func TestPublishFrame_缺东西就拒绝(t *testing.T) {
+func TestPublishFrame_RejectsWhatIsMissing(t *testing.T) {
 	var b strings.Builder
 	if err := WritePublish(&b, "", "nod_7f3a", 22); err == nil {
 		t.Error("a publish with no id should have been refused")
@@ -103,7 +103,7 @@ func TestPublishFrame_缺东西就拒绝(t *testing.T) {
 	}
 }
 
-func TestParsePublish_不是publish帧(t *testing.T) {
+func TestParsePublish_NotAPublishFrame(t *testing.T) {
 	for _, line := range []string{
 		"TNT/1 port=22\n",
 		"TNT/2 work work=7f3a\n",
@@ -115,7 +115,7 @@ func TestParsePublish_不是publish帧(t *testing.T) {
 	}
 }
 
-func TestWorkFrame_来回(t *testing.T) {
+func TestWorkFrame_RoundTrips(t *testing.T) {
 	// The gateway asks for a connection.
 	request := "TNT/2 work work=7f3a\n"
 	workID, ok := ParseWork(request)
@@ -137,7 +137,7 @@ func TestWorkFrame_来回(t *testing.T) {
 	}
 }
 
-func TestParseWorkFrame_不是work帧(t *testing.T) {
+func TestParseWorkFrame_NotAWorkFrame(t *testing.T) {
 	for _, line := range []string{
 		"TNT/2 publish id=pub-x node=nod_y port=22\n",
 		"TNT/1 port=22\n",

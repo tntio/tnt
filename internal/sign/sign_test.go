@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func Test签名验得过(t *testing.T) {
+func TestTheSignatureVerifies(t *testing.T) {
 	key, err := Generate()
 	if err != nil {
 		t.Fatalf("generate a key: %v", err)
@@ -25,7 +25,7 @@ func Test签名验得过(t *testing.T) {
 	}
 }
 
-func Test签名认得出被改过的请求(t *testing.T) {
+func TestTheSignatureSpotsATamperedRequest(t *testing.T) {
 	key, err := Generate()
 	if err != nil {
 		t.Fatalf("generate a key: %v", err)
@@ -51,7 +51,7 @@ func Test签名认得出被改过的请求(t *testing.T) {
 	}
 }
 
-func Test签名认得出别人的钥匙(t *testing.T) {
+func TestTheSignatureSpotsSomebodyElsesKey(t *testing.T) {
 	key, err := Generate()
 	if err != nil {
 		t.Fatalf("generate a key: %v", err)
@@ -69,7 +69,7 @@ func Test签名认得出别人的钥匙(t *testing.T) {
 	}
 }
 
-func TestHeader能读回来(t *testing.T) {
+func TestTheHeaderComesBack(t *testing.T) {
 	key, err := Generate()
 	if err != nil {
 		t.Fatalf("generate a key: %v", err)
@@ -89,7 +89,7 @@ func TestHeader能读回来(t *testing.T) {
 	}
 }
 
-func Test读不出来的header(t *testing.T) {
+func TestAHeaderThatCannotBeRead(t *testing.T) {
 	cases := []string{
 		"",
 		"Bearer tok_abc",
@@ -104,7 +104,7 @@ func Test读不出来的header(t *testing.T) {
 	}
 }
 
-func TestID是从公钥推出来的(t *testing.T) {
+func TestTheIDComesFromThePublicKey(t *testing.T) {
 	key, err := Generate()
 	if err != nil {
 		t.Fatalf("generate a key: %v", err)
@@ -126,7 +126,7 @@ func TestID是从公钥推出来的(t *testing.T) {
 	}
 }
 
-func Test种子能重建钥匙(t *testing.T) {
+func TestTheSeedRebuildsTheKey(t *testing.T) {
 	key, err := Generate()
 	if err != nil {
 		t.Fatalf("generate a key: %v", err)
@@ -140,7 +140,7 @@ func Test种子能重建钥匙(t *testing.T) {
 	}
 }
 
-func Test时间差太大的签名不算数(t *testing.T) {
+func TestASignatureTooFarOffInTimeDoesNotCount(t *testing.T) {
 	key, err := Generate()
 	if err != nil {
 		t.Fatalf("generate a key: %v", err)

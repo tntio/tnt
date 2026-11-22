@@ -28,7 +28,7 @@ func newCertificateStore(t *testing.T) (*Store, string, string) {
 	return s, ensureProject(t, s, "u_a").ID, ensureProject(t, s, "u_b").ID
 }
 
-func TestRecordCertificate_签过就查得到(t *testing.T) {
+func TestRecordCertificate_ItIsFoundAfterwards(t *testing.T) {
 	s, a, _ := newCertificateStore(t)
 
 	if err := s.RecordCertificate(freshCertificate(a, "abc123", 15*time.Minute)); err != nil {
@@ -49,7 +49,7 @@ func TestRecordCertificate_签过就查得到(t *testing.T) {
 	}
 }
 
-func TestRevokeCertificates_掉线之后全部作废(t *testing.T) {
+func TestRevokeCertificates_AllAreDeadAfterLogout(t *testing.T) {
 	s, a, b := newCertificateStore(t)
 
 	for i := 0; i < 2; i++ {
@@ -89,7 +89,7 @@ func TestRevokeCertificates_掉线之后全部作废(t *testing.T) {
 	}
 }
 
-func TestRevokeCertificates_过期的不算(t *testing.T) {
+func TestRevokeCertificates_ExpiredOnesDoNotCount(t *testing.T) {
 	s, a, _ := newCertificateStore(t)
 
 	expired := freshCertificate(a, "dead", 15*time.Minute)
@@ -107,7 +107,7 @@ func TestRevokeCertificates_过期的不算(t *testing.T) {
 	}
 }
 
-func TestCertificates_按账号分开(t *testing.T) {
+func TestCertificates_KeptApartByAccount(t *testing.T) {
 	s, a, b := newCertificateStore(t)
 
 	if err := s.RecordCertificate(freshCertificate(a, "a", time.Minute)); err != nil {
@@ -126,7 +126,7 @@ func TestCertificates_按账号分开(t *testing.T) {
 	}
 }
 
-func TestRecordCertificate_过期很久的记录会被清掉(t *testing.T) {
+func TestRecordCertificate_OldRecordsAreCleanedUp(t *testing.T) {
 	s, a, _ := newCertificateStore(t)
 
 	old := freshCertificate(a, "old", 15*time.Minute)
@@ -147,7 +147,7 @@ func TestRecordCertificate_过期很久的记录会被清掉(t *testing.T) {
 	}
 }
 
-func TestCertificateStatus_吊销后仍在记录里(t *testing.T) {
+func TestCertificateStatus_StillRecordedAfterRevocation(t *testing.T) {
 	s, a, _ := newCertificateStore(t)
 
 	if err := s.RecordCertificate(freshCertificate(a, "gone", time.Minute)); err != nil {

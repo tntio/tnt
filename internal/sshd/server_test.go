@@ -18,13 +18,14 @@ import (
 	"tnthub.com/tnt/internal/sandbox"
 )
 
-// TestServer_会话落在隧道指的箱子上 is the isolation.
+// Gherkin scenario: 进不去别人的箱子 (features/ssh.feature)
+// TestServer_TheSessionRunsInTheBoxTheTunnelNamed is the isolation.
 //
 // A machine carries many boxes, and the name on the SSH login is
 // something the client chose. The box is named by the tunnel: the
 // publish is the box's, and the platform checked it. So a session runs
 // in the box the tunnel said, whatever the client called itself.
-func TestServer_会话落在隧道指的箱子上(t *testing.T) {
+func TestServer_TheSessionRunsInTheBoxTheTunnelNamed(t *testing.T) {
 	sb := &recordingSandbox{}
 	srv := New(sb, testHostKey(t))
 
@@ -56,11 +57,12 @@ func TestServer_会话落在隧道指的箱子上(t *testing.T) {
 	}
 }
 
-// TestServer_退出码是命令的 is the status.
+// Gherkin scenario: 命令的退出码就是它的退出码 (features/ssh.feature)
+// TestServer_TheStatusIsTheCommands is the status.
 //
 // A command that fails says so, and the client is told: a script that
 // runs something in a box has to be able to see how it ended.
-func TestServer_退出码是命令的(t *testing.T) {
+func TestServer_TheStatusIsTheCommands(t *testing.T) {
 	sb := &recordingSandbox{code: 42}
 	srv := New(sb, testHostKey(t))
 
@@ -86,13 +88,13 @@ func TestServer_退出码是命令的(t *testing.T) {
 	}
 }
 
-// TestServer_不要密码 is the trust.
+// TestServer_NoPasswordIsAsked is the trust.
 //
 // The client proved which project it is with a certificate the platform
 // signed, and the publish says which box that project may go into.
 // Asking again here would only be a second and weaker way of saying
 // the same thing.
-func TestServer_不要密码(t *testing.T) {
+func TestServer_NoPasswordIsAsked(t *testing.T) {
 	sb := &recordingSandbox{}
 	srv := New(sb, testHostKey(t))
 

@@ -9,13 +9,13 @@ import (
 	"testing"
 )
 
-// TestPodman_箱子起不来时说清为什么 is the reason a box did not come up.
+// TestPodman_SaysWhyTheBoxDidNotComeUp is the reason a box did not come up.
 //
 // The container is run with --rm, so the runtime takes it away when it
 // exits — and with it the reason. The machine runs the box once more
 // without --rm, so what the box said is still there to be read, and that
 // is what the operator is told.
-func TestPodman_箱子起不来时说清为什么(t *testing.T) {
+func TestPodman_SaysWhyTheBoxDidNotComeUp(t *testing.T) {
 	fake := &fakePodman{dies: true}
 	manager := newFakeManager(t, fake)
 
@@ -57,11 +57,11 @@ func TestPodman_箱子起不来时说清为什么(t *testing.T) {
 	}
 }
 
-// TestPodman_箱子起来了不留容器 is the ordinary box.
+// TestPodman_NoContainerIsLeftBehind is the ordinary box.
 //
 // The container is run with --rm, so the runtime takes it away when it
 // exits, and a box that sleeps leaves nothing behind on the machine.
-func TestPodman_箱子起来了不留容器(t *testing.T) {
+func TestPodman_NoContainerIsLeftBehind(t *testing.T) {
 	fake := &fakePodman{}
 	manager := newFakeManager(t, fake)
 

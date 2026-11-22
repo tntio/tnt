@@ -37,7 +37,8 @@ func tempRootfs(t *testing.T, init bool) string {
 	return dir
 }
 
-func TestCheckInit_没有init的rootfs不能用(t *testing.T) {
+// Gherkin scenario: 没有 init 的 rootfs 不能开机群节点 (features/sandbox.feature)
+func TestCheckInit_ARootfsWithoutInitIsRefused(t *testing.T) {
 	dir := tempRootfs(t, false)
 
 	err := checkInit(dir)
@@ -49,7 +50,7 @@ func TestCheckInit_没有init的rootfs不能用(t *testing.T) {
 	}
 }
 
-func TestCheckInit_有init的rootfs可以用(t *testing.T) {
+func TestCheckInit_ARootfsWithInitIsFine(t *testing.T) {
 	dir := tempRootfs(t, true)
 
 	if err := checkInit(dir); err != nil {
@@ -57,7 +58,7 @@ func TestCheckInit_有init的rootfs可以用(t *testing.T) {
 	}
 }
 
-func TestRootfsArch_认得镜像里的链接(t *testing.T) {
+func TestRootfsArch_KnowsTheLinkInTheImage(t *testing.T) {
 	dir := tempRootfs(t, true)
 
 	// The init is a script here, not an ELF binary: there is no
@@ -71,7 +72,7 @@ func TestRootfsArch_认得镜像里的链接(t *testing.T) {
 	}
 }
 
-func TestMaterialize_只拷一次(t *testing.T) {
+func TestMaterialize_CopiesOnlyOnce(t *testing.T) {
 	template := tempRootfs(t, true)
 	boxes := t.TempDir()
 	dest := filepath.Join(boxes, "web", "rootfs")
@@ -113,7 +114,7 @@ func TestMaterialize_只拷一次(t *testing.T) {
 	}
 }
 
-func TestMaterialize_拷贝是完整的(t *testing.T) {
+func TestMaterialize_TheCopyIsWhole(t *testing.T) {
 	template := tempRootfs(t, true)
 	if err := os.MkdirAll(filepath.Join(template, "etc", "apk"), 0o755); err != nil {
 		t.Fatalf("MkdirAll failed: %v", err)
@@ -136,7 +137,7 @@ func TestMaterialize_拷贝是完整的(t *testing.T) {
 	}
 }
 
-func TestRunArgv_一号进程是rootfs自己的init(t *testing.T) {
+func TestRunArgv_TheFirstProcessIsTheRootfsInit(t *testing.T) {
 	argv := runArgv("box_1234abcd", "tnt-web-1234abcd", "/srv/tnt/boxes/web/rootfs", 2, 512)
 
 	joined := strings.Join(argv, " ")
@@ -163,13 +164,13 @@ func TestRunArgv_一号进程是rootfs自己的init(t *testing.T) {
 	}
 }
 
-// TestRunArgvKeep_留着容器是为了看它说了什么 is the one run that keeps
+// TestRunArgvKeep_TheContainerIsKeptToBeRead is the one run that keeps
 // the container.
 //
 // A container that is run with --rm is taken away when it exits, and with
 // it the reason it exited. The run that finds out why a box did not come
 // up keeps the container, so what it said can still be read.
-func TestRunArgvKeep_留着容器是为了看它说了什么(t *testing.T) {
+func TestRunArgvKeep_TheContainerIsKeptToBeRead(t *testing.T) {
 	argv := runArgvKeep("box_1234abcd", "tnt-web-1234abcd", "/srv/tnt/boxes/web/rootfs", 2, 512)
 
 	joined := strings.Join(argv, " ")
@@ -181,11 +182,11 @@ func TestRunArgvKeep_留着容器是为了看它说了什么(t *testing.T) {
 	}
 }
 
-// TestNameTaken_名字被占着 is the runtime refusing a name.
+// TestNameTaken_TheNameIsTaken is the runtime refusing a name.
 //
 // It happens when a container is on its way out: the runtime has not
 // finished taking it away, and the name it holds is not free yet.
-func TestNameTaken_名字被占着(t *testing.T) {
+func TestNameTaken_TheNameIsTaken(t *testing.T) {
 	cases := []struct {
 		out  string
 		want bool
@@ -202,7 +203,7 @@ func TestNameTaken_名字被占着(t *testing.T) {
 	}
 }
 
-func TestContainerName_两个箱子不是一个容器(t *testing.T) {
+func TestContainerName_TwoBoxesAreNotOneContainer(t *testing.T) {
 	first := containerName("web")
 	second := containerName("web-2")
 
@@ -218,7 +219,7 @@ func TestContainerName_两个箱子不是一个容器(t *testing.T) {
 	}
 }
 
-func TestStub_假箱子会回答(t *testing.T) {
+func TestStub_TheStandInAnswers(t *testing.T) {
 	stub := NewStub()
 	defer stub.Close()
 
@@ -246,7 +247,7 @@ func TestStub_假箱子会回答(t *testing.T) {
 	}
 }
 
-func TestHostArch_是这台机器的架构(t *testing.T) {
+func TestHostArch_TheArchOfThisMachine(t *testing.T) {
 	if hostArch() != runtime.GOARCH {
 		t.Errorf("hostArch = %q, want %q", hostArch(), runtime.GOARCH)
 	}

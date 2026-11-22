@@ -11,7 +11,7 @@ func candidates() []Identity {
 	}
 }
 
-func TestResolve_先从id里找(t *testing.T) {
+func TestResolve_LooksInTheIDsFirst(t *testing.T) {
 	found, err := Resolve("box_2", candidates())
 	if err != nil {
 		t.Fatalf("Resolve failed: %v", err)
@@ -24,7 +24,7 @@ func TestResolve_先从id里找(t *testing.T) {
 	}
 }
 
-func TestResolve_名字唯一就用它(t *testing.T) {
+func TestResolve_AUniqueNameIsUsed(t *testing.T) {
 	found, err := Resolve("api", candidates())
 	if err != nil {
 		t.Fatalf("Resolve failed: %v", err)
@@ -34,7 +34,7 @@ func TestResolve_名字唯一就用它(t *testing.T) {
 	}
 }
 
-func TestResolve_id比名字优先(t *testing.T) {
+func TestResolve_TheIDBeatsTheName(t *testing.T) {
 	// A thing whose id happens to be another thing's name: the id
 	// wins, because it is the one thing that cannot be ambiguous.
 	things := []Identity{
@@ -51,7 +51,7 @@ func TestResolve_id比名字优先(t *testing.T) {
 	}
 }
 
-func TestResolve_名字不唯一就报错(t *testing.T) {
+func TestResolve_AnAmbiguousNameIsAnError(t *testing.T) {
 	_, err := Resolve("web", candidates())
 	if err == nil {
 		t.Fatal("a name that two things carry should have been refused")
@@ -68,7 +68,7 @@ func TestResolve_名字不唯一就报错(t *testing.T) {
 	}
 }
 
-func TestResolve_找不到就报错(t *testing.T) {
+func TestResolve_NotFoundIsAnError(t *testing.T) {
 	_, err := Resolve("ghost", candidates())
 	if err == nil {
 		t.Fatal("a name nothing carries should have been refused")
@@ -81,13 +81,13 @@ func TestResolve_找不到就报错(t *testing.T) {
 	}
 }
 
-func TestResolve_空名字报错(t *testing.T) {
+func TestResolve_AnEmptyNameIsAnError(t *testing.T) {
 	if _, err := Resolve("  ", candidates()); err == nil {
 		t.Fatal("an empty identity should have been refused")
 	}
 }
 
-func TestResolveID_拿的是id(t *testing.T) {
+func TestResolveID_ReturnsTheID(t *testing.T) {
 	id, err := ResolveID("api", candidates())
 	if err != nil {
 		t.Fatalf("ResolveID failed: %v", err)

@@ -27,7 +27,7 @@ func setupPublish(t *testing.T) *Backend {
 	return backend
 }
 
-func TestCreatePublish_记下箱子和端口(t *testing.T) {
+func TestCreatePublish_TheBoxAndThePortAreRecorded(t *testing.T) {
 	backend := setupPublish(t)
 
 	publish, err := backend.CreatePublish(context.Background(), boxIDOf(t, backend, "web"), 22)
@@ -62,7 +62,7 @@ func TestCreatePublish_记下箱子和端口(t *testing.T) {
 	}
 }
 
-func TestCreatePublish_每一条都有自己的名字(t *testing.T) {
+func TestCreatePublish_EachOneHasItsOwnName(t *testing.T) {
 	backend := setupPublish(t)
 	ctx := context.Background()
 
@@ -90,7 +90,8 @@ func TestCreatePublish_每一条都有自己的名字(t *testing.T) {
 	}
 }
 
-func TestCreatePublish_箱子不存在(t *testing.T) {
+// Gherkin scenario: 平台拒绝给不存在的沙箱发 publish (features/box.feature)
+func TestCreatePublish_TheBoxIsNotThere(t *testing.T) {
 	backend := setupPublish(t)
 
 	_, err := backend.CreatePublish(context.Background(), "box_ghost", 22)
@@ -102,7 +103,7 @@ func TestCreatePublish_箱子不存在(t *testing.T) {
 	}
 }
 
-func TestCreatePublish_端口不合法(t *testing.T) {
+func TestCreatePublish_ThePortIsNotValid(t *testing.T) {
 	backend := setupPublish(t)
 
 	for _, port := range []int{0, -1, 65536} {
@@ -117,7 +118,7 @@ func TestCreatePublish_端口不合法(t *testing.T) {
 	}
 }
 
-func TestDeletePublish_只有主人能删(t *testing.T) {
+func TestDeletePublish_OnlyTheOwnerMayDeleteIt(t *testing.T) {
 	backend := setupPublish(t)
 	ctx := context.Background()
 
@@ -140,7 +141,7 @@ func TestDeletePublish_只有主人能删(t *testing.T) {
 	}
 }
 
-func TestDeletePublish_删掉就查不到了(t *testing.T) {
+func TestDeletePublish_ItIsGoneAfterwards(t *testing.T) {
 	backend := setupPublish(t)
 	ctx := context.Background()
 
@@ -156,14 +157,14 @@ func TestDeletePublish_删掉就查不到了(t *testing.T) {
 	}
 }
 
-func TestPublishName_是域名(t *testing.T) {
+func TestPublishName_ItIsADomainName(t *testing.T) {
 	name := PublishName("pub-1a2b3c")
 	if name != "pub-1a2b3c.tnthub.app" {
 		t.Errorf("PublishName = %q, want %q", name, "pub-1a2b3c.tnthub.app")
 	}
 }
 
-func TestListPublishes_只列这个箱子的(t *testing.T) {
+func TestListPublishes_OnlyThisBoxs(t *testing.T) {
 	backend := setupPublish(t)
 	ctx := context.Background()
 
@@ -192,7 +193,7 @@ func TestListPublishes_只列这个箱子的(t *testing.T) {
 	_ = port80
 }
 
-func TestListPublishes_箱子不存在(t *testing.T) {
+func TestListPublishes_TheBoxIsNotThere(t *testing.T) {
 	backend := setupPublish(t)
 
 	_, err := backend.ListPublishes(context.Background(), "box_ghost")
@@ -204,7 +205,7 @@ func TestListPublishes_箱子不存在(t *testing.T) {
 	}
 }
 
-func TestDeleteBox_箱子没了入口也没了(t *testing.T) {
+func TestDeleteBox_TheWayInGoesWithTheBox(t *testing.T) {
 	backend := setupPublish(t)
 	ctx := context.Background()
 
@@ -233,11 +234,11 @@ func TestDeleteBox_箱子没了入口也没了(t *testing.T) {
 	}
 }
 
-// TestCreateShellPublish_箱子自己就是入口 is the shell.
+// TestCreateShellPublish_TheBoxItselfIsTheWayIn is the shell.
 //
 // A publish of the box itself has no port: the session runs in the box,
 // and there is no port of it to name.
-func TestCreateShellPublish_箱子自己就是入口(t *testing.T) {
+func TestCreateShellPublish_TheBoxItselfIsTheWayIn(t *testing.T) {
 	backend := setupPublish(t)
 
 	publish, err := backend.CreateShellPublish(context.Background(), boxIDOf(t, backend, "web"))
@@ -265,8 +266,8 @@ func TestCreateShellPublish_箱子自己就是入口(t *testing.T) {
 	}
 }
 
-// TestCreatePublish_端口的发布是端口 is the other kind.
-func TestCreatePublish_端口的发布是端口(t *testing.T) {
+// TestCreatePublish_APortPublishIsAPort is the other kind.
+func TestCreatePublish_APortPublishIsAPort(t *testing.T) {
 	backend := setupPublish(t)
 
 	publish, err := backend.CreatePublish(context.Background(), boxIDOf(t, backend, "web"), 8080)

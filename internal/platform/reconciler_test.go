@@ -55,13 +55,13 @@ func waitBoxStateIn(t *testing.T, st *store.Store, boxID, want string) store.Box
 	return store.Box{}
 }
 
-// TestNodeHub_机器自报的集合才是权威 is the point of the running frame.
+// TestNodeHub_TheMachinesOwnListIsTheTruth is the point of the running frame.
 //
 // The platform believes a box is running on a machine. The machine says
 // what it has, and the box is not on the list — it restarted, and the
 // container went with it. The platform takes its own picture back: the
 // box is asleep, and it has no machine.
-func TestNodeHub_机器自报的集合才是权威(t *testing.T) {
+func TestNodeHub_TheMachinesOwnListIsTheTruth(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	m := connectRaw(t, ts, statePath, "tok_abc", "team", "web-01", true)
@@ -95,12 +95,12 @@ func TestNodeHub_机器自报的集合才是权威(t *testing.T) {
 	}
 }
 
-// TestNodeHub_机器多出来的箱子让它放手 is the other direction.
+// TestNodeHub_TheMachineIsToldToLetGoOfExtraBoxes is the other direction.
 //
 // The machine says it is running a box the platform does not have on it.
 // The box moved, or the machine lost track of it: two machines must not
 // write to one box's files, so the machine is told to let it go.
-func TestNodeHub_机器多出来的箱子让它放手(t *testing.T) {
+func TestNodeHub_TheMachineIsToldToLetGoOfExtraBoxes(t *testing.T) {
 	_, ts, statePath := startHub(t)
 
 	m := connectRaw(t, ts, statePath, "tok_abc", "team", "web-01", true)
@@ -119,13 +119,13 @@ func TestNodeHub_机器多出来的箱子让它放手(t *testing.T) {
 	}
 }
 
-// TestReconciler_机器走了九十秒箱子收回 is the grace.
+// TestReconciler_ABoxIsTakenBackAfterNinetySeconds is the grace.
 //
 // A machine that is restarting comes back, and its boxes should not have
 // moved. When the machine has been gone long enough, the boxes it was
 // running are put to sleep: they are not running, and their files are
 // still there.
-func TestReconciler_机器走了九十秒箱子收回(t *testing.T) {
+func TestReconciler_ABoxIsTakenBackAfterNinetySeconds(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	cancel, _ := startMachine(t, srv, ts, "tok_abc", "team", "web-01", true, nil)
@@ -165,12 +165,12 @@ func TestReconciler_机器走了九十秒箱子收回(t *testing.T) {
 	}
 }
 
-// TestReconciler_有房间了箱子就上位 is the other half.
+// TestReconciler_ABoxTakesThePlaceWhenThereIsRoom is the other half.
 //
 // A box waits for capacity instead of making the client wait. The
 // reconciler puts it on a machine as soon as one has room, and the
 // machine is told to boot it.
-func TestReconciler_有房间了箱子就上位(t *testing.T) {
+func TestReconciler_ABoxTakesThePlaceWhenThereIsRoom(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	startMachine(t, srv, ts, "tok_abc", "team", "web-01", true, nil)

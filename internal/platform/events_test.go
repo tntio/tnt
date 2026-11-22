@@ -8,11 +8,11 @@ import (
 	"tnthub.com/tnt/internal/store"
 )
 
-// TestListBoxEvents_由新到旧 is the box's history as a person reads it.
+// TestListBoxEvents_NewestFirst is the box's history as a person reads it.
 //
 // What just happened is what a person is asking about, so the newest
 // event comes first.
-func TestListBoxEvents_由新到旧(t *testing.T) {
+func TestListBoxEvents_NewestFirst(t *testing.T) {
 	s, db := newTestServer(t)
 	token := newProject(t, s)
 	newFleet(t, s, token, "team")
@@ -55,8 +55,8 @@ func TestListBoxEvents_由新到旧(t *testing.T) {
 	}
 }
 
-// TestListBoxEvents_别人的箱子看不到 is the events being the owner's.
-func TestListBoxEvents_别人的箱子看不到(t *testing.T) {
+// TestListBoxEvents_NotSomeoneElsesBox is the events being the owner's.
+func TestListBoxEvents_NotSomeoneElsesBox(t *testing.T) {
 	s, _ := newTestServer(t)
 	token := newProject(t, s)
 	newFleet(t, s, token, "team")
@@ -75,8 +75,8 @@ func TestListBoxEvents_别人的箱子看不到(t *testing.T) {
 	}
 }
 
-// TestListBoxEvents_要几个是几个 is the limit.
-func TestListBoxEvents_要几个是几个(t *testing.T) {
+// TestListBoxEvents_TakesTheCountAskedFor is the limit.
+func TestListBoxEvents_TakesTheCountAskedFor(t *testing.T) {
 	s, db := newTestServer(t)
 	token := newProject(t, s)
 	newFleet(t, s, token, "team")
@@ -106,8 +106,8 @@ func TestListBoxEvents_要几个是几个(t *testing.T) {
 	}
 }
 
-// TestListBoxEvents_不给看的东西不瞎猜 is a limit that is not a number.
-func TestListBoxEvents_不给看的东西不瞎猜(t *testing.T) {
+// TestListBoxEvents_DoesNotGuess is a limit that is not a number.
+func TestListBoxEvents_DoesNotGuess(t *testing.T) {
 	s, _ := newTestServer(t)
 	token := newProject(t, s)
 	newFleet(t, s, token, "team")

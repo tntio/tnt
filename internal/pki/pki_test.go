@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func TestLoad_同一个CA(t *testing.T) {
+func TestLoad_TheSameAuthority(t *testing.T) {
 	dir := t.TempDir()
 
 	first, err := Load(dir)
@@ -47,7 +47,7 @@ func TestLoad_同一个CA(t *testing.T) {
 	}
 }
 
-func TestLoad_半个CA报错(t *testing.T) {
+func TestLoad_HalfAnAuthorityIsAnError(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := Load(dir); err != nil {
 		t.Fatalf("Load failed: %v", err)
@@ -64,13 +64,13 @@ func TestLoad_半个CA报错(t *testing.T) {
 	}
 }
 
-// TestLoad_同时创建只有一个权威 is the race that breaks the gateway.
+// TestLoad_OnlyOneAuthorityAtATime is the race that breaks the gateway.
 //
 // The platform server and the gateway share one directory, and both may
 // want an authority at the same moment. Two authorities would not trust
 // each other: the client would be handed one and the gateway would serve
 // a certificate signed by the other.
-func TestLoad_同时创建只有一个权威(t *testing.T) {
+func TestLoad_OnlyOneAuthorityAtATime(t *testing.T) {
 	dir := t.TempDir()
 
 	const workers = 8
@@ -112,7 +112,7 @@ func TestLoad_同时创建只有一个权威(t *testing.T) {
 	}
 }
 
-func TestIssueClient_能被CA验证(t *testing.T) {
+func TestIssueClient_TheAuthorityVerifiesIt(t *testing.T) {
 	authority, err := Load(t.TempDir())
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
@@ -154,7 +154,7 @@ func TestIssueClient_能被CA验证(t *testing.T) {
 	}
 }
 
-func TestIssueServer_覆盖所有沙箱(t *testing.T) {
+func TestIssueServer_CoversEveryBox(t *testing.T) {
 	authority, err := Load(t.TempDir())
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
@@ -185,7 +185,7 @@ func TestIssueServer_覆盖所有沙箱(t *testing.T) {
 	}
 }
 
-func TestDirForState_在状态文件旁边(t *testing.T) {
+func TestDirForState_NextToTheStateFile(t *testing.T) {
 	got := DirForState("/home/joshua/.config/tnt/state.db")
 	want := "/home/joshua/.config/tnt/pki"
 	if got != want {
@@ -193,7 +193,7 @@ func TestDirForState_在状态文件旁边(t *testing.T) {
 	}
 }
 
-func TestIssueClient_序号和有效期(t *testing.T) {
+func TestIssueClient_TheSerialAndTheValidity(t *testing.T) {
 	authority, err := Load(t.TempDir())
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)

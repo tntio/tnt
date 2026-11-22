@@ -46,11 +46,11 @@ import (
 // e2eTimeout is how long the test waits for a process to say something.
 const e2eTimeout = 20 * time.Second
 
-// Test端到端 walks the whole path a person walks.
+// TestEndToEnd walks the whole path a person walks.
 //
 // It is slow — it compiles the binary and starts three processes — so it is
 // skipped in short mode.
-func Test端到端(t *testing.T) {
+func TestEndToEnd(t *testing.T) {
 	if testing.Short() {
 		t.Skip("端到端测试要编译二进制、起进程")
 	}

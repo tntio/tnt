@@ -11,13 +11,13 @@ import (
 	"time"
 )
 
-// TestPodman_箱子是跑起来的容器 is the real thing: a box in a container,
+// TestPodman_TheBoxIsARunningContainer is the real thing: a box in a container,
 // with the rootfs's own init as its first process.
 //
 // It needs a fleet rootfs and a rootful podman, so it is skipped when
 // either is missing — the machine running the tests may have neither, and
 // a test that cannot run must say so rather than fail.
-func TestPodman_箱子是跑起来的容器(t *testing.T) {
+func TestPodman_TheBoxIsARunningContainer(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("a fleet node runs its boxes on Linux")
 	}
@@ -82,13 +82,13 @@ func TestPodman_箱子是跑起来的容器(t *testing.T) {
 	}
 }
 
-// TestPodman_睡着的箱子不留容器 is the sleeping box.
+// TestPodman_ASleepingBoxLeavesNoContainer is the sleeping box.
 //
 // A box that nobody uses is put to sleep, and the machine it sleeps on
 // keeps nothing of it: the container is taken away when it exits, so
 // there is no corpse lying around. The box's files stay, and waking it
 // up is a new container over the same files.
-func TestPodman_睡着的箱子不留容器(t *testing.T) {
+func TestPodman_ASleepingBoxLeavesNoContainer(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("a fleet node runs its boxes on Linux")
 	}

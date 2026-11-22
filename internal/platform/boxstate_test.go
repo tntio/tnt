@@ -86,11 +86,12 @@ func (s *countingSandbox) Running(context.Context) ([]string, error) {
 	return boxes, nil
 }
 
-// TestCreateBox_新箱子会被机器启动 is a box that was just made.
+// Gherkin scenario: 新建的沙箱会被机器启动 (features/node.feature)
+// TestCreateBox_TheMachineStartsTheNewBox is a box that was just made.
 //
 // A box is a machine: it is not asleep, it has to be booted. The platform
 // puts it on a machine of its fleet and tells that machine to start it.
-func TestCreateBox_新箱子会被机器启动(t *testing.T) {
+func TestCreateBox_TheMachineStartsTheNewBox(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 	stand := &countingSandbox{}
 	startMachineWith(t, srv, ts, "tok_abc", "team", "web-01", false, nil, stand)
@@ -178,12 +179,12 @@ func (brokenSandbox) Exec(context.Context, string, sandbox.ExecSpec, io.Reader, 
 // never came up.
 func (brokenSandbox) Running(context.Context) ([]string, error) { return nil, nil }
 
-// TestNodeHub_箱子起不来平台记成error is the whole way round.
+// TestNodeHub_ABoxThatWillNotBootIsAnError is the whole way round.
 //
 // Somebody connects; the machine tries to start the box and cannot; the
 // platform is told, and the box is in error with the reason in its
 // events.
-func TestNodeHub_箱子起不来平台记成error(t *testing.T) {
+func TestNodeHub_ABoxThatWillNotBootIsAnError(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 	startMachineWith(t, srv, ts, "tok_abc", "team", "web-01", false, nil, brokenSandbox{})
 	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)

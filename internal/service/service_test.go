@@ -20,7 +20,7 @@ func TestServiceHelperProcess(t *testing.T) {
 	time.Sleep(60 * time.Second)
 }
 
-func TestInstall写出单元文件(t *testing.T) {
+func TestInstallWritesTheUnitFile(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManager(dir)
 
@@ -64,7 +64,7 @@ func TestInstall写出单元文件(t *testing.T) {
 	}
 }
 
-func TestInstall两次也可以(t *testing.T) {
+func TestInstallTwiceIsFine(t *testing.T) {
 	m := NewManager(t.TempDir())
 
 	d := Descriptor{Name: "tnt-server", Exec: []string{"/bin/true"}}
@@ -85,7 +85,8 @@ func TestInstall两次也可以(t *testing.T) {
 	}
 }
 
-func Test没装过的服务不能启动(t *testing.T) {
+// Gherkin scenario: 没装过的服务是停止状态 (features/service.feature)
+func TestAServiceThatIsNotInstalledCannotStart(t *testing.T) {
 	m := NewManager(t.TempDir())
 
 	if _, err := m.Start("tnt-server"); err == nil {
@@ -93,7 +94,7 @@ func Test没装过的服务不能启动(t *testing.T) {
 	}
 }
 
-func Test启动停止查状态(t *testing.T) {
+func TestStartStopAndStatus(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManager(dir)
 
@@ -164,7 +165,8 @@ func Test启动停止查状态(t *testing.T) {
 	}
 }
 
-func Test停止没在跑的服务不算错(t *testing.T) {
+// Gherkin scenario: 停一个没在跑的服务不算错 (features/service.feature)
+func TestStoppingAServiceThatIsNotRunningIsNotAnError(t *testing.T) {
 	m := NewManager(t.TempDir())
 
 	result, err := m.Stop("tnt-server")
@@ -176,7 +178,7 @@ func Test停止没在跑的服务不算错(t *testing.T) {
 	}
 }
 
-func Test单元文件给带空格的参数加引号(t *testing.T) {
+func TestTheUnitFileQuotesArgumentsWithSpaces(t *testing.T) {
 	d := Descriptor{
 		Name: "tnt-server",
 		Exec: []string{"/usr/local/bin/tnt", "server", "--state", "/tmp/a b/state.db"},

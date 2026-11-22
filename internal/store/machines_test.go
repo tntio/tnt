@@ -7,13 +7,13 @@ import (
 	"tnthub.com/tnt/internal/api"
 )
 
-// TestRegisterNode_机群只能有一台机器 is the fleet's rule about machines.
+// TestRegisterNode_AFleetHasOneMachine is the fleet's rule about machines.
 //
 // A fleet's boxes live in the machine's fleet directory. Two machines
 // that keep their directories on their own disks cannot hand a box
 // over — the box would come back without its files — so a fleet has one
 // machine until that is not a problem.
-func TestRegisterNode_机群只能有一台机器(t *testing.T) {
+func TestRegisterNode_AFleetHasOneMachine(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 
@@ -42,11 +42,11 @@ func TestRegisterNode_机群只能有一台机器(t *testing.T) {
 	}
 }
 
-// TestRegisterNode_共享目录的机器可以入伙 is the other half.
+// TestRegisterNode_AMachineWithASharedDirectoryMayJoin is the other half.
 //
 // When every machine keeps its fleet directory on JuiceFS, the files
 // are the same wherever the box goes, and a second machine is allowed.
-func TestRegisterNode_共享目录的机器可以入伙(t *testing.T) {
+func TestRegisterNode_AMachineWithASharedDirectoryMayJoin(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 
@@ -66,13 +66,13 @@ func TestRegisterNode_共享目录的机器可以入伙(t *testing.T) {
 	}
 }
 
-// TestRegisterNode_一台不共享就不许第二台 is the rule from the other
+// TestRegisterNode_ASecondMachineNeedsASharedDirectory is the rule from the other
 // side.
 //
 // The machine that is already there keeps its boxes on its own disk,
 // so a second machine would break the rule whatever it says about
 // itself.
-func TestRegisterNode_一台不共享就不许第二台(t *testing.T) {
+func TestRegisterNode_ASecondMachineNeedsASharedDirectory(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 
@@ -92,13 +92,13 @@ func TestRegisterNode_一台不共享就不许第二台(t *testing.T) {
 	}
 }
 
-// TestRegisterNode_同一台机器回来不算第二台 is the machine that comes
+// TestRegisterNode_TheSameMachineComingBackIsNotASecondOne is the machine that comes
 // back.
 //
 // A machine that lost its connection and comes back is the machine that
 // was there: it is not a second machine, and the rule does not turn it
 // away.
-func TestRegisterNode_同一台机器回来不算第二台(t *testing.T) {
+func TestRegisterNode_TheSameMachineComingBackIsNotASecondOne(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 
@@ -115,11 +115,11 @@ func TestRegisterNode_同一台机器回来不算第二台(t *testing.T) {
 	}
 }
 
-// TestRegisterNode_机群之间互不相干 is the other principle.
+// TestRegisterNode_FleetsAreIndependent is the other principle.
 //
 // The rule is about one fleet's machines: a machine of another fleet
 // says nothing about this one.
-func TestRegisterNode_机群之间互不相干(t *testing.T) {
+func TestRegisterNode_FleetsAreIndependent(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	usableFleet(t, backend, "other")
@@ -134,11 +134,12 @@ func TestRegisterNode_机群之间互不相干(t *testing.T) {
 	}
 }
 
-// TestPlaceBox_箱子不跨机群 is the box's rule.
+// Gherkin scenario: 沙箱落在机群的机器上 (features/machines.feature)
+// TestPlaceBox_ABoxDoesNotCrossFleets is the box's rule.
 //
 // A box stays in the fleet it was placed in: the machine it runs on is
 // a machine of that fleet, and of no other.
-func TestPlaceBox_箱子不跨机群(t *testing.T) {
+func TestPlaceBox_ABoxDoesNotCrossFleets(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 
 	// The newest fleet is the one a new box goes into, so the other
@@ -180,12 +181,12 @@ func TestPlaceBox_箱子不跨机群(t *testing.T) {
 	}
 }
 
-// TestPlaceBox_换机器了旧机器要放手 is the handover.
+// TestPlaceBox_TheOldMachineLetsGoWhenTheBoxMoves is the handover.
 //
 // A box that moves to another machine leaves a container behind: the
 // machine that carried it has to stop it, or two machines would write
 // to one box's files.
-func TestPlaceBox_换机器了旧机器要放手(t *testing.T) {
+func TestPlaceBox_TheOldMachineLetsGoWhenTheBoxMoves(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 
@@ -222,10 +223,10 @@ func TestPlaceBox_换机器了旧机器要放手(t *testing.T) {
 	}
 }
 
-// TestPlaceBox_箱子没换机器就不用放手 is the other half.
+// TestPlaceBox_TheMachineKeepsItWhenTheBoxDoesNotMove is the other half.
 //
 // A box that stays where it is leaves nothing behind.
-func TestPlaceBox_箱子没换机器就不用放手(t *testing.T) {
+func TestPlaceBox_TheMachineKeepsItWhenTheBoxDoesNotMove(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 

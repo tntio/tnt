@@ -157,7 +157,8 @@ func TestCurrentProject(t *testing.T) {
 	}
 }
 
-func TestCurrentProject_没有签名(t *testing.T) {
+// Gherkin scenario: 服务器拒绝没签名的请求 (features/server.feature)
+func TestCurrentProject_NoSignature(t *testing.T) {
 	s, _ := newTestServer(t)
 
 	code, out := do(t, s, http.MethodGet, "/api/v1/projects/current", "", "")
@@ -167,7 +168,8 @@ func TestCurrentProject_没有签名(t *testing.T) {
 	assertErrorCode(t, out, api.CodeInvalidSignature)
 }
 
-func TestCurrentProject_不认识的签名(t *testing.T) {
+// Gherkin scenario: 平台拒绝这个签名 (features/api.feature)
+func TestCurrentProject_AnUnknownSignature(t *testing.T) {
 	s, _ := newTestServer(t)
 
 	// A signature from a project the platform never saw.
@@ -193,7 +195,7 @@ func TestCurrentProject_不认识的签名(t *testing.T) {
 	assertErrorCode(t, out, api.CodeUnknownProject)
 }
 
-func TestWhoami_前缀可选(t *testing.T) {
+func TestWhoami_ThePrefixIsOptional(t *testing.T) {
 	s, _ := newTestServer(t)
 	token := newProject(t, s)
 
@@ -247,11 +249,11 @@ func TestListBoxes(t *testing.T) {
 	}
 }
 
-// TestStartStopBox_手动启停 is the box going up and down by hand.
+// TestStartStopBox_ByHand is the box going up and down by hand.
 //
 // The box is asleep, and somebody says it should be running: the platform
 // puts it on a machine and tells that machine to boot it.
-func TestStartStopBox_手动启停(t *testing.T) {
+func TestStartStopBox_ByHand(t *testing.T) {
 	s, _ := newTestServer(t)
 	token := newProject(t, s)
 	newFleet(t, s, token, "test")
@@ -284,13 +286,13 @@ func TestStartStopBox_手动启停(t *testing.T) {
 	}
 }
 
-// TestDeleteBox_别人的箱子删不了 is the isolation.
+// TestDeleteBox_NotSomeoneElsesBox is the isolation.
 //
 // A project is the unit of isolation: another project's box is not there,
 // and the platform does not say whether it exists. A fleet does not change
 // that — a box that sits on the machines of a fleet the caller may use is
 // still somebody else's box.
-func TestDeleteBox_别人的箱子删不了(t *testing.T) {
+func TestDeleteBox_NotSomeoneElsesBox(t *testing.T) {
 	s, _ := newTestServer(t)
 	tokenA := newProject(t, s)
 	tokenB := newProject(t, s)
@@ -308,8 +310,8 @@ func TestDeleteBox_别人的箱子删不了(t *testing.T) {
 	}
 }
 
-// TestStartStopBox_别人的箱子不关 is a box that is not the caller's.
-func TestStartStopBox_别人的箱子不关(t *testing.T) {
+// TestStartStopBox_NotSomeoneElsesBox is a box that is not the caller's.
+func TestStartStopBox_NotSomeoneElsesBox(t *testing.T) {
 	s, _ := newTestServer(t)
 	tokenA := newProject(t, s)
 	tokenB := newProject(t, s)
@@ -327,7 +329,8 @@ func TestStartStopBox_别人的箱子不关(t *testing.T) {
 	}
 }
 
-func TestListBoxes_只列自己的(t *testing.T) {
+// Gherkin scenario: 只列出自己拥有的沙箱 (features/box.feature)
+func TestListBoxes_OnlyYourOwn(t *testing.T) {
 	s, _ := newTestServer(t)
 	tokenA := newProject(t, s)
 	tokenB := newProject(t, s)
@@ -345,7 +348,7 @@ func TestListBoxes_只列自己的(t *testing.T) {
 	}
 }
 
-func TestListBoxes_需要签名(t *testing.T) {
+func TestListBoxes_NeedsASignature(t *testing.T) {
 	s, _ := newTestServer(t)
 
 	code, _ := do(t, s, http.MethodGet, "/api/v1/boxes", "", "")
@@ -371,7 +374,8 @@ func TestCreateBox(t *testing.T) {
 	}
 }
 
-func TestCreateBox_请求里的机群不算数(t *testing.T) {
+// Gherkin scenario: 客户端不能指定机群 (features/boxfleet.feature)
+func TestCreateBox_TheFleetInTheRequestDoesNotCount(t *testing.T) {
 	s, _ := newTestServer(t)
 	token := newProject(t, s)
 	newFleet(t, s, token, "one")
@@ -389,11 +393,12 @@ func TestCreateBox_请求里的机群不算数(t *testing.T) {
 	}
 }
 
-// TestCreateBox_重名 is a name being a label.
+// Gherkin scenario: 同名沙箱可以再创建一个 (features/box.feature)
+// TestCreateBox_TheSameNameAgain is a name being a label.
 //
 // A project may have two boxes with the same name: the id is what tells
 // them apart, and the client asks for it when the name is not enough.
-func TestCreateBox_重名(t *testing.T) {
+func TestCreateBox_TheSameNameAgain(t *testing.T) {
 	s, _ := newTestServer(t)
 	token := newProject(t, s)
 	newFleet(t, s, token, "test")
@@ -413,7 +418,8 @@ func TestCreateBox_重名(t *testing.T) {
 	}
 }
 
-func TestCreateBox_缺少名字(t *testing.T) {
+// Gherkin scenario: 沙箱名字不能为空 (features/box.feature)
+func TestCreateBox_NoName(t *testing.T) {
 	s, _ := newTestServer(t)
 	token := newProject(t, s)
 
@@ -424,7 +430,7 @@ func TestCreateBox_缺少名字(t *testing.T) {
 	assertErrorCode(t, out, "bad_request")
 }
 
-func Test未知路径(t *testing.T) {
+func TestAnUnknownPath(t *testing.T) {
 	s, _ := newTestServer(t)
 
 	code, out := do(t, s, http.MethodGet, "/api/v1/nope", "", "")
@@ -434,7 +440,7 @@ func Test未知路径(t *testing.T) {
 	assertErrorCode(t, out, "not_found")
 }
 
-func Test方法不对(t *testing.T) {
+func TestTheWrongMethod(t *testing.T) {
 	s, _ := newTestServer(t)
 	token := newProject(t, s)
 
@@ -444,7 +450,8 @@ func Test方法不对(t *testing.T) {
 	}
 }
 
-func Test错误信封带request_id(t *testing.T) {
+// Gherkin scenario: 平台返回错误信封时带上 request_id (features/api.feature)
+func TestTheErrorEnvelopeCarriesTheRequestID(t *testing.T) {
 	s, _ := newTestServer(t)
 
 	_, out := do(t, s, http.MethodGet, "/api/v1/auth/whoami", "", "")
@@ -469,7 +476,8 @@ func TestHealth(t *testing.T) {
 	}
 }
 
-func Test日志记录每个请求(t *testing.T) {
+// Gherkin scenario: 服务器记录每个请求 (features/server.feature)
+func TestTheLogRecordsEveryRequest(t *testing.T) {
 	s, _ := newTestServer(t)
 	var buf bytes.Buffer
 	s.SetLogger(&buf)
@@ -519,7 +527,8 @@ func Test日志记录每个请求(t *testing.T) {
 	}
 }
 
-func Test日志里的request_id跟响应里的一致(t *testing.T) {
+// Gherkin scenario: 服务器记录失败的请求和 request_id (features/server.feature)
+func TestTheLogAndTheAnswerAgreeOnTheRequestID(t *testing.T) {
 	s, _ := newTestServer(t)
 	var buf bytes.Buffer
 	s.SetLogger(&buf)
@@ -541,7 +550,8 @@ func Test日志里的request_id跟响应里的一致(t *testing.T) {
 	}
 }
 
-func Test不记日志时也不报错(t *testing.T) {
+// Gherkin scenario: 安静模式不记请求 (features/server.feature)
+func TestNoLogIsNotAnError(t *testing.T) {
 	s, _ := newTestServer(t)
 	s.SetLogger(nil)
 

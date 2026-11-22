@@ -6,11 +6,11 @@ import (
 	"testing"
 )
 
-// TestDirIsShared_认得出juicefs is the answer the platform asks for.
+// TestDirIsShared_KnowsJuiceFS is the answer the platform asks for.
 //
 // The mount table is what the kernel wrote, and it is what the machine
 // reads to find out where its fleet directory is.
-func TestDirIsShared_认得出juicefs(t *testing.T) {
+func TestDirIsShared_KnowsJuiceFS(t *testing.T) {
 	mounts := []byte(`25 30 0:23 / /proc rw,nosuid,nodev,noexec,relatime shared:5 - proc proc rw
 29 25 0:24 / /sys rw,nosuid,nodev,noexec,relatime shared:7 - sysfs sysfs rw
 30 25 0:25 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
@@ -36,12 +36,12 @@ func TestDirIsShared_认得出juicefs(t *testing.T) {
 	}
 }
 
-// TestDirIsShared_最长的挂载点说了算 is the rule that makes the answer
+// TestDirIsShared_TheLongestMountWins is the rule that makes the answer
 // right.
 //
 // A directory on a mounted disk is on that disk, whatever the root
 // filesystem is.
-func TestDirIsShared_最长的挂载点说了算(t *testing.T) {
+func TestDirIsShared_TheLongestMountWins(t *testing.T) {
 	mounts := []byte(`30 25 0:25 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
 41 30 0:52 / /mnt/jfs rw,relatime shared:11 - fuse.juicefs juicefs rw
 `)
@@ -54,11 +54,11 @@ func TestDirIsShared_最长的挂载点说了算(t *testing.T) {
 	}
 }
 
-// TestDirIsShared_带空格的挂载点 is a path like any other.
+// TestDirIsShared_AMountWithASpaceInIt is a path like any other.
 //
 // The kernel escapes the spaces in the mount table, and the path has to
 // be compared as it really is.
-func TestDirIsShared_带空格的挂载点(t *testing.T) {
+func TestDirIsShared_AMountWithASpaceInIt(t *testing.T) {
 	mounts := []byte(`41 30 0:52 / /mnt/my\040jfs rw,relatime shared:11 - fuse.juicefs juicefs rw
 `)
 
@@ -67,12 +67,12 @@ func TestDirIsShared_带空格的挂载点(t *testing.T) {
 	}
 }
 
-// TestDirIsShared_读不懂的表就当没有 is the safe answer.
+// TestDirIsShared_AnUnreadableTableMeansNoMount is the safe answer.
 //
 // A machine that cannot read the mount table is taken to keep its
 // directory on its own disk: that keeps the fleet to one machine, which
 // is the answer that cannot lose a box's files.
-func TestDirIsShared_读不懂的表就当没有(t *testing.T) {
+func TestDirIsShared_AnUnreadableTableMeansNoMount(t *testing.T) {
 	if dirIsShared("/mnt/jfs/fleet", []byte("this is not a mount table\n")) {
 		t.Error("a mount table that makes no sense was read as shared")
 	}
@@ -81,13 +81,13 @@ func TestDirIsShared_读不懂的表就当没有(t *testing.T) {
 	}
 }
 
-// TestResolve_跟着链接走 is the path the kernel knows.
+// TestResolve_FollowsTheLink is the path the kernel knows.
 //
 // On many systems /mnt is a link to /var/mnt, and the mount table
 // names the place as the kernel knows it. A path that does not follow
 // the links would not be found on the mount at all — and the machine
 // would say its boxes live on its own disk when they do not.
-func TestResolve_跟着链接走(t *testing.T) {
+func TestResolve_FollowsTheLink(t *testing.T) {
 	base := t.TempDir()
 	real := filepath.Join(base, "real")
 	if err := os.MkdirAll(real, 0o755); err != nil {
@@ -113,11 +113,11 @@ func TestResolve_跟着链接走(t *testing.T) {
 	}
 }
 
-// TestDirIsShared_链接下面的挂载点 is the same thing, end to end.
+// TestDirIsShared_AMountUnderTheLink is the same thing, end to end.
 //
 // The mount table names the place the way the kernel knows it; the
 // operator writes the path with the links in it. Both have to meet.
-func TestDirIsShared_链接下面的挂载点(t *testing.T) {
+func TestDirIsShared_AMountUnderTheLink(t *testing.T) {
 	base := t.TempDir()
 	real := filepath.Join(base, "real")
 	if err := os.MkdirAll(filepath.Join(real, "jfs"), 0o755); err != nil {

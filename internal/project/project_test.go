@@ -15,7 +15,8 @@ func newTestStore(t *testing.T) *Store {
 	}
 }
 
-func Test第一个project成为当前的(t *testing.T) {
+// Gherkin scenario: 第一个 project 成为当前 project (features/project.feature)
+func TestTheFirstProjectBecomesTheCurrentOne(t *testing.T) {
 	store := newTestStore(t)
 
 	if err := store.Put("web", Entry{ID: "prj_1"}); err != nil {
@@ -30,7 +31,8 @@ func Test第一个project成为当前的(t *testing.T) {
 	}
 }
 
-func Test再建一个不改当前的(t *testing.T) {
+// Gherkin scenario: 再建一个 project 不改当前 project (features/project.feature)
+func TestASecondOneDoesNotChangeTheCurrent(t *testing.T) {
 	store := newTestStore(t)
 
 	if err := store.Put("web", Entry{ID: "prj_1"}); err != nil {
@@ -54,14 +56,16 @@ func Test再建一个不改当前的(t *testing.T) {
 	}
 }
 
-func Test切换到不存在的project(t *testing.T) {
+// Gherkin scenario: 切换到不存在的 project (features/project.feature)
+func TestSwitchingToAProjectThatIsNotThere(t *testing.T) {
 	store := newTestStore(t)
 	if err := store.Use("nope"); err == nil {
 		t.Error("switching to a project that is not there should have failed")
 	}
 }
 
-func Test忘掉一个project(t *testing.T) {
+// Gherkin scenario: 忘掉一个 project 只动本地 (features/project.feature)
+func TestForgettingAProject(t *testing.T) {
 	store := newTestStore(t)
 
 	if err := store.Put("web", Entry{ID: "prj_1"}); err != nil {
@@ -83,7 +87,7 @@ func Test忘掉一个project(t *testing.T) {
 	}
 }
 
-func Test忘掉最后一个会清掉当前的(t *testing.T) {
+func TestForgettingTheLastOneClearsTheCurrent(t *testing.T) {
 	store := newTestStore(t)
 
 	if err := store.Put("web", Entry{ID: "prj_1"}); err != nil {
@@ -97,7 +101,7 @@ func Test忘掉最后一个会清掉当前的(t *testing.T) {
 	}
 }
 
-func Test钥匙文件是私密的(t *testing.T) {
+func TestTheKeyFileIsPrivate(t *testing.T) {
 	store := newTestStore(t)
 
 	key := &Key{ID: "prj_1", PublicKey: "pub", PrivateKey: "priv"}
@@ -114,7 +118,8 @@ func Test钥匙文件是私密的(t *testing.T) {
 	}
 }
 
-func Test环境变量里的钥匙(t *testing.T) {
+// Gherkin scenario: 脚本用环境变量里的密钥，不碰本地文件 (features/project.feature)
+func TestTheKeyInTheEnvironment(t *testing.T) {
 	store := newTestStore(t)
 
 	// A key in the environment is an unattended run: no files, no home

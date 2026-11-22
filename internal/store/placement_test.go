@@ -7,11 +7,11 @@ import (
 	"tnthub.com/tnt/internal/api"
 )
 
-// TestNodeLoad_负载是箱子和机器的比例 pins down the load.
+// TestNodeLoad_TheLoadIsBoxesOverMachines pins down the load.
 //
 // A machine is as full as its boxes make it: the bigger of the CPU
 // share and the memory share. A machine with nothing on it is empty.
-func TestNodeLoad_负载是箱子和机器的比例(t *testing.T) {
+func TestNodeLoad_TheLoadIsBoxesOverMachines(t *testing.T) {
 	// Two boxes of 1 CPU and 1 GiB on a machine of 4 CPUs and 4 GiB:
 	// the CPUs are half used, the memory is half used.
 	if got := nodeLoad(2, 4, 4096, 1, 1024); got != 0.5 {
@@ -45,12 +45,13 @@ func TestNodeLoad_负载是箱子和机器的比例(t *testing.T) {
 	}
 }
 
-// TestPickNode_最闲的机器先接箱子 is the placement rule.
+// Gherkin scenario: 沙箱落在最闲的机器上 (features/machines.feature)
+// TestPickNode_TheIdleMachineTakesTheBox is the placement rule.
 //
 // The box goes to the machine with the most room left, and the machine
 // that has not said how big it is is not asked to carry more than the
 // default.
-func TestPickNode_最闲的机器先接箱子(t *testing.T) {
+func TestPickNode_TheIdleMachineTakesTheBox(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 
@@ -85,11 +86,11 @@ func TestPickNode_最闲的机器先接箱子(t *testing.T) {
 	}
 }
 
-// TestPlaceBox_机器没了就换个机器 is the wake-up path.
+// TestPlaceBox_AnotherMachineWhenTheFirstIsGone is the wake-up path.
 //
 // The machine that carried the box is gone, so the box goes to the
 // fleet's least loaded machine.
-func TestPlaceBox_机器没了就换个机器(t *testing.T) {
+func TestPlaceBox_AnotherMachineWhenTheFirstIsGone(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 
@@ -131,13 +132,13 @@ func TestPlaceBox_机器没了就换个机器(t *testing.T) {
 	}
 }
 
-// TestPlaceBox_箱子换机器不会睡着 is the move itself.
+// TestPlaceBox_TheBoxDoesNotFallAsleepWhenItMoves is the move itself.
 //
 // A box moves because somebody asked for it, and the machine it moved to
 // is starting it right now. So it is not asleep: it is running, or the
 // machine will say that it is in error. It is never `suspend` because it
 // moved.
-func TestPlaceBox_箱子换机器不会睡着(t *testing.T) {
+func TestPlaceBox_TheBoxDoesNotFallAsleepWhenItMoves(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 
@@ -179,11 +180,11 @@ func TestPlaceBox_箱子换机器不会睡着(t *testing.T) {
 	}
 }
 
-// TestPlaceBox_机器还在就不动 is the other half.
+// TestPlaceBox_ItStaysWhenTheMachineStays is the other half.
 //
 // The machine that carried the box is still there: the box stays, because
 // its files are on that machine.
-func TestPlaceBox_机器还在就不动(t *testing.T) {
+func TestPlaceBox_ItStaysWhenTheMachineStays(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 
@@ -212,9 +213,9 @@ func TestPlaceBox_机器还在就不动(t *testing.T) {
 	}
 }
 
-// TestReportState_箱子的状态记下来了 is the machine telling the platform
+// TestReportState_TheStateIsRecorded is the machine telling the platform
 // that a box went to sleep.
-func TestReportState_箱子的状态记下来了(t *testing.T) {
+func TestReportState_TheStateIsRecorded(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -238,8 +239,8 @@ func TestReportState_箱子的状态记下来了(t *testing.T) {
 	}
 }
 
-// TestCreateFleet_机群带着箱子的设置 is the fleet's own attributes.
-func TestCreateFleet_机群带着箱子的设置(t *testing.T) {
+// TestCreateFleet_TheFleetCarriesTheBoxSettings is the fleet's own attributes.
+func TestCreateFleet_TheFleetCarriesTheBoxSettings(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
 
 	fleet, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{

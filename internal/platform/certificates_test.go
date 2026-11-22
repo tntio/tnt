@@ -87,7 +87,7 @@ func revoke(t *testing.T, base, statePath, project string) int {
 	return out.Revoked
 }
 
-func TestIssueCertificate_签了也记下了(t *testing.T) {
+func TestIssueCertificate_IssuedAndRecorded(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	issued := issue(t, ts.URL, statePath, "tok_abc")
@@ -118,7 +118,7 @@ func TestIssueCertificate_签了也记下了(t *testing.T) {
 	}
 }
 
-func TestRevokeCertificates_登出之后不再作数(t *testing.T) {
+func TestRevokeCertificates_StoppedWorkingAfterLogout(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	first := issue(t, ts.URL, statePath, "tok_abc")
@@ -140,7 +140,7 @@ func TestRevokeCertificates_登出之后不再作数(t *testing.T) {
 	}
 }
 
-func TestRevokeCertificates_别人的证书不受影响(t *testing.T) {
+func TestRevokeCertificates_OthersAreUntouched(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	// A second account, with its own certificate.
@@ -159,7 +159,7 @@ func TestRevokeCertificates_别人的证书不受影响(t *testing.T) {
 	}
 }
 
-func TestIssueCertificate_需要签名(t *testing.T) {
+func TestIssueCertificate_NeedsASignature(t *testing.T) {
 	_, ts, statePath := startHub(t)
 
 	p := loadTestProject(t, statePath, "tok_abc")

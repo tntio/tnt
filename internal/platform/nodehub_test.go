@@ -160,7 +160,7 @@ func nodeStateOf(t *testing.T, statePath, fleet, host string) string {
 	return state
 }
 
-func TestNodeHub_连上就在线断开就掉线(t *testing.T) {
+func TestNodeHub_ConnectedIsOnlineDisconnectedIsOffline(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	cancel, _ := startMachine(t, srv, ts, "tok_abc", "team", "web-01", false, nil)
@@ -172,7 +172,7 @@ func TestNodeHub_连上就在线断开就掉线(t *testing.T) {
 	waitNodeState(t, statePath, "team", "web-01", store.NodeStateLost)
 }
 
-func TestNodeHub_欢迎帧说清楚是谁(t *testing.T) {
+func TestNodeHub_TheWelcomeFrameSaysWho(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	var (
@@ -217,12 +217,12 @@ func TestNodeHub_欢迎帧说清楚是谁(t *testing.T) {
 	}
 }
 
-// TestNodeHub_机器说箱子起不来 is the machine telling the platform that a
+// TestNodeHub_TheMachineSaysTheBoxWillNotBoot is the machine telling the platform that a
 // box could not be started.
 //
 // The platform keeps the state and the reason: the box is in error, and
 // its events say why.
-func TestNodeHub_机器说箱子起不来(t *testing.T) {
+func TestNodeHub_TheMachineSaysTheBoxWillNotBoot(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 	_, client := startMachine(t, srv, ts, "tok_abc", "team", "web-01", false, nil)
 	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
@@ -307,7 +307,7 @@ func boxRecordOf(t *testing.T, statePath, boxID string) boxRecord {
 	return record
 }
 
-func TestNodeHub_普通账号连不上(t *testing.T) {
+func TestNodeHub_AnOrdinaryAccountCannotConnect(t *testing.T) {
 	_, ts, statePath := startHub(t)
 
 	// A second account: valid token, not an system project.
@@ -335,7 +335,7 @@ func TestNodeHub_普通账号连不上(t *testing.T) {
 	}
 }
 
-func TestNodeHub_没token连不上(t *testing.T) {
+func TestNodeHub_NoTokenCannotConnect(t *testing.T) {
 	_, ts, _ := startHub(t)
 
 	// The handshake is an HTTP request, so the refusal is an HTTP answer:

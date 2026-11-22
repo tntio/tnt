@@ -212,7 +212,8 @@ func expectRejected(t *testing.T, addr string, cfg *tls.Config) {
 	}
 }
 
-func TestGateway_没有客户端证书会被拒绝(t *testing.T) {
+// Gherkin scenario: 网关只认平台签的证书 (features/gateway.feature)
+func TestGateway_NoClientCertificateIsRefused(t *testing.T) {
 	e := startTestGateway(t)
 
 	expectRejected(t, e.addr, &tls.Config{
@@ -221,7 +222,7 @@ func TestGateway_没有客户端证书会被拒绝(t *testing.T) {
 	})
 }
 
-func TestGateway_别的CA签的证书会被拒绝(t *testing.T) {
+func TestGateway_AnotherCAsCertificateIsRefused(t *testing.T) {
 	e := startTestGateway(t)
 
 	// An authority of the stranger's own: valid certificate, wrong root.
@@ -245,7 +246,8 @@ func TestGateway_别的CA签的证书会被拒绝(t *testing.T) {
 	})
 }
 
-func TestGateway_证书说你是谁就能进你的端口(t *testing.T) {
+// Gherkin scenario: 网关靠客户端证书认人 (features/api.feature)
+func TestGateway_TheCertificateSaysWhosePortItIs(t *testing.T) {
 	e := startTestGateway(t)
 
 	user := loadTestProject(t, e.statePath, "tok_abc")
@@ -279,12 +281,12 @@ func TestGateway_证书说你是谁就能进你的端口(t *testing.T) {
 	waitNoConnections(t, e.statePath)
 }
 
-// TestGateway_客户端来了就记下连接 is the gateway's half.
+// TestGateway_TheConnectionIsRecorded is the gateway's half.
 //
 // The gateway sees the clients arrive and go, so it is the one that writes
 // the connections down: the platform reads them to know which boxes are in
 // use, and a box somebody is connected to is a box that stays awake.
-func TestGateway_客户端来了就记下连接(t *testing.T) {
+func TestGateway_TheConnectionIsRecorded(t *testing.T) {
 	e := startTestGateway(t)
 
 	user := loadTestProject(t, e.statePath, "tok_abc")
@@ -322,7 +324,7 @@ func waitConnection(t *testing.T, statePath, boxID string) {
 	t.Fatal("the gateway did not record the connection")
 }
 
-func TestGateway_别人的证书进不了我的端口(t *testing.T) {
+func TestGateway_SomeoneElsesCertificateGetsNoPort(t *testing.T) {
 	e := startTestGateway(t)
 
 	// A second account — the certificate is perfectly valid, it just names
@@ -343,7 +345,7 @@ func TestGateway_别人的证书进不了我的端口(t *testing.T) {
 	}
 }
 
-func TestGateway_没发布过的端口进不去(t *testing.T) {
+func TestGateway_AnUnpublishedPortIsRefused(t *testing.T) {
 	e := startTestGateway(t)
 
 	user := loadTestProject(t, e.statePath, "tok_abc")
@@ -361,7 +363,7 @@ func TestGateway_没发布过的端口进不去(t *testing.T) {
 	}
 }
 
-func TestGateway_一条publish可以接多个客户端(t *testing.T) {
+func TestGateway_OnePublishTakesManyClients(t *testing.T) {
 	e := startTestGateway(t)
 
 	user := loadTestProject(t, e.statePath, "tok_abc")
@@ -395,7 +397,7 @@ func TestGateway_一条publish可以接多个客户端(t *testing.T) {
 	waitNoConnections(t, e.statePath)
 }
 
-func TestGateway_吊销的证书进不来(t *testing.T) {
+func TestGateway_ARevokedCertificateIsRefused(t *testing.T) {
 	e := startTestGateway(t)
 
 	user := loadTestProject(t, e.statePath, "tok_abc")
@@ -413,7 +415,7 @@ func TestGateway_吊销的证书进不来(t *testing.T) {
 	})
 }
 
-func TestGateway_没记录的证书进不来(t *testing.T) {
+func TestGateway_AnUnrecordedCertificateIsRefused(t *testing.T) {
 	e := startTestGateway(t)
 
 	// Signed by the right authority, but never recorded by the platform:

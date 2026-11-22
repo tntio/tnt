@@ -19,14 +19,15 @@ func newFleet(t *testing.T, b *Backend, name string, settings api.FleetSettings)
 	return fleet
 }
 
-// TestCreateBox_机器满了箱子就等着 is the line between "there is room" and
+// Gherkin scenario: 机器满了新箱子就等着 (features/machines.feature)
+// TestCreateBox_ABoxWaitsWhenTheMachineIsFull is the line between "there is room" and
 // "this machine is full".
 //
 // A machine of the default size takes four boxes of the default size, and
 // a machine is full when its boxes ask for everything it has. The fifth
 // box has nowhere to go: it waits for capacity, and it is not an error —
 // the box exists, and the platform puts it on a machine when one has room.
-func TestCreateBox_机器满了箱子就等着(t *testing.T) {
+func TestCreateBox_ABoxWaitsWhenTheMachineIsFull(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -56,14 +57,15 @@ func TestCreateBox_机器满了箱子就等着(t *testing.T) {
 	}
 }
 
-// TestCreateBox_机群里没有机器箱子就等着 is the same rule, one step
+// Gherkin scenario: 机群里没有机器沙箱就等着 (features/machines.feature)
+// TestCreateBox_ABoxWaitsWhenTheFleetHasNoMachine is the same rule, one step
 // further.
 //
 // The fleet has no machine at all — nobody has joined it. The box has
 // nowhere to go, so it waits for one: that is not an error, the box
 // exists all the same, and it is put on a machine as soon as one comes
 // up.
-func TestCreateBox_机群里没有机器箱子就等着(t *testing.T) {
+func TestCreateBox_ABoxWaitsWhenTheFleetHasNoMachine(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 
@@ -101,12 +103,13 @@ func TestCreateBox_机群里没有机器箱子就等着(t *testing.T) {
 	}
 }
 
-// TestCreateBox_超卖比让机器多接箱子 is the operator's line.
+// Gherkin scenario: 超卖比让一台机器接更多箱子 (features/machines.feature)
+// TestCreateBox_TheOversubscriptionRatioLetsAMachineTakeMore is the operator's line.
 //
 // A fleet may ask its machines for more than they have: a ratio of 2.0
 // means a machine is only full at twice its size. The same machine that
 // took four boxes takes eight.
-func TestCreateBox_超卖比让机器多接箱子(t *testing.T) {
+func TestCreateBox_TheOversubscriptionRatioLetsAMachineTakeMore(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
 	newFleet(t, backend, "team", api.FleetSettings{OversubscriptionRatio: 2})
 	addMachine(t, backend, "team")
@@ -130,12 +133,12 @@ func TestCreateBox_超卖比让机器多接箱子(t *testing.T) {
 	}
 }
 
-// TestPlaceBox_没有房间就等着 is the wake-up path with a full fleet.
+// TestPlaceBox_NoRoomMeansWaiting is the wake-up path with a full fleet.
 //
 // The box's machine is gone and every other machine is full. The box
 // waits for capacity, and the caller is told at once instead of waiting
 // for a machine that may never have room.
-func TestPlaceBox_没有房间就等着(t *testing.T) {
+func TestPlaceBox_NoRoomMeansWaiting(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -168,11 +171,11 @@ func TestPlaceBox_没有房间就等着(t *testing.T) {
 	}
 }
 
-// TestPromoteWaitingBox_有房间了就上位 is the other half.
+// TestPromoteWaitingBox_ItTakesThePlaceWhenThereIsRoom is the other half.
 //
 // A box that was waiting goes on a machine as soon as one has room, and
 // it is on its way up: the box is running again, not asleep.
-func TestPromoteWaitingBox_有房间了就上位(t *testing.T) {
+func TestPromoteWaitingBox_ItTakesThePlaceWhenThereIsRoom(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -210,12 +213,12 @@ func TestPromoteWaitingBox_有房间了就上位(t *testing.T) {
 	}
 }
 
-// TestReclaimNodeBoxes_机器掉了箱子收回来 is the dead-machine half.
+// TestReclaimNodeBoxes_TheBoxesComeBackWhenTheMachineIsGone is the dead-machine half.
 //
 // The machine is gone, so the boxes it was running are not running. They
 // are put to sleep: their files are still there, and the next connection
 // puts them on a machine again.
-func TestReclaimNodeBoxes_机器掉了箱子收回来(t *testing.T) {
+func TestReclaimNodeBoxes_TheBoxesComeBackWhenTheMachineIsGone(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -256,12 +259,12 @@ func TestReclaimNodeBoxes_机器掉了箱子收回来(t *testing.T) {
 	}
 }
 
-// TestReclaimBox_机器说没有这个箱子就收回 is the machine's own word.
+// TestReclaimBox_TheMachineSaysItHasNoSuchBox is the machine's own word.
 //
 // The machine reports what it has running. A box the platform believes is
 // running and the machine does not have is a box that was lost — the
 // machine restarted, or its container went with it.
-func TestReclaimBox_机器说没有这个箱子就收回(t *testing.T) {
+func TestReclaimBox_TheMachineSaysItHasNoSuchBox(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")

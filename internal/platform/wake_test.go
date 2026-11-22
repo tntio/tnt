@@ -66,7 +66,7 @@ func postPublish(t *testing.T, ts *httptest.Server, statePath, project, box stri
 	return resp.StatusCode, string(raw[:n])
 }
 
-// TestPublish_机器没了箱子换个机器 is the wake-up path.
+// TestPublish_TheBoxMovesWhenTheMachineIsGone is the wake-up path.
 //
 // The machine that carried the box is gone. A client asks for a way into
 // the box, and the platform puts the box on the machine that is there.
@@ -74,7 +74,7 @@ func postPublish(t *testing.T, ts *httptest.Server, statePath, project, box stri
 // The publish itself cannot succeed here — there is no gateway for the
 // machine to publish to — and that is fine: what the test watches is
 // where the box went.
-func TestPublish_机器没了箱子换个机器(t *testing.T) {
+func TestPublish_TheBoxMovesWhenTheMachineIsGone(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	// Two machines in the fleet.
@@ -113,13 +113,14 @@ func TestPublish_机器没了箱子换个机器(t *testing.T) {
 	}
 }
 
-// TestPublish_机器不在就立刻说等着 is the other half.
+// Gherkin scenario: 机群里没有机器沙箱就等着 (features/machines.feature)
+// TestPublish_NoMachineMeansWaitingAtOnce is the other half.
 //
 // The machine that carries the box is away. The platform does not make
 // the client sit on a connection waiting for it: the box waits for
 // capacity, the answer comes at once, and the box goes on a machine when
 // there is one.
-func TestPublish_机器不在就立刻说等着(t *testing.T) {
+func TestPublish_NoMachineMeansWaitingAtOnce(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	// One machine, connected.
@@ -176,11 +177,11 @@ func TestPublish_机器不在就立刻说等着(t *testing.T) {
 	}
 }
 
-// TestWelcome_机群告诉机器箱子多大 is the fleet's answer.
+// TestWelcome_TheFleetTellsTheMachineHowBigABoxIs is the fleet's answer.
 //
 // The machine is told how big the fleet's boxes are, so it can tell the
 // runtime.
-func TestWelcome_机群告诉机器箱子多大(t *testing.T) {
+func TestWelcome_TheFleetTellsTheMachineHowBigABoxIs(t *testing.T) {
 	statePath := t.TempDir() + "/state.db"
 	db := store.NewStore(statePath)
 	newTestProject(t, db, "tok_abc")

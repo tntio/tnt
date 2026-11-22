@@ -23,11 +23,11 @@ func newDatabase(t *testing.T) *Store {
 	return NewStore(filepath.Join(t.TempDir(), "state.db"))
 }
 
-// TestMigrations_迁移只跑一遍 is the database's own bookkeeping.
+// TestMigrations_TheyRunOnlyOnce is the database's own bookkeeping.
 //
 // Every migration is applied once and recorded, so that a database that
 // is opened again does not apply it twice.
-func TestMigrations_迁移只跑一遍(t *testing.T) {
+func TestMigrations_TheyRunOnlyOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 
 	first := NewStore(path)
@@ -79,11 +79,11 @@ func hasTable(t *testing.T, db *sql.DB, name string) bool {
 	return n > 0
 }
 
-// TestStore_数据在文件里 is the point of the switch.
+// TestStore_TheDataIsInTheFile is the point of the switch.
 //
 // The data is not in the memory of a process: it is in the file, and a
 // store that opens the file later finds it there.
-func TestStore_数据在文件里(t *testing.T) {
+func TestStore_TheDataIsInTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 
 	first := NewStore(path)
@@ -109,12 +109,12 @@ func TestStore_数据在文件里(t *testing.T) {
 	}
 }
 
-// TestStore_两个进程各写各的 is the platform and the gateway.
+// TestStore_TwoProcessesWriteTheirOwn is the platform and the gateway.
 //
 // The platform writes the boxes and the gateway writes the connections.
 // They are two processes with the same file open, and neither of them
 // rolls the other back.
-func TestStore_两个进程各写各的(t *testing.T) {
+func TestStore_TwoProcessesWriteTheirOwn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 
 	platform := NewStore(path)
@@ -155,11 +155,11 @@ func TestStore_两个进程各写各的(t *testing.T) {
 	}
 }
 
-// TestSchema_规则由数据库守 is what the schema is for.
+// TestSchema_TheDatabaseKeepsTheRules is what the schema is for.
 //
 // The code checks these rules too, but the database is the last line:
 // a row that breaks one of them cannot be written down at all.
-func TestSchema_规则由数据库守(t *testing.T) {
+func TestSchema_TheDatabaseKeepsTheRules(t *testing.T) {
 	s := newDatabase(t)
 	backend := backendFor(t, s, "web")
 
@@ -195,11 +195,11 @@ func TestSchema_规则由数据库守(t *testing.T) {
 	}
 }
 
-// TestStore_事件跟着箱子 is the history of a box.
+// TestStore_TheEventsFollowTheBox is the history of a box.
 //
 // The events are a table of their own, and the box's row does not carry
 // them: the box's row says where it is, the events say how it got there.
-func TestStore_事件跟着箱子(t *testing.T) {
+func TestStore_TheEventsFollowTheBox(t *testing.T) {
 	s := newDatabase(t)
 	backend := backendFor(t, s, "web")
 	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
@@ -228,10 +228,10 @@ func TestStore_事件跟着箱子(t *testing.T) {
 	}
 }
 
-// TestClaimNonce_同一个nonce只能用一次 is the replay guard.
+// TestClaimNonce_ANonceIsUsedOnlyOnce is the replay guard.
 //
 // A signature that can be sent again is not a signature at all.
-func TestClaimNonce_同一个nonce只能用一次(t *testing.T) {
+func TestClaimNonce_ANonceIsUsedOnlyOnce(t *testing.T) {
 	s := newDatabase(t)
 	project := ensureProject(t, s, "web")
 

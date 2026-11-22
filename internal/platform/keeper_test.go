@@ -39,12 +39,12 @@ func startKeeperHub(t *testing.T) (*Server, *httptest.Server, string) {
 	return srv, ts, statePath
 }
 
-// TestBoxKeeper_闲够了的箱子会睡着 is the keeper's rule.
+// TestBoxKeeper_ABoxThatWasIdleTooLongFallsAsleep is the keeper's rule.
 //
 // Nobody is connected to the box, and nothing has happened to it for
 // longer than the fleet allows: the platform tells the machine to put it
 // to sleep.
-func TestBoxKeeper_闲够了的箱子会睡着(t *testing.T) {
+func TestBoxKeeper_ABoxThatWasIdleTooLongFallsAsleep(t *testing.T) {
 	srv, ts, statePath := startKeeperHub(t)
 	stand := &countingSandbox{}
 	startMachineWith(t, srv, ts, "tok_abc", "team", "web-01", false, nil, stand)
@@ -77,10 +77,10 @@ func TestBoxKeeper_闲够了的箱子会睡着(t *testing.T) {
 	waitBoxState(t, statePath, box, api.BoxStateSuspend)
 }
 
-// TestBoxKeeper_有人连着的箱子不睡 is the other half.
+// TestBoxKeeper_ABoxWithACallerStaysAwake is the other half.
 //
 // A box somebody is connected to is not idle, whatever its history says.
-func TestBoxKeeper_有人连着的箱子不睡(t *testing.T) {
+func TestBoxKeeper_ABoxWithACallerStaysAwake(t *testing.T) {
 	srv, ts, statePath := startKeeperHub(t)
 	stand := &countingSandbox{}
 	startMachineWith(t, srv, ts, "tok_abc", "team", "web-01", false, nil, stand)
@@ -107,11 +107,11 @@ func TestBoxKeeper_有人连着的箱子不睡(t *testing.T) {
 	}
 }
 
-// TestBoxKeeper_刚有事的箱子不睡 is the clock.
+// TestBoxKeeper_ABoxThatWasJustBusyStaysAwake is the clock.
 //
 // The clock runs from the last thing that happened to the box: a box that
 // came up a moment ago has not been idle for a minute.
-func TestBoxKeeper_刚有事的箱子不睡(t *testing.T) {
+func TestBoxKeeper_ABoxThatWasJustBusyStaysAwake(t *testing.T) {
 	srv, ts, statePath := startKeeperHub(t)
 	stand := &countingSandbox{}
 	startMachineWith(t, srv, ts, "tok_abc", "team", "web-01", false, nil, stand)
@@ -127,10 +127,10 @@ func TestBoxKeeper_刚有事的箱子不睡(t *testing.T) {
 	}
 }
 
-// TestBoxKeeper_机群说不睡就不睡 is the fleet's answer.
+// TestBoxKeeper_TheFleetDecides is the fleet's answer.
 //
 // A fleet that says nothing about idleness has boxes that never sleep.
-func TestBoxKeeper_机群说不睡就不睡(t *testing.T) {
+func TestBoxKeeper_TheFleetDecides(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 	stand := &countingSandbox{}
 	startMachineWith(t, srv, ts, "tok_abc", "team", "web-01", false, nil, stand)
@@ -146,12 +146,12 @@ func TestBoxKeeper_机群说不睡就不睡(t *testing.T) {
 	}
 }
 
-// TestPublish_有人要进箱子会记一行 is the clock, for a client on its way.
+// TestPublish_AskingForTheBoxIsRecorded is the clock, for a client on its way.
 //
 // A box somebody just asked for is a box that is about to be used: it must
 // not be put to sleep while the client is on its way, and the history says
 // so.
-func TestPublish_有人要进箱子会记一行(t *testing.T) {
+func TestPublish_AskingForTheBoxIsRecorded(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 	stand := &countingSandbox{}
 	startMachineWith(t, srv, ts, "tok_abc", "team", "web-01", false, nil, stand)

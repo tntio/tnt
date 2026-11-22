@@ -10,12 +10,12 @@ import (
 	"testing"
 )
 
-// TestExec_命令跑在箱子的容器里 is the command's place.
+// TestExec_TheCommandRunsInTheBoxsContainer is the command's place.
 //
 // The command runs in the box's own container: it sees the box's
 // filesystem, the box's processes and the box's network. That is what
 // makes it a way *into* the box.
-func TestExec_命令跑在箱子的容器里(t *testing.T) {
+func TestExec_TheCommandRunsInTheBoxsContainer(t *testing.T) {
 	fake := &fakePodman{}
 	manager := newFakeManager(t, fake)
 
@@ -57,11 +57,11 @@ func TestExec_命令跑在箱子的容器里(t *testing.T) {
 	}
 }
 
-// TestExec_引号是安全的 is the command line as a person wrote it.
+// TestExec_TheQuotesAreSafe is the command line as a person wrote it.
 //
 // The command may hold anything, and the shell inside the box has to
 // see it exactly as it was written.
-func TestExec_引号是安全的(t *testing.T) {
+func TestExec_TheQuotesAreSafe(t *testing.T) {
 	fake := &fakePodman{}
 	manager := newFakeManager(t, fake)
 
@@ -83,12 +83,12 @@ func TestExec_引号是安全的(t *testing.T) {
 	}
 }
 
-// TestExec_终端的大小写进去了 is the terminal.
+// TestExec_TheTerminalSizeIsInThere is the terminal.
 //
 // The runtime's exec has no way of saying how big the terminal is, and
 // a terminal that says it is zero by zero is a terminal that confuses
 // every program that asks it.
-func TestExec_终端的大小写进去了(t *testing.T) {
+func TestExec_TheTerminalSizeIsInThere(t *testing.T) {
 	fake := &fakePodman{}
 	manager := newFakeManager(t, fake)
 
@@ -115,11 +115,11 @@ func TestExec_终端的大小写进去了(t *testing.T) {
 	}
 }
 
-// TestExec_退出码是命令的 is the status.
+// TestExec_TheStatusIsTheCommands is the status.
 //
 // A command that fails says so, and the caller is told: a script that
 // runs something in a box has to be able to see how it ended.
-func TestExec_退出码是命令的(t *testing.T) {
+func TestExec_TheStatusIsTheCommands(t *testing.T) {
 	fake := &fakePodman{}
 	manager := newFakeManager(t, fake)
 
@@ -137,11 +137,11 @@ func TestExec_退出码是命令的(t *testing.T) {
 	}
 }
 
-// TestExec_箱子醒着才跑得起来 is the box that has to be there.
+// TestExec_TheBoxIsWokenUpFirst is the box that has to be there.
 //
 // A command needs a machine to run on: a box that is asleep is woken up
 // first.
-func TestExec_箱子醒着才跑得起来(t *testing.T) {
+func TestExec_TheBoxIsWokenUpFirst(t *testing.T) {
 	fake := &fakePodman{}
 	manager := newFakeManager(t, fake)
 

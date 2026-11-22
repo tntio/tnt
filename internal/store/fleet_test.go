@@ -67,7 +67,7 @@ func secondUser(t *testing.T, store *Store, name string) *Backend {
 	return NewBackend(store, project.ID)
 }
 
-func Test第一个账号是管理员(t *testing.T) {
+func TestTheFirstAccountIsTheAdministrator(t *testing.T) {
 	store, b := newFleetBackend(t, "tok_abc")
 
 	// The first account on an empty platform is its system project:
@@ -91,7 +91,7 @@ func Test第一个账号是管理员(t *testing.T) {
 	}
 }
 
-func Test机群命令只有管理员能执行(t *testing.T) {
+func TestOnlyTheAdministratorRunsTheFleetCommands(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 
@@ -161,7 +161,8 @@ func TestCreateFleet(t *testing.T) {
 	}
 }
 
-func TestCreateFleet_同名不能重复(t *testing.T) {
+// Gherkin scenario: 同名机群不能重复创建 (features/fleet.feature)
+func TestCreateFleet_TheSameNameCannotBeUsedTwice(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 
@@ -170,7 +171,8 @@ func TestCreateFleet_同名不能重复(t *testing.T) {
 	}
 }
 
-func TestCreateBox_没有机群建不了(t *testing.T) {
+// Gherkin scenario: 系统 project 没有机群时建不了沙箱 (features/boxfleet.feature)
+func TestCreateBox_NoFleetMeansNoBox(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 
 	_, err := b.CreateBox(context.Background(), "web")
@@ -186,7 +188,8 @@ func TestCreateBox_没有机群建不了(t *testing.T) {
 	}
 }
 
-func TestCreateBox_普通用户没有机群时只说没权限(t *testing.T) {
+// Gherkin scenario: 普通用户没有机群时只被告知没权限 (features/boxfleet.feature)
+func TestCreateBox_AnOrdinaryUserWithoutAFleetIsOnlyToldTheyMayNot(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 
@@ -208,7 +211,8 @@ func TestCreateBox_普通用户没有机群时只说没权限(t *testing.T) {
 	}
 }
 
-func TestCreateBox_只有一个机群时直接用它(t *testing.T) {
+// Gherkin scenario: 只有一个机群时直接用它 (features/boxfleet.feature)
+func TestCreateBox_TheOnlyFleetIsUsed(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 	addMachine(t, b, "team")
@@ -223,7 +227,8 @@ func TestCreateBox_只有一个机群时直接用它(t *testing.T) {
 	}
 }
 
-func TestCreateBox_非public优先(t *testing.T) {
+// Gherkin scenario: 非 public 的机群优先于 public 的机群 (features/boxfleet.feature)
+func TestCreateBox_NotPublicComesFirst(t *testing.T) {
 	store, mine := newFleetBackend(t, "tok_abc")
 	createFleet(t, mine, "mine")
 	joinFleet(t, mine, "mine")
@@ -253,7 +258,8 @@ func TestCreateBox_非public优先(t *testing.T) {
 	}
 }
 
-func TestCreateBox_只有public时选最新的(t *testing.T) {
+// Gherkin scenario: 只有 public 的机群时选最新创建的 (features/boxfleet.feature)
+func TestCreateBox_OnlyPublicMeansTheNewest(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "one")
 	createFleet(t, b, "two")
@@ -277,7 +283,8 @@ func TestCreateBox_只有public时选最新的(t *testing.T) {
 	}
 }
 
-func TestCreateBox_选中的机群没容量也不换机群(t *testing.T) {
+// Gherkin scenario: 选中的机群没有容量也不换别的机群 (features/boxfleet.feature)
+func TestCreateBox_TheChosenFleetIsKeptEvenWhenItIsFull(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "roomy")
 	addMachine(t, b, "roomy")
@@ -297,7 +304,8 @@ func TestCreateBox_选中的机群没容量也不换机群(t *testing.T) {
 	}
 }
 
-func TestCreateBox_自己的多个机群也选最新的(t *testing.T) {
+// Gherkin scenario: 多个非 public 的机群选最新创建的 (features/boxfleet.feature)
+func TestCreateBox_SeveralOfYourOwnFleetsChooseTheNewest(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "one")
 	createFleet(t, b, "two")
@@ -316,7 +324,7 @@ func TestCreateBox_自己的多个机群也选最新的(t *testing.T) {
 	}
 }
 
-func TestCreateBox_普通用户看不到机群(t *testing.T) {
+func TestCreateBox_AnOrdinaryUserSeesNoFleets(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 	addMachine(t, owner, "team")
@@ -351,7 +359,7 @@ func TestCreateBox_普通用户看不到机群(t *testing.T) {
 	}
 }
 
-func Test白名单里的用户能用机群(t *testing.T) {
+func TestAUserOnTheListMayUseTheFleet(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 
@@ -382,7 +390,8 @@ func Test白名单里的用户能用机群(t *testing.T) {
 	}
 }
 
-func TestDeleteFleet_任何管理员都能删(t *testing.T) {
+// Gherkin scenario: 任何系统 project 都能删除机群 (features/fleet.feature)
+func TestDeleteFleet_AnyAdministratorMayDeleteIt(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 
@@ -396,7 +405,8 @@ func TestDeleteFleet_任何管理员都能删(t *testing.T) {
 	}
 }
 
-func TestDeleteFleet_还有机器时不能删(t *testing.T) {
+// Gherkin scenario: 机群里还有机器时不能删 (features/fleet.feature)
+func TestDeleteFleet_ItCannotBeDeletedWhileItHasMachines(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 	addMachine(t, b, "team")
@@ -413,7 +423,8 @@ func TestDeleteFleet_还有机器时不能删(t *testing.T) {
 	}
 }
 
-func TestDeleteFleet_还有沙箱时不能删(t *testing.T) {
+// Gherkin scenario: 机群里还有沙箱时不能删 (features/fleet.feature)
+func TestDeleteFleet_ItCannotBeDeletedWhileItHasBoxes(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 	addMachine(t, b, "team")
@@ -432,7 +443,8 @@ func TestDeleteFleet_还有沙箱时不能删(t *testing.T) {
 	}
 }
 
-func TestAddMember_任何管理员都能加入(t *testing.T) {
+// Gherkin scenario: 上了名单就是成员 (features/fleet.feature)
+func TestAddMember_AnyAdministratorMayAdd(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 
@@ -474,7 +486,8 @@ func TestAddMember_任何管理员都能加入(t *testing.T) {
 	}
 }
 
-func Test使用权不等于机群成员(t *testing.T) {
+// Gherkin scenario: 成员只有使用权，没有系统身份 (features/fleet.feature)
+func TestUseIsNotMembership(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 
@@ -515,7 +528,7 @@ func Test使用权不等于机群成员(t *testing.T) {
 	}
 }
 
-func TestListFleets_管理员能看到所有机群(t *testing.T) {
+func TestListFleets_TheAdministratorSeesEveryFleet(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "mine")
 
@@ -531,12 +544,13 @@ func TestListFleets_管理员能看到所有机群(t *testing.T) {
 	}
 }
 
-// TestDeleteBox_机群里的其他人不能删 is the isolation.
+// Gherkin scenario: 成员不能删别的 project 的沙箱 (features/fleet.feature)
+// TestDeleteBox_OthersInTheFleetCannotDeleteIt is the isolation.
 //
 // A fleet is a pool of machines: being a member says a project may put
 // its own boxes on them. It says nothing about the boxes other projects
 // put there — those are theirs, and nobody else may delete them.
-func TestDeleteBox_机群里的其他人不能删(t *testing.T) {
+func TestDeleteBox_OthersInTheFleetCannotDeleteIt(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 	addMachine(t, owner, "team")
@@ -571,7 +585,7 @@ func TestDeleteBox_机群里的其他人不能删(t *testing.T) {
 	}
 }
 
-func TestRegisterNode_同一台机器只登记一次(t *testing.T) {
+func TestRegisterNode_TheSameMachineIsRegisteredOnce(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 
@@ -596,13 +610,14 @@ func TestRegisterNode_同一台机器只登记一次(t *testing.T) {
 	}
 }
 
-// TestCreateBox_管理员也得有用权 is the rule.
+// Gherkin scenario: 自己建的机群也得有用权才能放箱子 (features/boxfleet.feature)
+// TestCreateBox_TheAdministratorNeedsUseToo is the rule.
 //
 // The system project manages the fleets — it creates them, it puts the
 // machines in them — but using one is a separate thing: it has to be on
 // the member list, like anybody else. Creating a fleet is not what grants
 // the right.
-func TestCreateBox_管理员也得有用权(t *testing.T) {
+func TestCreateBox_TheAdministratorNeedsUseToo(t *testing.T) {
 	store, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 	addMachine(t, b, "team")
@@ -630,7 +645,7 @@ func TestCreateBox_管理员也得有用权(t *testing.T) {
 	}
 }
 
-func TestAddMember_未知账号(t *testing.T) {
+func TestAddMember_AnUnknownAccount(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 
@@ -644,7 +659,7 @@ func TestAddMember_未知账号(t *testing.T) {
 	}
 }
 
-func TestRemoveMember_不在名单上(t *testing.T) {
+func TestRemoveMember_NotOnTheList(t *testing.T) {
 	store, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 
@@ -665,7 +680,8 @@ func TestRemoveMember_不在名单上(t *testing.T) {
 	}
 }
 
-func TestSetFleetPublic_打开再关上(t *testing.T) {
+// Gherkin scenario: 公开的机群只给使用权 (features/fleet.feature)
+func TestSetFleetPublic_OpenedAndClosedAgain(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 
@@ -686,7 +702,7 @@ func TestSetFleetPublic_打开再关上(t *testing.T) {
 	}
 }
 
-func TestRemoveNode_按id删(t *testing.T) {
+func TestRemoveNode_ByID(t *testing.T) {
 	_, b := newFleetBackend(t, "tok_abc")
 	createFleet(t, b, "team")
 

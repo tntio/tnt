@@ -7,11 +7,12 @@ import (
 	"tnthub.com/tnt/internal/api"
 )
 
-// TestCreateBox_新箱子是跑着的 is the box that was just made.
+// Gherkin scenario: 新建的沙箱会记下它起来了 (features/node.feature)
+// TestCreateBox_TheNewBoxIsRunning is the box that was just made.
 //
 // A box is a machine that has to be booted: it is not asleep, and the
 // platform tells a machine to boot it right away.
-func TestCreateBox_新箱子是跑着的(t *testing.T) {
+func TestCreateBox_TheNewBoxIsRunning(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -26,9 +27,9 @@ func TestCreateBox_新箱子是跑着的(t *testing.T) {
 	}
 }
 
-// TestReportState_机器说的就是箱子的状态 is the machine telling the
+// TestReportState_TheMachineDecidesTheState is the machine telling the
 // platform where its box is.
-func TestReportState_机器说的就是箱子的状态(t *testing.T) {
+func TestReportState_TheMachineDecidesTheState(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -55,11 +56,11 @@ func TestReportState_机器说的就是箱子的状态(t *testing.T) {
 	}
 }
 
-// TestReportState_起不来的箱子说清楚为什么 is the error state.
+// TestReportState_SaysWhyTheBoxDidNotComeUp is the error state.
 //
 // The box is asleep like any other, but the reason is kept: a person
 // looking at the box has to be able to see why it is not running.
-func TestReportState_起不来的箱子说清楚为什么(t *testing.T) {
+func TestReportState_SaysWhyTheBoxDidNotComeUp(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -91,9 +92,9 @@ func TestReportState_起不来的箱子说清楚为什么(t *testing.T) {
 	}
 }
 
-// TestReportState_不认识的状态不收 is the platform not writing down what
+// TestReportState_AnUnknownStateIsNotTaken is the platform not writing down what
 // it does not understand.
-func TestReportState_不认识的状态不收(t *testing.T) {
+func TestReportState_AnUnknownStateIsNotTaken(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -111,11 +112,11 @@ func TestReportState_不认识的状态不收(t *testing.T) {
 	}
 }
 
-// TestReportState_别人的箱子不管 is the box that has moved.
+// TestReportState_NotSomeoneElsesBox is the box that has moved.
 //
 // The machine that carried the box says it is running, but the box runs
 // on another machine now: what it says is about the past.
-func TestReportState_别人的箱子不管(t *testing.T) {
+func TestReportState_NotSomeoneElsesBox(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -134,11 +135,11 @@ func TestReportState_别人的箱子不管(t *testing.T) {
 	}
 }
 
-// TestBoxEvents_由新到旧 is the history a person reads.
+// TestBoxEvents_NewestFirst is the history a person reads.
 //
 // What just happened is what a person is asking about, so the newest
 // event comes first.
-func TestBoxEvents_由新到旧(t *testing.T) {
+func TestBoxEvents_NewestFirst(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -170,9 +171,9 @@ func TestBoxEvents_由新到旧(t *testing.T) {
 	}
 }
 
-// TestBoxEvents_只留最近的几条 is the table not growing without
+// TestBoxEvents_OnlyTheNewestAreKept is the table not growing without
 // end.
-func TestBoxEvents_只留最近的几条(t *testing.T) {
+func TestBoxEvents_OnlyTheNewestAreKept(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -198,13 +199,13 @@ func TestBoxEvents_只留最近的几条(t *testing.T) {
 	}
 }
 
-// TestRecordEvent_平台自己写的一行 is the platform saying that a client
+// TestRecordEvent_ALineThePlatformWrote is the platform saying that a client
 // could not be served at all.
 //
 // The machine did not come, so the box was never even tried: it stays
 // asleep. The attempt is written down anyway, because a client that got
 // nothing should find out why.
-func TestRecordEvent_平台自己写的一行(t *testing.T) {
+func TestRecordEvent_ALineThePlatformWrote(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")

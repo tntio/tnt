@@ -7,12 +7,12 @@ import (
 	"time"
 )
 
-// TestOpenConnection_客户端来了就记下 is the table itself.
+// TestOpenConnection_TheClientIsRecorded is the table itself.
 //
 // A connection is not an event: it is now. The gateway writes it down
 // when a client arrives, and the platform reads it to know whether a box
 // is in use.
-func TestOpenConnection_客户端来了就记下(t *testing.T) {
+func TestOpenConnection_TheClientIsRecorded(t *testing.T) {
 	db := NewStore(filepath.Join(t.TempDir(), "state.db"))
 	fixture := aBox(t, db, "web")
 
@@ -48,8 +48,8 @@ func TestOpenConnection_客户端来了就记下(t *testing.T) {
 	}
 }
 
-// TestCloseConnection_客户端走了就忘掉 is the other half.
-func TestCloseConnection_客户端走了就忘掉(t *testing.T) {
+// TestCloseConnection_TheClientIsForgotten is the other half.
+func TestCloseConnection_TheClientIsForgotten(t *testing.T) {
 	db := NewStore(filepath.Join(t.TempDir(), "state.db"))
 	fixture := aBox(t, db, "web")
 
@@ -69,10 +69,10 @@ func TestCloseConnection_客户端走了就忘掉(t *testing.T) {
 	}
 }
 
-// TestBoxBusy_有人连着就是忙 is what the platform asks.
+// TestBoxBusy_SomebodyIsConnectedSoItIsBusy is what the platform asks.
 //
 // A box somebody is connected to is a box that stays awake.
-func TestBoxBusy_有人连着就是忙(t *testing.T) {
+func TestBoxBusy_SomebodyIsConnectedSoItIsBusy(t *testing.T) {
 	db := NewStore(filepath.Join(t.TempDir(), "state.db"))
 	fixture := aBox(t, db, "web")
 
@@ -91,12 +91,12 @@ func TestBoxBusy_有人连着就是忙(t *testing.T) {
 	}
 }
 
-// TestConnections_太久没说话的不算数 is the reconciliation.
+// TestConnections_OneThatHasNotSpokenForAWhileDoesNotCount is the reconciliation.
 //
 // A connection is only as true as the gateway's last word about it. A
 // gateway that died takes its connections with it, and the platform must
 // stop counting them.
-func TestConnections_太久没说话的不算数(t *testing.T) {
+func TestConnections_OneThatHasNotSpokenForAWhileDoesNotCount(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	db := NewStore(path)
 	fixture := aBox(t, db, "web")
@@ -146,11 +146,11 @@ func ageConnection(t *testing.T, path, id string, age time.Duration) {
 	}
 }
 
-// TestDropConnections_网关重启就清空 is the gateway's own clean-up.
+// TestDropConnections_TheGatewayRestartClearsThem is the gateway's own clean-up.
 //
 // A gateway that starts up has no connections: the ones its last life
 // held died with it.
-func TestDropConnections_网关重启就清空(t *testing.T) {
+func TestDropConnections_TheGatewayRestartClearsThem(t *testing.T) {
 	db := NewStore(filepath.Join(t.TempDir(), "state.db"))
 	fixture := aBox(t, db, "web")
 
@@ -178,11 +178,11 @@ func TestDropConnections_网关重启就清空(t *testing.T) {
 	}
 }
 
-// TestTouchConnections_网关说它还在 is the heartbeat.
+// TestTouchConnections_TheGatewaySaysItIsStillThere is the heartbeat.
 //
 // The gateway says so now and then, and the platform reads those words to
 // know which connections are still real.
-func TestTouchConnections_网关说它还在(t *testing.T) {
+func TestTouchConnections_TheGatewaySaysItIsStillThere(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	db := NewStore(path)
 	fixture := aBox(t, db, "web")

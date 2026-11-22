@@ -34,11 +34,11 @@ import (
 	"tnthub.com/tnt/internal/sign"
 )
 
-// Test端到端场景 walks the scenarios of the feature files.
+// TestEndToEndScenarios walks the scenarios of the feature files.
 //
 // It is slow — it starts a platform, a gateway and a machine for every
 // journey — so it is skipped in short mode.
-func Test端到端场景(t *testing.T) {
+func TestEndToEndScenarios(t *testing.T) {
 	if testing.Short() {
 		t.Skip("端到端场景测试要起好几个进程")
 	}

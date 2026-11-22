@@ -16,13 +16,13 @@ import (
 	"tnthub.com/tnt/internal/store"
 )
 
-// TestNode_机器不合规矩就被拒 is the fleet's rule, from the machine's
+// TestNode_AMachineThatBreaksTheRulesIsRefused is the fleet's rule, from the machine's
 // side.
 //
 // The fleet may not have two machines unless both keep their fleet
 // directory on JuiceFS. The platform says no, and says why: the
 // machine stops instead of dialing again and being told no again.
-func TestNode_机器不合规矩就被拒(t *testing.T) {
+func TestNode_AMachineThatBreaksTheRulesIsRefused(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	// The first machine keeps its boxes on its own disk.
@@ -59,12 +59,12 @@ func TestNode_机器不合规矩就被拒(t *testing.T) {
 	}
 }
 
-// TestBoxMoves_旧机器回来时被告知放手 is the handover.
+// TestBoxMoves_TheOldMachineIsToldToLetGo is the handover.
 //
 // The box moved to another machine while this one was away. Its
 // container is still running on the box's files, so it has to let the
 // box go.
-func TestBoxMoves_旧机器回来时被告知放手(t *testing.T) {
+func TestBoxMoves_TheOldMachineIsToldToLetGo(t *testing.T) {
 	srv, ts, statePath := startHub(t)
 
 	// The machine that carries the box speaks the channel by hand, so

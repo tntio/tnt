@@ -93,7 +93,8 @@ func startTLSServer(t *testing.T, cert tls.Certificate) (addr string, sniCh <-ch
 	return ln.Addr().String(), ch
 }
 
-func TestDial_SNI带box名字(t *testing.T) {
+// Gherkin scenario: 网关收到正确的 SNI (features/api.feature)
+func TestDial_TheSNIIsTheBoxName(t *testing.T) {
 	cert, pool := testCert(t)
 	addr, sniCh := startTLSServer(t, cert)
 
@@ -120,7 +121,8 @@ func TestDial_SNI带box名字(t *testing.T) {
 	}
 }
 
-func TestDial_不同的box用不同的SNI(t *testing.T) {
+// Gherkin scenario: 网关收到正确的 SNI (features/api.feature)
+func TestDial_DifferentBoxesUseDifferentSNI(t *testing.T) {
 	cert, pool := testCert(t)
 	addr, sniCh := startTLSServer(t, cert)
 
@@ -145,7 +147,7 @@ func TestDial_不同的box用不同的SNI(t *testing.T) {
 	}
 }
 
-func TestDial_非法box名不发起连接(t *testing.T) {
+func TestDial_ABadBoxNameNeverConnects(t *testing.T) {
 	d := &Dialer{
 		Addr: "127.0.0.1:1", // nothing is listening here
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {

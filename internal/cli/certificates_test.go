@@ -15,7 +15,7 @@ import (
 	"tnthub.com/tnt/internal/sign"
 )
 
-func TestCertificateSource_快过期才换(t *testing.T) {
+func TestCertificateSource_ReplacesOnlyNearExpiry(t *testing.T) {
 	dir := t.TempDir()
 	authority, err := pki.Load(filepath.Join(dir, "pki"))
 	if err != nil {
@@ -94,7 +94,7 @@ func TestCertificateSource_快过期才换(t *testing.T) {
 	}
 }
 
-func TestCertificateSource_平台拒绝就说清楚(t *testing.T) {
+func TestCertificateSource_SaysWhyThePlatformRefused(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)

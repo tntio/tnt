@@ -39,7 +39,7 @@ func TestParsePortSpec(t *testing.T) {
 	}
 }
 
-func TestParsePortSpec_非法输入(t *testing.T) {
+func TestParsePortSpec_RejectsBadInput(t *testing.T) {
 	bad := []string{"", "  ", "abc", "80:abc", "abc:80", "1:2:3:4", "80:", ":", "99999", "127.0.0.1:80"}
 	for _, spec := range bad {
 		if _, err := ParsePortSpec(spec); err == nil {

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestConfig_存下来再读出来(t *testing.T) {
+func TestConfig_RoundTrips(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "node.json")
 
 	if err := SaveConfig(path, &Config{
@@ -36,7 +36,7 @@ func TestConfig_存下来再读出来(t *testing.T) {
 	}
 }
 
-func TestConfig_没入网就是没入网(t *testing.T) {
+func TestConfig_NotJoinedIsNotJoined(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "node.json")
 
 	if _, err := LoadConfig(path); err != ErrNotConnected {
@@ -44,7 +44,7 @@ func TestConfig_没入网就是没入网(t *testing.T) {
 	}
 }
 
-func TestConfig_没有机群的文件不算入网(t *testing.T) {
+func TestConfig_AFileWithoutAFleetIsNotJoined(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "node.json")
 	if err := os.WriteFile(path, []byte(`{"host":"web-01"}`), 0o644); err != nil {
 		t.Fatalf("write the node file: %v", err)
@@ -55,7 +55,7 @@ func TestConfig_没有机群的文件不算入网(t *testing.T) {
 	}
 }
 
-func TestConfig_清掉两次也不算错(t *testing.T) {
+func TestConfig_ClearingTwiceIsNotAnError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "node.json")
 
 	if err := ClearConfig(path); err != nil {
@@ -66,7 +66,7 @@ func TestConfig_清掉两次也不算错(t *testing.T) {
 	}
 }
 
-func TestDefaultConfigPath_在凭据文件旁边(t *testing.T) {
+func TestDefaultConfigPath_NextToTheCredentials(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TNT_CONFIG_DIR", dir)
 

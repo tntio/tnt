@@ -28,7 +28,7 @@ func newTestBackend(t *testing.T) (*Store, *Backend) {
 	return store, backend
 }
 
-func TestCreateProject_新项目有名字和id(t *testing.T) {
+func TestCreateProject_TheNewProjectHasANameAndAnID(t *testing.T) {
 	store := NewStore(filepath.Join(t.TempDir(), "state.db"))
 
 	key, err := sign.Generate()
@@ -55,7 +55,7 @@ func TestCreateProject_新项目有名字和id(t *testing.T) {
 	}
 }
 
-func TestCreateProject_两把钥匙是两个项目(t *testing.T) {
+func TestCreateProject_TwoKeysAreTwoProjects(t *testing.T) {
 	store := NewStore(filepath.Join(t.TempDir(), "state.db"))
 
 	first, err := sign.Generate()
@@ -82,7 +82,7 @@ func TestCreateProject_两把钥匙是两个项目(t *testing.T) {
 	}
 }
 
-func TestCurrentProject_同一把钥匙永远是同一个项目(t *testing.T) {
+func TestCurrentProject_TheSameKeyIsAlwaysTheSameProject(t *testing.T) {
 	store, b := newTestBackend(t)
 
 	first, err := b.CurrentProject(context.Background())
@@ -105,7 +105,7 @@ func TestCurrentProject_同一把钥匙永远是同一个项目(t *testing.T) {
 	}
 }
 
-func TestCurrentProject_不同的钥匙是不同的项目(t *testing.T) {
+func TestCurrentProject_DifferentKeysAreDifferentProjects(t *testing.T) {
 	store, b := newTestBackend(t)
 
 	first, err := b.CurrentProject(context.Background())
@@ -144,7 +144,8 @@ func TestCreateBox(t *testing.T) {
 	}
 }
 
-func TestCreateBox_同名可以重复(t *testing.T) {
+// Gherkin scenario: 同一个 project 可以有同名沙箱 (features/boxfleet.feature)
+func TestCreateBox_TheSameNameMayBeUsedAgain(t *testing.T) {
 	_, b := newTestBackend(t)
 
 	if _, err := b.CreateBox(context.Background(), "web"); err != nil {
@@ -155,7 +156,7 @@ func TestCreateBox_同名可以重复(t *testing.T) {
 	}
 }
 
-func TestCreateBox_落盘(t *testing.T) {
+func TestCreateBox_ItIsWrittenToDisk(t *testing.T) {
 	store, b := newTestBackend(t)
 
 	if _, err := b.CreateBox(context.Background(), "web"); err != nil {
@@ -169,7 +170,7 @@ func TestCreateBox_落盘(t *testing.T) {
 	}
 }
 
-func TestBoxByProject_别的账号看不到(t *testing.T) {
+func TestBoxByProject_NotSomeoneElses(t *testing.T) {
 	store, b := newTestBackend(t)
 
 	if _, err := b.CreateBox(context.Background(), "web"); err != nil {
@@ -205,7 +206,7 @@ func mustProjectID(t *testing.T, store *Store, name string) string {
 	return ensureProject(t, store, name).ID
 }
 
-func TestListBoxes_按名字排序(t *testing.T) {
+func TestListBoxes_SortedByName(t *testing.T) {
 	_, b := newTestBackend(t)
 
 	for _, name := range []string{"web", "api", "db"} {
@@ -233,12 +234,12 @@ func TestListBoxes_按名字排序(t *testing.T) {
 	}
 }
 
-// TestListBoxes_机群里的别人的箱子也不列 is the isolation.
+// TestListBoxes_NotTheBoxesOfOthersInTheFleet is the isolation.
 //
 // A project may use a fleet to put its own boxes on the machines there.
 // The boxes other projects put there are theirs: they are not listed, and
 // they are not to be touched.
-func TestListBoxes_机群里的别人的箱子也不列(t *testing.T) {
+func TestListBoxes_NotTheBoxesOfOthersInTheFleet(t *testing.T) {
 	store, owner := newTestBackend(t)
 
 	if _, err := owner.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
@@ -285,12 +286,12 @@ func TestListBoxes_机群里的别人的箱子也不列(t *testing.T) {
 	}
 }
 
-// TestCreateBox_同名可以再来一个 is a name being a label.
+// TestCreateBox_AnotherOneWithTheSameName is a name being a label.
 //
 // A name says which box a person means, and it does not have to be
 // unique: two boxes of the same project may carry it, and then the id is
 // what tells them apart.
-func TestCreateBox_同名可以再来一个(t *testing.T) {
+func TestCreateBox_AnotherOneWithTheSameName(t *testing.T) {
 	_, b := newTestBackend(t)
 
 	first, err := b.CreateBox(context.Background(), "web")
@@ -318,7 +319,8 @@ func TestCreateBox_同名可以再来一个(t *testing.T) {
 	}
 }
 
-func TestListBoxes_只列自己的(t *testing.T) {
+// Gherkin scenario: 只列出自己拥有的沙箱 (features/box.feature)
+func TestListBoxes_OnlyYourOwn(t *testing.T) {
 	store, b := newTestBackend(t)
 
 	if _, err := b.CreateBox(context.Background(), "mine"); err != nil {
@@ -349,7 +351,7 @@ func TestListBoxes_只列自己的(t *testing.T) {
 	}
 }
 
-func TestListBoxes_空列表不是nil(t *testing.T) {
+func TestListBoxes_AnEmptyListIsNotNil(t *testing.T) {
 	_, b := newTestBackend(t)
 
 	boxes, err := b.ListBoxes(context.Background())
@@ -364,7 +366,7 @@ func TestListBoxes_空列表不是nil(t *testing.T) {
 	}
 }
 
-func TestEnsureProject_同一个名字还是一个项目(t *testing.T) {
+func TestEnsureProject_TheSameNameIsStillOneProject(t *testing.T) {
 	store := NewStore(filepath.Join(t.TempDir(), "state.db"))
 
 	first := ensureProject(t, store, "main")
@@ -385,7 +387,7 @@ func TestEnsureProject_同一个名字还是一个项目(t *testing.T) {
 	}
 }
 
-func TestProjectByID_只认注册过的(t *testing.T) {
+func TestProjectByID_OnlyTheRegisteredOnes(t *testing.T) {
 	store := NewStore(filepath.Join(t.TempDir(), "state.db"))
 
 	p := ensureProject(t, store, "main")

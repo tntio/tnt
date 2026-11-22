@@ -126,7 +126,7 @@ type op struct {
 	run func(t *testing.T, base string, project *testKey) (int, []byte)
 }
 
-func TestOpenAPI和服务器对得上(t *testing.T) {
+func TestOpenAPIMatchesTheServer(t *testing.T) {
 	doc := loadSpec(t)
 
 	// The platform, running for real, over real HTTP, out of a local
