@@ -276,6 +276,30 @@ func TestStartStopBox_手动启停(t *testing.T) {
 	}
 }
 
+// TestDeleteBox_别人的箱子删不了 is the isolation.
+//
+// A project is the unit of isolation: another project's box is not there,
+// and the platform does not say whether it exists. A fleet does not change
+// that — a box that sits on the machines of a fleet the caller may use is
+// still somebody else's box.
+func TestDeleteBox_别人的箱子删不了(t *testing.T) {
+	s, _ := newTestServer(t)
+	tokenA := newProject(t, s)
+	tokenB := newProject(t, s)
+	newFleet(t, s, tokenA, "test")
+
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", tokenA, `{"name":"web"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create box: status = %d, want 201\nbody: %v", code, out)
+	}
+	id, _ := out["id"].(string)
+
+	code, _ = do(t, s, http.MethodDelete, "/api/v1/boxes/"+id, tokenB, "")
+	if code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404 — the box is not the caller's", code)
+	}
+}
+
 // TestStartStopBox_别人的箱子不关 is a box that is not the caller's.
 func TestStartStopBox_别人的箱子不关(t *testing.T) {
 	s, _ := newTestServer(t)
@@ -357,18 +381,28 @@ func TestCreateBox_请求里的机群不算数(t *testing.T) {
 	}
 }
 
+// TestCreateBox_重名 is a name being a label.
+//
+// A project may have two boxes with the same name: the id is what tells
+// them apart, and the client asks for it when the name is not enough.
 func TestCreateBox_重名(t *testing.T) {
 	s, _ := newTestServer(t)
 	token := newProject(t, s)
 	newFleet(t, s, token, "test")
 
-	do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
+	_, first := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
 
 	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
-	if code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409\nbody: %v", code, out)
+	if code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201\nbody: %v", code, out)
 	}
-	assertErrorCode(t, out, "box_exists")
+	second, _ := out["id"].(string)
+	if first["id"] == out["id"] {
+		t.Errorf("the two boxes share the id %v", out["id"])
+	}
+	if second == "" {
+		t.Errorf("no id in the response: %v", out)
+	}
 }
 
 func TestCreateBox_缺少名字(t *testing.T) {

@@ -706,9 +706,8 @@ func (s *Server) revokeCertificates(w http.ResponseWriter, r *http.Request, id s
 
 // listBoxes answers with the boxes the project owns.
 //
-// The scope says how much of it the caller gets: the boxes it owns, or
-// the boxes it may act on — its own and the ones in the fleets it may use.
-// The second is what a client resolves a name against.
+// Only the project's own boxes: a project is the unit of isolation, and
+// what another project owns is not there.
 func (s *Server) listBoxes(w http.ResponseWriter, r *http.Request) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
@@ -717,20 +716,7 @@ func (s *Server) listBoxes(w http.ResponseWriter, r *http.Request) {
 	noteProject(r, project)
 
 	backend := store.NewBackend(s.store, project.ID)
-	var (
-		boxes []api.Box
-		err   error
-	)
-	switch strings.TrimSpace(r.URL.Query().Get("scope")) {
-	case "", "owned":
-		boxes, err = backend.ListBoxes(r.Context())
-	case "usable":
-		boxes, err = backend.ListUsableBoxes(r.Context())
-	default:
-		writeError(r, w, http.StatusBadRequest, "bad_request",
-			fmt.Sprintf("the scope %q is not one the platform knows", r.URL.Query().Get("scope")))
-		return
-	}
+	boxes, err := backend.ListBoxes(r.Context())
 	if err != nil {
 		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
 		return
@@ -809,7 +795,7 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 	// The state is the machine's to say, and the machine may have
 	// answered already: the box is asked for, and the answer comes
 	// back on the control channel.
-	view, found := s.store.BoxByProject(project.ID, box.Name)
+	view, found := s.store.BoxByID(box.ID)
 	if found {
 		box.State = view.State
 	}
@@ -817,9 +803,10 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, box)
 }
 
-// deleteBox deletes a box the caller may delete.
+// deleteBox deletes a box of the caller's own.
 //
-// The box is named by its id.
+// The box is named by its id. A box of another project is not there: the
+// platform does not say whether it exists.
 func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {

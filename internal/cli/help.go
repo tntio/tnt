@@ -383,7 +383,7 @@ Commands:
 The platform picks the fleet and the machine: a box does not name either.
 
 A box may be named by its id or by its name. An id always wins; a name
-has to be the name of exactly one box.
+has to be the name of exactly one of your boxes.
 `)
 }
 
@@ -403,6 +403,9 @@ Commands:
   tnt fleet disconnect             Take this machine out of the fleet
   tnt fleet node                   Hold the node connection open
   tnt fleet service <action>       Manage the fleet node service
+
+A fleet is a pool of machines. Joining one says your project may put its
+own boxes on those machines — it is not a way into anybody else's boxes.
 
 The fleet commands are the system project' tools.
 `)

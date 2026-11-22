@@ -143,14 +143,14 @@ func TestCreateBox(t *testing.T) {
 	}
 }
 
-func TestCreateBox_同名不能重复(t *testing.T) {
+func TestCreateBox_同名可以重复(t *testing.T) {
 	_, b := newTestBackend(t)
 
 	if _, err := b.CreateBox(context.Background(), "web"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
-	if _, err := b.CreateBox(context.Background(), "web"); err == nil {
-		t.Error("creating the same box twice should have failed")
+	if _, err := b.CreateBox(context.Background(), "web"); err != nil {
+		t.Errorf("creating the same box twice should have worked: %v", err)
 	}
 }
 
@@ -231,12 +231,12 @@ func TestListBoxes_按名字排序(t *testing.T) {
 	}
 }
 
-// TestListUsableBoxes_自己的加上机群里的 is the list a client resolves
-// a name against.
+// TestListBoxes_机群里的别人的箱子也不列 is the isolation.
 //
-// A fleet is a shared place: the accounts that may use it may act on the
-// boxes in it, so those boxes are in the list too.
-func TestListUsableBoxes_自己的加上机群里的(t *testing.T) {
+// A project may use a fleet to put its own boxes on the machines there.
+// The boxes other projects put there are theirs: they are not listed, and
+// they are not to be touched.
+func TestListBoxes_机群里的别人的箱子也不列(t *testing.T) {
 	store, owner := newTestBackend(t)
 
 	if _, err := owner.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
@@ -264,23 +264,55 @@ func TestListUsableBoxes_自己的加上机群里的(t *testing.T) {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
-	boxes, err := member.ListUsableBoxes(context.Background())
+	boxes, err := member.ListBoxes(context.Background())
 	if err != nil {
-		t.Fatalf("ListUsableBoxes failed: %v", err)
+		t.Fatalf("ListBoxes failed: %v", err)
 	}
 	if len(boxes) != 1 || boxes[0].Name != "theirs" {
 		t.Fatalf("got %v, want the box the caller owns", boxes)
 	}
 
-	// A project that may use no fleet sees no box at all: not even its
-	// own, because it cannot have one.
-	stranger := secondUser(t, store, "tok_stranger")
-	boxes, err = stranger.ListUsableBoxes(context.Background())
+	// And the other side of it: the owner's list holds its own boxes
+	// only, not the member's.
+	boxes, err = owner.ListBoxes(context.Background())
 	if err != nil {
-		t.Fatalf("ListUsableBoxes failed: %v", err)
+		t.Fatalf("ListBoxes failed: %v", err)
 	}
 	if len(boxes) != 0 {
 		t.Fatalf("got %v, want no boxes at all", boxes)
+	}
+}
+
+// TestCreateBox_同名可以再来一个 is a name being a label.
+//
+// A name says which box a person means, and it does not have to be
+// unique: two boxes of the same project may carry it, and then the id is
+// what tells them apart.
+func TestCreateBox_同名可以再来一个(t *testing.T) {
+	_, b := newTestBackend(t)
+
+	first, err := b.CreateBox(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+	second, err := b.CreateBox(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+
+	if first.ID == second.ID {
+		t.Fatalf("the two boxes share the id %q", first.ID)
+	}
+	if first.Name != "web" || second.Name != "web" {
+		t.Errorf("the boxes are named %q and %q, want both %q", first.Name, second.Name, "web")
+	}
+
+	boxes, err := b.ListBoxes(context.Background())
+	if err != nil {
+		t.Fatalf("ListBoxes failed: %v", err)
+	}
+	if len(boxes) != 2 {
+		t.Fatalf("got %d boxes, want 2", len(boxes))
 	}
 }
 

@@ -522,12 +522,10 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 	// platform puts it on a machine as soon as one has room.
 	node, placed := b.store.placeBox(fleet)
 
-	for _, existing := range b.store.data.Boxes {
-		if existing.Project == owner.ID && existing.Name == name {
-			return nil, api.NewFault(409, api.CodeBoxExists, "box %q already exists", name)
-		}
-	}
-
+	// The name is a label the person gives the box, and it is not what
+	// the box is: two boxes of the same project may carry the same
+	// name, and the client asks for the id when a name is not enough
+	// to tell them apart.
 	id, err := randomID("box_", 6)
 	if err != nil {
 		return nil, err
@@ -567,9 +565,10 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 // the machine that carried the box has to stop publishing those ports,
 // and the box's container and files go with it.
 //
-// The project may always delete its own box. Everybody else needs access
-// to the fleet the box lives in — that is the whole point of a fleet: it
-// is a shared place, and the accounts that may use it may clear it out.
+// Only the project that owns the box may delete it. A box that lives in
+// a fleet somebody else may use is still that project's box: a project
+// is the unit of isolation, and what a project may do to another one's
+// things is nothing.
 //
 // The box is named by its id.
 func (b *Backend) DeleteBox(ctx context.Context, boxID string) (Box, []Publish, error) {
@@ -587,16 +586,9 @@ func (b *Backend) DeleteBox(ctx context.Context, boxID string) (Box, []Publish, 
 		return Box{}, nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
 	}
 	if b.store.data.Boxes[idx].Project != owner.ID {
-		// The box may belong to somebody else but sit in a fleet the
-		// caller may use. That is a delete the caller is allowed to
-		// make.
-		fleet, ok := b.store.fleetByID(b.store.data.Boxes[idx].Fleet)
-		if !ok {
-			return Box{}, nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
-		}
-		if _, allowed := b.store.fleetAccess(fleet, owner); !allowed {
-			return Box{}, nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
-		}
+		// The box is somebody else's. It is not there: the platform
+		// does not say whether it exists.
+		return Box{}, nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
 	}
 
 	deleted := b.store.data.Boxes[idx]
@@ -652,55 +644,6 @@ func (b *Backend) ListBoxes(ctx context.Context) ([]api.Box, error) {
 
 	sort.Slice(boxes, func(i, j int) bool { return boxes[i].Name < boxes[j].Name })
 	return boxes, nil
-}
-
-// ListUsableBoxes returns the boxes the caller may act on.
-//
-// It is the list a client resolves a name against: the caller's own
-// boxes, and the boxes in the fleets the caller may use. A fleet is a
-// shared place, and the accounts that may use it may act on the boxes in
-// it.
-//
-// A box may be in both halves of the list — a box of the caller's own in
-// a fleet it may use — and it comes back once.
-func (b *Backend) ListUsableBoxes(ctx context.Context) ([]api.Box, error) {
-	b.store.mu.Lock()
-	defer b.store.mu.Unlock()
-	b.store.reloadLocked()
-
-	owner, err := b.store.projectByID(b.project)
-	if err != nil {
-		return nil, err
-	}
-
-	boxes := []api.Box{}
-	seen := map[string]bool{}
-	for _, box := range b.store.data.Boxes {
-		if seen[box.ID] {
-			continue
-		}
-		if box.Project != owner.ID && !b.store.mayUseBox(owner, box) {
-			continue
-		}
-		seen[box.ID] = true
-		boxes = append(boxes, b.store.boxView(owner, box))
-	}
-
-	sort.Slice(boxes, func(i, j int) bool { return boxes[i].Name < boxes[j].Name })
-	return boxes, nil
-}
-
-// mayUseBox says whether a project may act on a box it does not own.
-//
-// The box has to be in a fleet the project may use. The caller holds the
-// lock.
-func (s *Store) mayUseBox(project Project, box Box) bool {
-	fleet, ok := s.fleetByID(box.Fleet)
-	if !ok {
-		return false
-	}
-	_, allowed := s.fleetAccess(fleet, project)
-	return allowed
 }
 
 // AllFleets returns every fleet the platform knows about.
@@ -793,6 +736,10 @@ func (s *Store) Path() string {
 }
 
 // BoxByProject looks a box up by name for a project id.
+//
+// A name does not name a box: a project may have two boxes with the same
+// name, and this finds the first of them. The API addresses a box by its
+// id — BoxByID is what the request paths use.
 //
 // This is the gateway's lookup: the caller's identity comes from its client
 // certificate, which carries the project id and nothing else.

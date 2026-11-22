@@ -18,8 +18,8 @@
 
   场景: 用真网关把字节传过去
     假如 我有一个 project
-    并且 我创建了机群 team
-    并且 我把机器接入机群 team
+    并且 我创建了机群 pool
+    并且 我把机器接入机群 pool
     并且 我启动真网关
     并且 网关已经报出自己的地址
     并且 我启动 "tnt fleet node --sandbox stub"
@@ -37,8 +37,8 @@
 
   场景: 端口转发穿过真网关
     假如 我有一个 project
-    并且 我创建了机群 team
-    并且 我把机器接入机群 team
+    并且 我创建了机群 pool
+    并且 我把机器接入机群 pool
     并且 我启动真网关
     并且 网关已经报出自己的地址
     并且 我启动 "tnt fleet node --sandbox stub"

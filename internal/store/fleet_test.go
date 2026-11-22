@@ -522,7 +522,12 @@ func TestListFleets_管理员能看到所有机群(t *testing.T) {
 	}
 }
 
-func TestDeleteBox_机群里的其他人也能删(t *testing.T) {
+// TestDeleteBox_机群里的其他人不能删 is the isolation.
+//
+// A fleet is a pool of machines: being a member says a project may put
+// its own boxes on them. It says nothing about the boxes other projects
+// put there — those are theirs, and nobody else may delete them.
+func TestDeleteBox_机群里的其他人不能删(t *testing.T) {
 	store, owner := newFleetBackend(t, "tok_abc")
 	createFleet(t, owner, "team")
 	addMachine(t, owner, "team")
@@ -538,7 +543,8 @@ func TestDeleteBox_机群里的其他人也能删(t *testing.T) {
 		t.Fatal("deleting a box in a fleet the account cannot use should have been refused")
 	}
 
-	// Add it as a member, and the box goes with the fleet.
+	// Add it as a member: it may use the machines now, and the box is
+	// still not its own.
 	otherStore := NewStore(store.path)
 	userID := mustProjectID(t, otherStore, "tok_other")
 	for i := range otherStore.data.Fleets {
@@ -550,8 +556,8 @@ func TestDeleteBox_机群里的其他人也能删(t *testing.T) {
 		t.Fatalf("save failed: %v", err)
 	}
 
-	if _, _, err := other.DeleteBox(context.Background(), boxIDOf(t, owner, "web")); err != nil {
-		t.Fatalf("DeleteBox failed: %v", err)
+	if _, _, err := other.DeleteBox(context.Background(), boxIDOf(t, owner, "web")); err == nil {
+		t.Fatal("deleting another project's box should have been refused")
 	}
 }
 

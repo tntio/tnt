@@ -120,6 +120,4 @@ const (
 	CodeBoxNotFound = "box_not_found"
 	// CodeBoxForbidden means the caller may not touch that box.
 	CodeBoxForbidden = "box_forbidden"
-	// CodeBoxExists means a box of that name is already there.
-	CodeBoxExists = "box_exists"
 )

@@ -105,8 +105,8 @@
 
   场景: 还有箱子的 project 不能删
     假如 我有一个 project
-    并且 我创建了机群 team
-    并且 我给机群 team 加一台机器
+    并且 我创建了机群 pool
+    并且 我给机群 pool 加一台机器
     并且 我已经创建了沙箱 web
     当 我执行 "tnt project delete main"
     那么 退出码应该是 1
@@ -121,9 +121,9 @@
   场景: --project 选另一个 project
     假如 我有一个 project
     并且 我有另一个 project
-    并且 我创建了机群 team
-    并且 我给机群 team 加一台机器
-    并且 平台把 project other 加进机群 team
+    并且 我创建了机群 pool
+    并且 我给机群 pool 加一台机器
+    并且 平台把 project other 加进机群 pool
     当 我执行 "tnt box create web --project other"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
@@ -138,9 +138,9 @@
   场景: TNT_PROJECT 环境变量选 project
     假如 我有一个 project
     并且 我有另一个 project
-    并且 我创建了机群 team
-    并且 我给机群 team 加一台机器
-    并且 平台把 project other 加进机群 team
+    并且 我创建了机群 pool
+    并且 我给机群 pool 加一台机器
+    并且 平台把 project other 加进机群 pool
     当 我执行 "tnt box create web --project other"
     并且 环境变量 TNT_PROJECT 是 other
     当 我执行 "tnt box list"

@@ -9,12 +9,18 @@ import (
 	"strings"
 )
 
-// Fleet is a group of sandboxes.
+// Fleet is a pool of machines.
 //
-// A box always lives in exactly one fleet. The fleet decides who may
-// create boxes in it: its members, everybody when it is public, and the
-// system project. It has no owner — fleets are the platform's layer, and
-// the system project manages them.
+// It is not a group of people and not a group of sandboxes: it is the
+// machines a project may put its sandboxes on. A box always lives in
+// exactly one fleet.
+//
+// The fleet decides who may place boxes on those machines: its members,
+// everybody when it is public, and the system project. It has no owner —
+// fleets are the platform's layer, and the system project manages them.
+//
+// A fleet is not a way into another project's boxes. The boxes on those
+// machines stay theirs: a project is the unit of isolation.
 type Fleet struct {
 	// ID is the fleet's identifier.
 	ID string `json:"id"`
@@ -175,7 +181,7 @@ func decodeFleets(raw json.RawMessage) ([]Fleet, error) {
 // DeleteFleet deletes a fleet.
 //
 // Only the account that created a fleet may delete it; everybody else who
-// can use the fleet may still create and delete boxes in it.
+// can use the fleet may still place their own boxes on its machines.
 //
 // The fleet is named by its id.
 func (c *Client) DeleteFleet(ctx context.Context, fleetID string) error {

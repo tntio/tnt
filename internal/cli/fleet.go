@@ -11,10 +11,14 @@ import (
 
 // runFleet dispatches the fleet subcommands.
 //
-// A fleet is a group of sandboxes. It is also the unit of access: the
-// accounts on its member list — and everybody, when it is public — may
-// create and delete boxes in it. A fleet has no owner: it belongs to the
-// platform, and the system project manages it.
+// A fleet is a pool of machines — the ones a project may put its
+// sandboxes on. It is also the unit of access: the accounts on its member
+// list — and everybody, when it is public — may place their own boxes on
+// those machines. That is all it gives: a fleet is not a way into
+// another project's boxes.
+//
+// A fleet has no owner: it belongs to the platform, and the system project
+// manages it.
 //
 // The whole group belongs to the system project, and Run only gets here for
 // one: for anybody else `tnt fleet` is an unknown command.

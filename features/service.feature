@@ -12,8 +12,8 @@
 
   场景: 安装机群服务
     假如 我有一个 project
-    并且 我创建了机群 team
-    并且 我把机器接入机群 team
+    并且 我创建了机群 pool
+    并且 我把机器接入机群 pool
     当 我执行 "tnt fleet service install"
     那么 退出码应该是 0
     并且 输出应该包含 Service tnt-fleet installed
@@ -21,8 +21,8 @@
 
   场景: 机群服务跑的是节点命令
     假如 我有一个 project
-    并且 我创建了机群 team
-    并且 我把机器接入机群 team
+    并且 我创建了机群 pool
+    并且 我把机器接入机群 pool
     当 我执行 "tnt fleet service install"
     那么 退出码应该是 0
     并且 服务 tnt-fleet 的单元文件应该包含 fleet node
@@ -71,6 +71,6 @@
     并且 错误输出应该包含 unknown action
 
   场景: 平台服务不接受 --fleet
-    当 我执行 "tnt server service install --fleet team"
+    当 我执行 "tnt server service install --fleet pool"
     那么 退出码应该是 2
     并且 错误输出应该包含 --fleet belongs to

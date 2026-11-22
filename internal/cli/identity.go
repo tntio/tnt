@@ -20,10 +20,15 @@ import (
 
 // resolveBox finds the box an identity names.
 //
-// The boxes it looks at are the ones the caller may act on: its own, and
-// the ones in the fleets it may use.
+// The boxes it looks at are the caller's own: a project is the unit of
+// isolation, and the boxes of another project are not the caller's to
+// name, let alone to act on.
+//
+// A name may be used twice — two boxes of the same project may carry it
+// — and then the name is not enough: the client says so and asks for
+// the id.
 func resolveBox(ctx context.Context, client *api.Client, identity string) (api.Box, error) {
-	boxes, err := client.ListUsableBoxes(ctx)
+	boxes, err := client.ListBoxes(ctx)
 	if err != nil {
 		return api.Box{}, err
 	}

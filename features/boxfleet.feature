@@ -12,7 +12,7 @@
 
   场景: 普通用户没有机群时只被告知没权限
     假如 我有一个 project
-    并且 我创建了机群 team
+    并且 我创建了机群 pool
     当 我用另一个 project 执行 "tnt box create web"
     那么 退出码应该是 1
     并且 错误输出应该包含 no_permission
@@ -29,17 +29,17 @@
 
   场景: 普通用户也不能指定机群
     假如 我有一个 project
-    并且 我创建了机群 team
-    当 我用另一个 project 执行 "tnt box create web --fleet team"
+    并且 我创建了机群 pool
+    当 我用另一个 project 执行 "tnt box create web --fleet pool"
     那么 退出码应该是 2
     并且 错误输出应该包含 --fleet
 
   场景: 只有一个机群时直接用它
     假如 我有一个 project
-    并且 我创建了机群 team
+    并且 我创建了机群 pool
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
-    并且 输出应该包含 fleet=team
+    并且 输出应该包含 fleet=pool
 
   场景: 非 public 的机群优先于 public 的机群
     假如 我有一个 project
@@ -71,45 +71,44 @@
 
   场景: 选中的机群没有容量也不换别的机群
     假如 我有一个 project
-    并且 我创建了机群 team
+    并且 我创建了机群 pool
     并且 我创建了空机群 empty
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 fleet=empty
     并且 输出应该包含 waiting_capacity
-    并且 输出不应该包含 fleet=team
+    并且 输出不应该包含 fleet=pool
 
-  场景: 普通用户不选机群，平台替他选
+  场景: 普通用户不选机群，平台替他挑一个能放箱子的
     假如 我有一个 project
-    并且 我创建了机群 team
-    并且 平台把 project other 加进机群 team
+    并且 我创建了机群 pool
+    并且 平台把 project other 加进机群 pool
     当 我用另一个 project 执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
     并且 输出不应该包含 fleet=
 
-  场景: 不同 project 可以有同名沙箱
+  场景: 同一个 project 可以有同名沙箱
     假如 我有一个 project
-    并且 我创建了机群 team
-    并且 平台把 project other 加进机群 team
     并且 我已经创建了沙箱 web
-    当 我用另一个 project 执行 "tnt box create web"
+    当 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
+    并且 输出应该包含 id=box_
 
   场景: 沙箱列表里有机群这一列
     假如 我有一个 project
-    并且 我创建了机群 team
+    并且 我创建了机群 pool
     并且 我已经创建了沙箱 web
     当 我执行 "tnt box list"
     那么 退出码应该是 0
     并且 输出应该包含 FLEET
-    并且 输出应该包含 team
+    并且 输出应该包含 pool
 
   场景: 普通用户的沙箱列表里没有机群
     假如 我有一个 project
-    并且 我创建了机群 team
-    并且 平台把 project other 加进机群 team
+    并且 我创建了机群 pool
+    并且 平台把 project other 加进机群 pool
     并且 另一个 project 创建了沙箱 theirs
     当 我用另一个 project 执行 "tnt box list"
     那么 退出码应该是 0
@@ -134,25 +133,28 @@
 
   场景: 名字指向好几个沙箱时报错
     假如 我有一个 project
-    并且 我创建了机群 team
     并且 我已经创建了沙箱 web
-    并且 平台把 project other 加进机群 team
-    并且 另一个 project 创建了沙箱 web
-    当 我用另一个 project 执行 "tnt box delete web"
+    并且 我已经创建了沙箱 web
+    并且 我记下沙箱 web 的 id
+    当 我执行 "tnt box delete web"
     那么 退出码应该是 1
     并且 错误输出应该包含 names 2 boxes
     并且 错误输出应该包含 use the id
+    当 我清空输出
+    并且 我执行 "tnt box delete 记下的沙箱 id"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web deleted
 
   场景: 只有入网命令接受 --fleet
     假如 我有一个 project
-    当 我执行 "tnt box list --fleet team"
+    当 我执行 "tnt box list --fleet pool"
     那么 退出码应该是 2
     并且 错误输出应该包含 --fleet belongs to
 
   场景: 箱子删了机器就把箱子收走
     假如 我有一个 project
-    并且 我创建了机群 team
-    并且 我把机器接入机群 team
+    并且 我创建了机群 pool
+    并且 我把机器接入机群 pool
     并且 我启动 "tnt fleet node --sandbox stub"
     并且 节点已经连上平台
     当 我执行 "tnt box create web"

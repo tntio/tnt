@@ -18,8 +18,8 @@
     那么 平台 API 服务器已就绪
     当 我清空输出
     并且 我执行 "tnt project create web"
-    并且 我执行 "tnt fleet create team"
-    并且 我给机群 team 加一台机器
+    并且 我执行 "tnt fleet create pool"
+    并且 我给机群 pool 加一台机器
     并且 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
@@ -31,8 +31,8 @@
     那么 平台 API 服务器已就绪
     当 我清空输出
     并且 我执行 "tnt project create web"
-    并且 我执行 "tnt fleet create team"
-    并且 我给机群 team 加一台机器
+    并且 我执行 "tnt fleet create pool"
+    并且 我给机群 pool 加一台机器
     并且 我执行 "tnt box create web"
     并且 我清空输出
     并且 我执行 "tnt box list"
@@ -59,8 +59,8 @@
 
   场景: 自动启动的平台也能建沙箱
     当 我用自动启动的平台执行 "tnt project create web"
-    并且 我用自动启动的平台执行 "tnt fleet create team"
-    并且 我给机群 team 加一台机器
+    并且 我用自动启动的平台执行 "tnt fleet create pool"
+    并且 我给机群 pool 加一台机器
     并且 我用自动启动的平台执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created

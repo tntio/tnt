@@ -431,7 +431,7 @@ func (e *e2e) portForward() {
 	// The local port is left to the operating system, and the command
 	// says which one it got.
 	lines, _ := e.start("port-forward",
-		"box", "port-forward", "web", "0:80",
+		"box", "port-forward", e.boxID(e.t, "web"), "0:80",
 	)
 
 	banner := waitLines(e.t, lines, []string{"Forwarding from "}, e2eTimeout)["Forwarding from "]
@@ -473,7 +473,7 @@ func (e *e2e) portForward() {
 func (e *e2e) boxEvents() {
 	e.t.Helper()
 
-	out, errOut, code := e.run("box", "events", "web")
+	out, errOut, code := e.run("box", "events", e.boxID(e.t, "web"))
 	if code != 0 {
 		e.t.Fatalf("看沙箱的事件失败 (exit=%d)\n%s\n%s", code, out, errOut)
 	}
@@ -498,7 +498,7 @@ func (e *e2e) boxEvents() {
 func (e *e2e) sshProxy() {
 	e.t.Helper()
 
-	cmd := exec.Command(e.bin, "box", "ssh-proxy", "web")
+	cmd := exec.Command(e.bin, "box", "ssh-proxy", e.boxID(e.t, "web"))
 	cmd.Env = e.env()
 	cmd.Stdin = strings.NewReader("hello from the e2e test\n")
 

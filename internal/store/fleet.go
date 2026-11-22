@@ -154,9 +154,13 @@ func fleetRatio(fleet Fleet) float64 {
 // platform's own.
 //
 // The fleets are the platform's layer, so they are for tnt itself only.
-// Everybody else gets **usage rights** — the right to create and delete
-// boxes in a fleet — and the system project hands those out by putting the
-// project on the fleet's member list, or by making the fleet public.
+// Everybody else gets **usage rights** — the right to place their own
+// boxes on the machines of a fleet — and the system project hands those
+// out by putting the project on the fleet's member list, or by making the
+// fleet public.
+//
+// A usage right is about machines, not about boxes: the boxes another
+// project put there are that project's, and they are not to be seen.
 //
 // The caller must hold the lock.
 func (s *Store) requireSystem(project Project) error {
@@ -268,11 +272,12 @@ func (b *Backend) ListFleets(ctx context.Context) ([]api.Fleet, error) {
 // DeleteFleet deletes a fleet.
 //
 // Only the account that created a fleet may delete it. The accounts that
-// merely may use it — members, the public, the allow list — may create and
-// delete boxes in it, but never the fleet itself.
+// merely may use it — members, the public — may place their own boxes on
+// its machines, but never the fleet itself.
 //
 // A fleet that still holds boxes is not deleted: the boxes would lose
-// their home, so the caller is told to empty it first.
+// their home, and they belong to other projects. The caller is told to
+// empty it first.
 func (b *Backend) DeleteFleet(ctx context.Context, fleetID string) error {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
@@ -324,7 +329,7 @@ func (b *Backend) DeleteFleet(ctx context.Context, fleetID string) error {
 // AddMember puts an account on the fleet's member list.
 //
 // Membership is how a fleet is handed to an ordinary project: a member may
-// create and delete boxes in it, and the platform may place its boxes
+// place their own boxes in it, and the platform may place its boxes
 // there. Adding a project that is already a member changes nothing.
 //
 // An empty id means the caller — that is the self-service half of

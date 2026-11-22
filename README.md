@@ -32,7 +32,7 @@ running, so a tunnel is what you start once:
 ```bash
 tnt server  --addr 127.0.0.1:8080 --gateway 127.0.0.1:8443
 tnt gateway --addr 127.0.0.1:8443
-tnt fleet connect --fleet team && tnt fleet node   # the machine
+tnt fleet connect --fleet pool && tnt fleet node   # the machine
 
 tnt box port-forward demo 8080:80                  # in another terminal
 ```
@@ -215,7 +215,7 @@ The endpoints it serves:
 | `DELETE` | `/api/v1/projects/{id}` | Delete a project |
 | `POST` | `/api/v1/projects/{id}/certificates` | Trade the project for a client certificate |
 | `DELETE` | `/api/v1/projects/{id}/certificates` | Revoke every certificate the project holds |
-| `GET` | `/api/v1/boxes` | The boxes the project owns (`?scope=usable` for the ones it may act on) |
+| `GET` | `/api/v1/boxes` | The boxes the project owns |
 | `POST` | `/api/v1/boxes` | Create a box |
 | `DELETE` | `/api/v1/boxes/<id>` | Delete a box |
 | `POST` | `/api/v1/boxes/<id>/start` | Start a box by hand |
@@ -386,9 +386,10 @@ time:
 
 1. **An id wins.** It is unique by construction, and an id that was
    pasted in always means the thing it was copied from.
-2. **Then a name — but only when exactly one thing carries it.** Two
-   projects may both own a box called `web`, and a name that two things
-   carry is not a name of anything.
+2. **Then a name — but only when exactly one thing carries it.** A name
+   is a label, and it may be used twice: two boxes of the same project
+   may both be called `web`, and a name that two things carry is not a
+   name of anything.
 3. **A name that two things carry is an error.** The client says which
    things, and the person says which one they meant:
 
@@ -399,21 +400,22 @@ time:
 
 The identity is resolved **on the client**: the platform's API takes ids,
 because an id is the one thing that cannot be ambiguous. The client asks
-the platform what it may act on, picks the one thing the identity names,
-and sends its id.
+the platform for its own things, picks the one the identity names, and
+sends its id.
 
-The boxes it looks at are the ones the caller may act on: its own, and the
-ones in the fleets it may use — a fleet is a shared place, and the
-accounts that may use it may act on the boxes in it.
+The things it looks at are the caller's own. **A project is the unit of
+isolation**: what another project owns is not there to be named, let
+alone to be acted on — not even when it sits on the machines of a fleet
+the caller may use.
 
 `tnt box list` prints a table, the way kubectl does:
 
 ```
 $ tnt box list
 NAME  ID                STATE  FLEET
-api   box_6dedfb39da73  running  team
-db    box_f21fda175cb3  running  team
-web   box_8850a22948ac  error  team
+api   box_6dedfb39da73  running  pool
+db    box_f21fda175cb3  running  pool
+web   box_8850a22948ac  error  pool
 ```
 
 Only the boxes the current project owns are listed — a box belongs to the
@@ -426,7 +428,7 @@ $ tnt box list --json
     "id": "box_8850a22948ac",
     "name": "web",
     "state": "error",
-    "fleet": "team"
+    "fleet": "pool"
   }
 ]
 ```
@@ -521,15 +523,15 @@ its box landed on; the platform decides both, and the account only learns
 that it may — or may not — create boxes.
 
 ```
-$ tnt fleet create team
-Fleet team created (id=flt_25671f528c0a)
+$ tnt fleet create pool
+Fleet pool created (id=flt_25671f528c0a)
 
-$ tnt fleet connect --fleet team
-Connected to fleet team as node nod_b2b2cc831d3d (host=web-01)
+$ tnt fleet connect --fleet pool
+Connected to fleet pool as node nod_b2b2cc831d3d (host=web-01)
 
 $ tnt fleet list
 NAME  ID                ACCESS         MEMBERS  NODES  BOXES
-team  flt_25671f528c0a  system        0        1      1
+pool  flt_25671f528c0a  system        0        1      1
 ```
 
 The shape is the one Loop uses: a managed fleet is a pool of nodes, and
@@ -556,8 +558,8 @@ directory is shared when it joins, and the platform refuses a second
 machine that would break the rule:
 
 ```
-$ tnt fleet connect --fleet team --fleet-dir /mnt/jfs/fleet
-tnt fleet connect: the fleet "team" has a machine whose fleet directory is not on JuiceFS — a box cannot be handed over between machines, so every machine of a fleet has to keep its fleet directory on JuiceFS
+$ tnt fleet connect --fleet pool --fleet-dir /mnt/jfs/fleet
+tnt fleet connect: the fleet "pool" has a machine whose fleet directory is not on JuiceFS — a box cannot be handed over between machines, so every machine of a fleet has to keep its fleet directory on JuiceFS
 ```
 
 All the machines of a fleet must mount the **same JuiceFS volume** and
@@ -651,7 +653,8 @@ Two things follow from the rule:
 
 | Right | Who has it |
 |---|---|
-| Put boxes on the fleet's machines | The members, everybody when it is public, and the system project |
+| Put **their own** boxes on the fleet's machines | The members, everybody when it is public, and the system project |
+| See or delete a box of another project | **Nobody** — a project is the unit of isolation |
 | Manage the fleet (members, machines, delete) | **The system project** — a fleet has no owner |
 | Run `tnt fleet …` at all | **Only the system project** |
 | See which fleet and which machine a box landed on | **Only the system project** |
@@ -667,6 +670,10 @@ and it may use every fleet.
 a project     →  it is on the fleet's member list
 everybody     →  the fleet is public
 ```
+
+What a membership gives is the right to put **your own** boxes on those
+machines. It is not a way into the boxes other projects put there: those
+stay theirs, and nobody else may see or delete them.
 
 `tnt fleet join <name>` is the self-service half of the member list: it
 POSTs to `/fleets/{name}/members` with the caller's own project. With the
@@ -714,8 +721,8 @@ box exists, it has no machine, and it is not an error.
 The line is a factor, set when the fleet is made:
 
 ```
-$ tnt fleet create team --oversubscription-ratio 2
-Fleet team created (id=flt_9f0c1d2a3b4e)
+$ tnt fleet create pool --oversubscription-ratio 2
+Fleet pool created (id=flt_9f0c1d2a3b4e)
 a machine is full at 2.00 times its size
 ```
 
@@ -729,7 +736,7 @@ $ tnt box create web --fleet two
 tnt box create: --fleet belongs to `tnt fleet connect` and `tnt fleet service install`
 
 $ tnt box create web
-Box web created (id=box_5d1597e67b3b, state=running, fleet=team, node=web-01)
+Box web created (id=box_5d1597e67b3b, state=running, fleet=pool, node=web-01)
 ```
 
 The system project sees where the box landed; an ordinary project is told
@@ -738,7 +745,7 @@ neither the fleet nor the machine:
 ```
 $ tnt box list
 NAME  ID                STATE  FLEET  NODE
-web   box_5d1597e67b3b  running  team   web-01
+web   box_5d1597e67b3b  running  pool   web-01
 ```
 
 ```
@@ -774,8 +781,9 @@ CREATE TABLE projects (
 
 Only the `id` is identity, and the id is derived from the public key: the
 same key always names the same project. `name` is what the project is
-called — a label, and **not unique**. A box name is unique per project:
-two projects may each own a `web`.
+called — a label, and **not unique**. A box name is a label too, and it
+is **not unique either**: two boxes of the same project may both be called
+`web`, and the id is what tells them apart.
 
 **The private key is not here.** It never reaches the platform: only the
 public half is in the database, and only the machine that made the project
@@ -855,8 +863,7 @@ CREATE TABLE boxes (
     CHECK (state IN ('running', 'suspend', 'error', 'waiting_capacity')),
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
   fleet_id   TEXT NOT NULL REFERENCES fleets (id) ON DELETE RESTRICT,
-  node_id    TEXT REFERENCES nodes (id) ON DELETE RESTRICT,
-  UNIQUE (project_id, name)
+  node_id    TEXT REFERENCES nodes (id) ON DELETE RESTRICT
 );
 
 CREATE TABLE box_events (
@@ -873,7 +880,10 @@ CREATE TABLE box_events (
   just made is `running` — it is a machine, and the platform tells a
   machine to boot it — unless the fleet has no room for it, and then it
   waits in `waiting_capacity` until one has.
-- `project_id` — the project that owns the box.
+- `project_id` — the project that owns the box. It is the only project
+  that may see it or delete it.
+- `name` — the label the project gave it. It is not unique: two boxes of
+  the same project may carry the same name, and the id tells them apart.
 - `node_id` — the machine that carries it, or empty while it waits.
 - `box_events` — the last ten things that happened to the box, oldest
   first. `created_at` is the key, so one box's events never share a
@@ -928,8 +938,8 @@ you already joined succeeds and changes nothing.
 To add somebody else, name their project id in the body:
 
 ```
-POST /api/v1/fleets/team/members   {"account": "prj_6f54e07c"}
-DELETE /api/v1/fleets/team/members/prj_6f54e07c
+POST /api/v1/fleets/pool/members   {"account": "prj_6f54e07c"}
+DELETE /api/v1/fleets/pool/members/prj_6f54e07c
 ```
 
 ### Joining a fleet: the machine as a node
@@ -941,8 +951,8 @@ steps.
 platform and writes down what it joined:
 
 ```
-$ tnt fleet connect --fleet team --fleet-dir /srv/tnt/fleet
-Connected to fleet team as node nod_b2b2cc831d3d (host=web-01)
+$ tnt fleet connect --fleet pool --fleet-dir /srv/tnt/fleet
+Connected to fleet pool as node nod_b2b2cc831d3d (host=web-01)
 The boxes live in /srv/tnt/fleet
 Run `tnt fleet node` to hold the connection open.
 ```
@@ -958,7 +968,7 @@ The record lives next to the project config:
 ~/.config/tnt/node.json
 {
   "node_id": "nod_b2b2cc831d3d",
-  "fleet": "team",
+  "fleet": "pool",
   "host": "web-01",
   "endpoint": "http://127.0.0.1:8080/api/v1",
   "fleet_dir": "/srv/tnt/fleet"
@@ -981,7 +991,7 @@ have on it is let go.
 
 ```
 $ tnt fleet node
-node web-01 serving fleet team, control ws://127.0.0.1:8080/api/v1/nodes/connect
+node web-01 serving fleet pool, control ws://127.0.0.1:8080/api/v1/nodes/connect
 ```
 
 The control channel is a **WebSocket on the same server as the API**.
@@ -1102,8 +1112,8 @@ puts the box to sleep: the machine that carries it stops the container,
 and the box's files stay where they are.
 
 ```
-$ tnt fleet create team --idle-minutes 5
-Fleet team created (id=flt_b314ea189aa6)
+$ tnt fleet create pool --idle-minutes 5
+Fleet pool created (id=flt_b314ea189aa6)
 boxes sleep after 5 idle minutes
 ```
 
@@ -1163,7 +1173,7 @@ running.
 ```
 $ tnt box list
 NAME  ID                STATE    FLEET  NODE
-web   box_1e0d89508cfb  suspend  team   192.168.127.2
+web   box_1e0d89508cfb  suspend  pool   192.168.127.2
 ```
 
 **Who is in the box.** The connections are the gateway's picture of who
@@ -1185,7 +1195,7 @@ they run until they are deleted.
 **The fleet also says how big its boxes are.**
 
 ```
-$ tnt fleet create team --cpus 2 --memory-mib 1024
+$ tnt fleet create pool --cpus 2 --memory-mib 1024
 each box gets 2 CPUs and 1024 MiB
 ```
 
@@ -1307,7 +1317,7 @@ oversubscription, the machine is full when the boxes ask for all of it.
 A fleet that wants its machines asked for more says so:
 
 ```
-tnt fleet create team --oversubscription-ratio 2
+tnt fleet create pool --oversubscription-ratio 2
 ```
 
 A machine is then full only when the boxes on it ask for twice what it
@@ -1339,8 +1349,8 @@ goes away does not take the others with it.
 
 ```
 $ tnt fleet node
-node web-01 serving fleet team, control ws://127.0.0.1:8080/api/v1/nodes/connect
-connected fleet=team host=web-01 node=nod_b2b2cc831d3d
+node web-01 serving fleet pool, control ws://127.0.0.1:8080/api/v1/nodes/connect
+connected fleet=pool host=web-01 node=nod_b2b2cc831d3d
 published web:22 as pub-1a2b3c4d5e6f
 ```
 
@@ -1589,7 +1599,7 @@ then the bytes of that one client
 **Machine to platform** — JSON frames on a WebSocket:
 
 ```
-{"type":"hello","fleet":"team","host":"web-01","shared_fs":true,…}
+{"type":"hello","fleet":"pool","host":"web-01","shared_fs":true,…}
 {"type":"welcome","node_id":"nod_x","gateway":"127.0.0.1:8443","box_cpus":2,"box_memory_mib":1024,"idle_seconds":300}
 {"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80}
 {"type":"start","box_id":"box_y","box":"web"}
@@ -1600,7 +1610,7 @@ then the bytes of that one client
 {"type":"sleep","box_id":"box_y","box":"web","idle_seconds":300}
 {"type":"state","box_id":"box_y","state":"suspend","message":"the box fell asleep — nobody used it for 5m0s"}
 {"type":"running","boxes":["box_y","box_z"]}
-{"type":"error","error":"the fleet \"team\" already has a machine…"}
+{"type":"error","error":"the fleet \"pool\" already has a machine…"}
 ```
 
 The welcome frame carries the fleet's rule: how big its boxes are and how

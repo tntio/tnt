@@ -12,9 +12,10 @@ import (
 // and a name, which is what people say. A person may type either one, and
 // the client works out which it is.
 //
-// The id is unique by construction. The name is not: two projects may
-// both be called "web", and two boxes of two projects may both be called
-// "api". That is why the name is never enough on its own.
+// The id is unique by construction. The name is not: a name is a label
+// a person gives a thing, and it may be used twice — two boxes of the
+// same project may both be called "web". That is why the name is never
+// enough on its own.
 type Identity struct {
 	// ID is the thing's identifier.
 	ID string
@@ -64,6 +65,9 @@ func (e *IdentityError) Error() string {
 //   - then a **name** — but only when exactly one thing carries it. A
 //     name that two things carry is not a name of anything: the client
 //     says so and lets the person use the id.
+//
+// The things it looks at are the caller's own: a project is the unit of
+// isolation, and what another project owns is not there to be named.
 //
 // An identity that names nothing is an error too, and so is one that
 // names more than one thing.

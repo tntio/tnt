@@ -259,11 +259,18 @@ func test机群和沙箱(t *testing.T) {
 		}
 	}
 
-	// 同名沙箱不能重复创建。
+	// 同名沙箱可以再来一个：名字是标签，id 才是身份。
 	out, errOut, code = e.run("box", "create", "web")
-	e.wantCode(t, code, 1, "box create (again)", out, errOut)
-	if !strings.Contains(errOut, "already exists") {
-		t.Errorf("重名的沙箱没有被挡下来:\n%s", errOut)
+	e.wantCode(t, code, 0, "box create (again)", out, errOut)
+	if !strings.Contains(out, "Box web created") {
+		t.Errorf("重名的沙箱没有建起来:\n%s", out)
+	}
+
+	// 名字指向两个沙箱，客户端说清楚，让人用 id。
+	out, errOut, code = e.run("box", "events", "web")
+	e.wantCode(t, code, 1, "box events (ambiguous)", out, errOut)
+	if !strings.Contains(errOut, "names 2 boxes") {
+		t.Errorf("重名的沙箱没有说清楚:\n%s", errOut)
 	}
 
 	// 列出已有的沙箱。
@@ -275,8 +282,9 @@ func test机群和沙箱(t *testing.T) {
 		}
 	}
 
-	// 沙箱的事件。
-	out, _, code = e.run("box", "events", "web")
+	// 沙箱的事件：用 id 指名。
+	web := e.boxID(t, "web")
+	out, _, code = e.run("box", "events", web)
 	e.wantCode(t, code, 0, "box events", out, "")
 	for _, want := range []string{"created", "running"} {
 		if !strings.Contains(out, want) {
@@ -287,11 +295,14 @@ func test机群和沙箱(t *testing.T) {
 	// 端口转发穿过真的网关。
 	e.portForward()
 
-	// 删除沙箱。
-	out, errOut, code = e.run("box", "delete", "web")
-	e.wantCode(t, code, 0, "box delete", out, errOut)
-	if !strings.Contains(out, "Box web deleted") {
-		t.Errorf("删沙箱没有报出:\n%s", out)
+	// 删除沙箱：两个都删，名字说了不算，id 才算。
+	for range 2 {
+		id := e.boxID(t, "web")
+		out, errOut, code = e.run("box", "delete", id)
+		e.wantCode(t, code, 0, "box delete", out, errOut)
+		if !strings.Contains(out, "Box web deleted") {
+			t.Errorf("删沙箱没有报出:\n%s", out)
+		}
 	}
 	out, _, code = e.run("box", "list")
 	e.wantCode(t, code, 0, "box list", out, "")
@@ -553,6 +564,26 @@ func readAll(t *testing.T, resp *http.Response) string {
 	}
 	resp.Body.Close()
 	return string(raw)
+}
+
+// boxID is the id of a box with that name.
+//
+// A name may be used twice, so the first one is the answer: the test asks
+// for the id because the name is not enough.
+func (e *e2e) boxID(t *testing.T, name string) string {
+	t.Helper()
+
+	db, err := sql.Open("sqlite", "file:"+e.statePath)
+	if err != nil {
+		t.Fatalf("打开数据库失败: %v", err)
+	}
+	defer db.Close()
+
+	var id string
+	if err := db.QueryRow(`SELECT id FROM boxes WHERE name = ? ORDER BY id LIMIT 1`, name).Scan(&id); err != nil {
+		t.Fatalf("读数据库失败: %v", err)
+	}
+	return id
 }
 
 // queryOne is one number out of the database.

@@ -6,18 +6,19 @@
 
   场景: 创建沙箱
     假如 我有一个 project
-    并且 我创建了机群 team
+    并且 我创建了机群 pool
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
     并且 输出应该包含 state=running
 
-  场景: 同名沙箱不能重复创建
+  场景: 同名沙箱可以再创建一个
     假如 我有一个 project
     并且 我已经创建了沙箱 web
     当 我执行 "tnt box create web"
-    那么 退出码应该是 1
-    并且 错误输出应该包含 already exists
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
+    并且 输出应该包含 id=box_
 
   场景: 手动启动沙箱
     假如 我有一个 project

@@ -126,27 +126,6 @@ func (c *Client) ListBoxes(ctx context.Context) ([]Box, error) {
 	return boxes, nil
 }
 
-// ListUsableBoxes returns the boxes the caller may act on.
-//
-// It is the list a client resolves a name against: the caller's own
-// boxes, and the boxes in the fleets the caller may use — a fleet is a
-// shared place, and the accounts that may use it may act on the boxes in
-// it.
-//
-// A box may be in both halves of the list; it comes back once.
-func (c *Client) ListUsableBoxes(ctx context.Context) ([]Box, error) {
-	var raw json.RawMessage
-	if err := c.do(ctx, http.MethodGet, pathListBoxes+"?scope=usable", nil, &raw); err != nil {
-		return nil, err
-	}
-
-	boxes, err := decodeBoxes(raw)
-	if err != nil {
-		return nil, err
-	}
-	return boxes, nil
-}
-
 // decodeBoxes reads a list of boxes out of a platform response.
 func decodeBoxes(raw json.RawMessage) ([]Box, error) {
 	trimmed := strings.TrimSpace(string(raw))

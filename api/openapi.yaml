@@ -83,7 +83,6 @@ info:
     | `not_found` | 404 | No such endpoint. |
     | `method_not_allowed` | 405 | The endpoint exists, the method does not. |
     | `bad_request` | 400 | The request is not usable. |
-    | `box_exists` | 409 | A sandbox of that name is already there. |
     | `fleet_exists` | 409 | A fleet of that name is already there. |
     | `project_exists` | 409 | A project with that id is already there. |
     | `project_not_empty` | 409 | The project still holds sandboxes. |
@@ -338,21 +337,12 @@ paths:
       tags: [boxes]
       summary: The sandboxes the account owns
       description: |
-        The account's own sandboxes.
+        The account's own sandboxes, and nothing else.
 
-        The **scope** says how much of it the caller gets: `owned` (the
-        default) is the sandboxes it owns, and `usable` is the sandboxes it
-        may act on — its own, and the ones in the fleets it may use. The
-        second is the list a client resolves a name against.
-      parameters:
-        - name: scope
-          in: query
-          required: false
-          description: How much of the list the caller gets.
-          schema:
-            type: string
-            enum: [owned, usable]
-            default: owned
+        A project is the unit of isolation: the sandboxes of another
+        project are not in this list, and they are not to be acted on
+        either — not even when they sit on the machines of a fleet the
+        account may use.
       responses:
         "200":
           description: The sandboxes.
@@ -413,8 +403,7 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           description: |
-            The sandbox cannot be created: the name is taken
-            (`box_exists`), or the account may use no fleet
+            The sandbox cannot be created: the account may use no fleet
             (`no_fleet`).
           content:
             application/json:
@@ -426,6 +415,10 @@ paths:
       operationId: deleteBox
       tags: [boxes]
       summary: Delete a sandbox
+      description: |
+        Only the project that owns the sandbox may delete it. A sandbox
+        that sits on the machines of a fleet another project may use is
+        still that project's: a project is the unit of isolation.
       parameters:
         - $ref: "#/components/parameters/BoxID"
       responses:
@@ -1280,6 +1273,11 @@ components:
           example: prj_42N2UBNA52E7W
         name:
           type: string
+          description: |
+            The label the project gave the sandbox.
+
+            It is not unique: two sandboxes of the same project may carry
+            the same name, and the id is what tells them apart.
           example: web
         public_key:
           type: string
