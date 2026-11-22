@@ -29,7 +29,7 @@ type testGateway struct {
 	publish   store.Publish
 }
 
-// startTestGateway runs a gateway over a state file with one box, and a
+// startTestGateway runs a gateway over a database with one box, and a
 // machine that publishes port 22 of it.
 //
 // The machine is the real one — the same publisher `tnt fleet node` uses —
@@ -166,7 +166,7 @@ func dialPublish(t *testing.T, addr string, cfg *tls.Config, publishID string) n
 // connection.
 //
 // The gateway writes the connections down when a client goes, and the
-// test has to let that happen before the state file's directory is taken
+// test has to let that happen before the database's directory is taken
 // away underneath it.
 func waitNoConnections(t *testing.T, statePath string) {
 	t.Helper()

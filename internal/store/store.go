@@ -50,23 +50,22 @@ import (
 //
 // Admin marks the projects that may run the platform's administrative
 // commands — the fleet ones. An administrator is appointed by editing the
-// state file, which is what an operator will do in the database it will
-// become.
+// database, which is what an operator does.
 type Project struct {
 	// ID is the project's identity, derived from its public key.
-	ID string `json:"id"`
+	ID string
 	// Name is what the project is called.
-	Name string `json:"name"`
+	Name string
 	// Login is the OS user name of whoever created it.
-	Login string `json:"login"`
+	Login string
 	// PublicKey is the project's public key, in base64url. The private
 	// half never comes here.
-	PublicKey string `json:"public_key"`
+	PublicKey string
 	// Admin says whether the project is an administrator. The field is
 	// always written, so an operator can see it and flip it.
-	Admin bool `json:"admin"`
+	Admin bool
 	// CreatedAt is when the project was created.
-	CreatedAt string `json:"created_at"`
+	CreatedAt string
 }
 
 // Box is a local sandbox record.
@@ -79,14 +78,14 @@ type Project struct {
 // all, or when the fleet has no machine to run it on: a box without a
 // machine is not a box.
 type Box struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	State string `json:"state"`
-	Owner string `json:"owner"`
+	ID    string
+	Name  string
+	State string
+	Owner string
 	// Fleet is the id of the fleet the box was placed in.
-	Fleet string `json:"fleet"`
+	Fleet string
 	// Node is the id of the machine the box runs on.
-	Node string `json:"node"`
+	Node string
 	// Release is the id of the machine that still has to let the box
 	// go.
 	//
@@ -94,13 +93,13 @@ type Box struct {
 	// container behind: the machine that carried it has to stop it,
 	// or two machines would write to one box's files. The id is here
 	// until that machine has done it.
-	Release string `json:"release,omitempty"`
+	Release string
 	// Events are the things that happened to the box, oldest first.
 	//
 	// The state says where the box is; the events say how it got
 	// there. Only the last few are kept — a box that has been up and
 	// down a hundred times does not need a hundred lines of history.
-	Events []api.Event `json:"events,omitempty"`
+	Events []api.Event
 }
 
 // state is the shape of the data.
@@ -110,23 +109,23 @@ type Box struct {
 // project on its allow list — and the database is where they are: a
 // table, a row, a column an operator can flip.
 type state struct {
-	Projects []Project `json:"projects"`
-	Boxes    []Box     `json:"boxes"`
-	Fleets   []Fleet   `json:"fleets"`
-	Nodes    []Node    `json:"nodes"`
+	Projects []Project
+	Boxes    []Box
+	Fleets   []Fleet
+	Nodes    []Node
 	// Publishes are the open ways into the boxes. A publish is a name
 	// the gateway resolves back to a box and a port.
-	Publishes []Publish `json:"publishes"`
+	Publishes []Publish
 	// Certificates are the client certificates the platform has signed.
 	// A gateway looks a certificate up here by serial number, so that a
 	// revoked one stops working before it expires.
-	Certificates []Certificate `json:"certificates"`
+	Certificates []Certificate
 	// Connections are the client connections that are open right now.
 	//
 	// The gateway writes them — it is the one that sees the clients
 	// arrive and go. The platform reads them: a box that nobody is
 	// connected to is a box that may fall asleep.
-	Connections []Connection `json:"connections"`
+	Connections []Connection
 }
 
 // Store is the platform's database.
@@ -158,10 +157,8 @@ type Store struct {
 // process that is holding a stale path — the gateway writing to a
 // database whose directory is gone — does not bring the directory back.
 //
-// A database that is still empty and a state file that is still there —
-// the JSON file the platform used to keep — means a platform that has
-// not moved yet. The file is read once, and then the database is the
-// truth.
+// The database is empty the first time it is opened, and that is all
+// right: there is nothing in the platform yet.
 func NewStore(path string) *Store {
 	s := &Store{path: path}
 
@@ -176,9 +173,6 @@ func NewStore(path string) *Store {
 
 	if err := migrate(db); err != nil {
 		s.logf("could not bring the database up to date: %v", err)
-	}
-	if err := s.importLegacy(); err != nil {
-		s.logf("could not read the old state file: %v", err)
 	}
 	s.load()
 	return s

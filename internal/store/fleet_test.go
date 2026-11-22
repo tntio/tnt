@@ -15,7 +15,7 @@ func newFleetBackend(t *testing.T, name string) (*Store, *Backend) {
 	return store, backendFor(t, store, name)
 }
 
-// statePath returns a temporary state file path.
+// statePath returns a temporary database path.
 func statePath(t *testing.T) string {
 	t.Helper()
 	return t.TempDir() + "/state.db"
@@ -57,7 +57,7 @@ func secondAdmin(t *testing.T, store *Store, name string) *Backend {
 // secondUser returns a backend for a second, ordinary project.
 //
 // The second project on a platform is not an administrator: the first one
-// is, because an empty state file appoints nobody.
+// is, because an empty database appoints nobody.
 func secondUser(t *testing.T, store *Store, name string) *Backend {
 	t.Helper()
 	project := ensureProject(t, store, name)

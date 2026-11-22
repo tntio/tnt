@@ -15,7 +15,7 @@ import (
 	"tnthub.com/tnt/internal/store"
 )
 
-// newTestServer returns a server backed by a temporary state file.
+// newTestServer returns a server backed by a temporary database.
 func newTestServer(t *testing.T) (*Server, *store.Store) {
 	t.Helper()
 	store := store.NewStore(filepath.Join(t.TempDir(), "state.db"))

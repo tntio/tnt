@@ -478,7 +478,7 @@ func (h *NodeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		if mine {
 			// The machine is marked lost before it is forgotten:
-			// the state file is written first, so whoever waits for
+			// the database is written first, so whoever waits for
 			// the machine to be gone knows the writing is done.
 			if err := h.store.MarkNodeLost(hello.Fleet, hello.Host); err != nil {
 				h.logf("could not mark the node lost: %v", err)

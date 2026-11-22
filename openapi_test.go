@@ -128,7 +128,7 @@ func TestOpenAPI和服务器对得上(t *testing.T) {
 	doc := loadSpec(t)
 
 	// The platform, running for real, over real HTTP, out of a local
-	// state file.
+	// database.
 	statePath := filepath.Join(t.TempDir(), "state.db")
 	srv := platform.NewLocalServer(statePath)
 	ts := httptest.NewServer(srv.Handler())

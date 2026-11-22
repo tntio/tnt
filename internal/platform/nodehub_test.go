@@ -83,7 +83,7 @@ func startMachineWith(t *testing.T, srv *Server, ts *httptest.Server, token, fle
 	t.Cleanup(func() {
 		cancel()
 		client.Close()
-		// The machine is waited for: it writes to the state file, and
+		// The machine is waited for: it writes to the database, and
 		// a test that ends while it is still writing leaves the
 		// temporary directory dirty.
 		<-done
@@ -260,7 +260,7 @@ type boxRecord struct {
 	Events []api.Event `json:"events"`
 }
 
-// boxRecordOf reads one box out of the state file.
+// boxRecordOf reads one box out of the database.
 // boxRecordOf reads one sandbox out of the database: its state and what
 // happened to it.
 func boxRecordOf(t *testing.T, statePath, boxID string) boxRecord {

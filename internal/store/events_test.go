@@ -170,7 +170,7 @@ func TestBoxEvents_由新到旧(t *testing.T) {
 	}
 }
 
-// TestBoxEvents_只留最近的几条 is the state file not growing without
+// TestBoxEvents_只留最近的几条 is the table not growing without
 // end.
 func TestBoxEvents_只留最近的几条(t *testing.T) {
 	store, backend := newFleetBackend(t, "tok_abc")

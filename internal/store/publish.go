@@ -23,17 +23,17 @@ type Publish struct {
 	// ID is the publish's identifier, and the label in the name.
 	//
 	// It is a DNS label, because it goes straight into a host name.
-	ID string `json:"id"`
+	ID string
 	// Box is the id of the box the publish reaches.
-	Box string `json:"box"`
+	Box string
 	// Port is the port inside the box.
-	Port int `json:"port"`
+	Port int
 	// Owner is the account that asked for the publish.
-	Owner string `json:"owner"`
+	Owner string
 	// Node is the id of the machine carrying the box.
-	Node string `json:"node"`
+	Node string
 	// CreatedAt is when the publish was created.
-	CreatedAt string `json:"created_at"`
+	CreatedAt string
 }
 
 // CreatePublish opens a way into a port of a box.

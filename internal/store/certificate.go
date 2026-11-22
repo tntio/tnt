@@ -19,20 +19,20 @@ import (
 type Certificate struct {
 	// Serial is the certificate's serial number in hex. The gateway reads
 	// the same value out of the certificate it was presented.
-	Serial string `json:"serial"`
+	Serial string
 	// Project is the project the certificate names.
-	Project string `json:"project"`
+	Project string
 	// Login is the project's login, kept for an operator reading the file.
-	Login string `json:"login"`
+	Login string
 	// IssuedAt is when the platform signed it.
-	IssuedAt string `json:"issued_at"`
+	IssuedAt string
 	// ExpiresAt is when the certificate stops being valid. TLS refuses an
 	// expired one by itself; the record is kept a little longer so a
 	// revocation of it still means something while it is alive.
-	ExpiresAt string `json:"expires_at"`
+	ExpiresAt string
 	// RevokedAt is when the platform stopped vouching for it. Empty means
 	// it is still valid, until ExpiresAt.
-	RevokedAt string `json:"revoked_at,omitempty"`
+	RevokedAt string
 }
 
 // Revoked reports whether the certificate is no longer valid.

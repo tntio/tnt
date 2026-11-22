@@ -554,7 +554,7 @@ func ensureFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fake
 // A fleet is a pool of machines and a box runs on one of them, so a
 // scenario that wants a box needs a pool with a machine in it.
 //
-// The machine is written into the state file the way an operator would:
+// The machine is written into the database the way an operator would:
 // the platform owns that file, and the scenarios that are about the
 // connection itself — node.feature — use the real thing.
 func ensureMachine(st *scenarioState, fleet string) error {
@@ -776,7 +776,7 @@ type scenarioState struct {
 
 // ensureState returns the scenario state, creating it on first use.
 //
-// Every scenario gets a real platform server over its own state file, so
+// Every scenario gets a real platform server over its own database, so
 // the CLI talks HTTP for real — the same path it takes to the production
 // platform. The server stops when the scenario's context is cancelled,
 // which godog does at the end of the scenario.
@@ -1556,7 +1556,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 		sc.Step(`^管理员把 project (.*) 设置成管理员$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			// The administrator is appointed by editing the state file —
+			// The administrator is appointed by editing the database —
 			// the same move an operator makes in the database it will
 			// become.
 			if err := ensureLocalProject(ctx, st, t, name, gw, gwTLS); err != nil {
@@ -2293,7 +2293,7 @@ func currentOSUser() string {
 	return u.Username
 }
 
-// localUserEmail reads the email of the local user out of the state file.
+// localUserEmail reads the email of the local user out of the database.
 func localUserEmail(t *testing.T, st *scenarioState) string {
 	t.Helper()
 

@@ -1687,11 +1687,6 @@ which node it landed on. An administrator edits the database by hand —
 `sqlite3 ~/.config/tnt/state.db` — and the change takes effect at once:
 the platform reads the database fresh before every operation.
 
-The old `state.json` is read once, when the database is still empty, so
-that a platform that has not moved yet does not lose anything on the way.
-It is left where it is: it is the operator's file, and the database is
-the truth from now on.
-
 `pki/` is the platform's certificate authority. It lives next to the
 database so the platform and the gateway — two processes serving the same
 data — use the same root: the platform signs client certificates with it,

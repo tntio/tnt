@@ -22,19 +22,19 @@ import (
 // the administrator's own account.
 type Fleet struct {
 	// ID is the fleet's identifier.
-	ID string `json:"id"`
+	ID string
 	// Name is the fleet's name, unique across the platform.
-	Name string `json:"name"`
+	Name string
 	// Public opens the fleet to everybody.
-	Public bool `json:"public"`
+	Public bool
 	// Members are the ids of the accounts that may use the fleet.
-	Members []string `json:"members"`
+	Members []string
 	// Seq is the creation sequence: the newest fleet has the highest
 	// number. The platform puts a box into the newest fleet an account
 	// may use, so "newest" has to be a fact, not a guess from the clock.
-	Seq int `json:"seq"`
+	Seq int
 	// CreatedAt is when the fleet was created.
-	CreatedAt string `json:"created_at"`
+	CreatedAt string
 
 	// IdleMinutes is how long a box of this fleet may sit with nobody
 	// connected to it before the machine puts it to sleep.
@@ -42,13 +42,13 @@ type Fleet struct {
 	// A sleeping box is stopped, not gone: its files stay, and the next
 	// connection starts it again. Zero means the boxes of this fleet
 	// never sleep — they run until they are deleted.
-	IdleMinutes int `json:"idle_minutes"`
+	IdleMinutes int
 	// CPUs is how many CPUs each box of this fleet gets. Zero leaves it
 	// to the container runtime.
-	CPUs int `json:"cpus"`
+	CPUs int
 	// MemoryMiB is how much memory each box of this fleet gets, in
 	// MiB. Zero leaves it to the container runtime.
-	MemoryMiB int `json:"memory_mib"`
+	MemoryMiB int
 	// OversubscriptionRatio is how full a machine of this fleet may get.
 	//
 	// It is a factor: 1.0 means a machine is full when the boxes on it
@@ -57,34 +57,34 @@ type Fleet struct {
 	//
 	// The ratio is the line between "there is room" and "this machine
 	// is full": a box is only put on a machine that is still under it.
-	OversubscriptionRatio float64 `json:"oversubscription_ratio"`
+	OversubscriptionRatio float64
 }
 
 // Node is a machine that serves a fleet.
 type Node struct {
 	// ID is the node's identifier.
-	ID string `json:"id"`
+	ID string
 	// Fleet is the id of the fleet the node serves.
-	Fleet string `json:"fleet"`
+	Fleet string
 	// Host is the machine's name.
-	Host string `json:"host"`
+	Host string
 	// State is the node's state.
-	State string `json:"state"`
+	State string
 	// LastSeen is when the node last checked in.
-	LastSeen string `json:"last_seen"`
+	LastSeen string
 	// DisconnectedAt is when the node's connection went away.
 	//
 	// It is empty while the node is connected. The platform waits a
 	// while before it takes the node's boxes away — a machine that is
 	// restarting comes back, and its boxes should not have moved — and
 	// this is when the wait started.
-	DisconnectedAt string `json:"disconnected_at,omitempty"`
+	DisconnectedAt string
 	// CPUs is how many CPUs the machine said it has. Zero means it has
 	// not said, and the platform measures it as if it had the default.
-	CPUs int `json:"cpus"`
+	CPUs int
 	// MemoryMiB is how much memory the machine said it has, in MiB.
 	// Zero means it has not said.
-	MemoryMiB int `json:"memory_mib"`
+	MemoryMiB int
 	// SharedFS says the machine keeps its fleet directory on a shared
 	// filesystem — JuiceFS — where another machine of the same fleet
 	// sees the same files.
@@ -92,7 +92,7 @@ type Node struct {
 	// It is what lets a fleet have more than one machine: a box that
 	// moves from one machine to the other keeps its files only when
 	// the two share the directory they are in.
-	SharedFS bool `json:"shared_fs"`
+	SharedFS bool
 }
 
 // Node states.
@@ -432,8 +432,8 @@ func (b *Backend) RemoveMember(ctx context.Context, fleetName, account string) e
 // ListMembers returns the accounts on the fleet's member list.
 //
 // The list is by account id; the login is resolved for display, and left
-// empty for an id that no longer names an account (the state file can be
-// edited by hand).
+// empty for an id that no longer names an account (an operator can take a
+// project off the list in the database).
 func (b *Backend) ListMembers(ctx context.Context, fleetName string) ([]api.Member, error) {
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
@@ -1131,8 +1131,8 @@ func (s *Store) nodeByID(id string) (Node, bool) {
 // maxBoxEvents is how many events a box keeps.
 //
 // The state says where the box is; the events say how it got there. Ten
-// is enough to see what happened, and enough not to let the state file
-// grow without end.
+// is enough to see what happened, and enough not to let the table grow
+// without end.
 const maxBoxEvents = 10
 
 // PlaceBox puts a box on a machine of its fleet.
@@ -1542,9 +1542,8 @@ func (s *Store) BoxEvents(boxID string, limit int) []api.Event {
 
 // addEvent writes one thing that happened to a box.
 //
-// Only the last few are kept: the state file is read by people, and a
-// box that has been up and down a hundred times does not need a hundred
-// lines of history.
+// Only the last few are kept: a box that has been up and down a hundred
+// times does not need a hundred lines of history.
 func addEvent(box *Box, kind, message string) {
 	box.Events = append(box.Events, api.Event{
 		At:      time.Now().UTC().Format(time.RFC3339),

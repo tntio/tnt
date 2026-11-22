@@ -1,6 +1,6 @@
 // Package pki issues the certificates the gateway and its clients use.
 //
-// The platform is the authority: it keeps one CA next to its state file and
+// The platform is the authority: it keeps one CA next to its database and
 // signs two kinds of certificate with it.
 //
 //   - A **client** certificate, issued to an account when it presents its
@@ -14,7 +14,7 @@
 // mutual TLS: the client proves who it is to the gateway, and the gateway
 // proves who it is to the client.
 //
-// The files live next to the state file, in `pki/`:
+// The files live next to the database, in `pki/`:
 //
 //	~/.config/tnt/pki/ca.crt    the authority's certificate (public)
 //	~/.config/tnt/pki/ca.key    its private key (0600)
@@ -96,9 +96,9 @@ const (
 	staleLock = 30 * time.Second
 )
 
-// DirForState returns the PKI directory that belongs to a state file.
+// DirForState returns the PKI directory that belongs to a database.
 //
-// It sits next to the state file, so `--state` and `$TNT_CONFIG_DIR` move
+// It sits next to the database, so `--state` and `$TNT_CONFIG_DIR` move
 // the platform's database and its authority together: two processes that
 // serve the same state share the same CA.
 func DirForState(statePath string) string {

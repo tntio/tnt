@@ -15,7 +15,7 @@ import (
 
 // send writes one frame on a hand-driven machine.
 // closeMachine closes a hand-driven machine and waits for the platform to
-// notice, so the state file is not written while the test's temporary
+// notice, so the database is not written while the test's temporary
 // directory is being removed.
 func closeMachine(t *testing.T, m *rawMachine, statePath, fleet, host string) {
 	t.Helper()

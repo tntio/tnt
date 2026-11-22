@@ -162,7 +162,7 @@ func sharedBinary(t *testing.T) string {
 
 // env is the environment every child process gets.
 //
-// TNT_CONFIG_DIR keeps the credential, the node file and the state file in
+// TNT_CONFIG_DIR keeps the credential, the node file and the database in
 // the test's own directory — the machine running the test is left alone.
 func (e *e2e) env() []string {
 	return append(os.Environ(), "TNT_CONFIG_DIR="+e.configDir)
@@ -171,7 +171,7 @@ func (e *e2e) env() []string {
 // startPlatform starts the platform API server.
 //
 // It is a real process, listening on a real port, serving the real HTTP
-// API out of the local state file. The machines' control channel is a
+// API out of the local database. The machines' control channel is a
 // WebSocket on the same port.
 func (e *e2e) startPlatform() {
 	e.t.Helper()
@@ -206,7 +206,7 @@ func (e *e2e) startPlatform() {
 
 // startGateway starts the gateway.
 //
-// It is a second process, sharing the same local data — the same state file
+// It is a second process, sharing the same local data — the same database
 // and the same certificate authority — which is what lets the platform
 // issue a certificate the gateway trusts.
 func (e *e2e) startGateway() {

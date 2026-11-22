@@ -16,7 +16,7 @@ import (
 	"tnthub.com/tnt/internal/store"
 )
 
-// storeBackend returns a backend on the state file.
+// storeBackend returns a backend on the database.
 func storeBackend(t *testing.T, statePath, project string) *store.Backend {
 	t.Helper()
 	return store.NewBackend(store.NewStore(statePath), loadTestProject(t, statePath, project).id)

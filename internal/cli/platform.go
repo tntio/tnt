@@ -124,8 +124,8 @@ func (g *globals) openProject(ctx context.Context, env *Env, cred *project.Crede
 //
 // A machine with no project at all gets one. The first command a person
 // runs should work without a setup step, so a default project is made —
-// named after the OS user — and it becomes the current one. That is also
-// why the first project on a fresh platform is its administrator.
+// called "default" — and it becomes the current one. That is also why the
+// first project on a fresh platform is its administrator.
 func (g *globals) connect(ctx context.Context, env *Env) (*platformConn, error) {
 	cred, err := credentialFor(env, g.project)
 	if err == nil {

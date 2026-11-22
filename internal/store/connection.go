@@ -18,27 +18,27 @@ import (
 // history without a line for every minute somebody was connected.
 type Connection struct {
 	// ID is the connection's own name.
-	ID string `json:"id"`
+	ID string
 	// Box is the id of the box the connection goes into.
-	Box string `json:"box"`
+	Box string
 	// BoxName is the box's name, for a person to read.
-	BoxName string `json:"box_name,omitempty"`
+	BoxName string
 	// Publish is the publish the connection came in on.
-	Publish string `json:"publish,omitempty"`
+	Publish string
 	// Project is the project that connected.
-	Project string `json:"project,omitempty"`
+	Project string
 	// Client is where the connection came from.
-	Client string `json:"client,omitempty"`
+	Client string
 	// Since is when the connection opened, in RFC 3339.
-	Since string `json:"since"`
+	Since string
 	// Last is when the gateway last heard of it, in RFC 3339.
 	//
 	// It is the heartbeat: a connection is only as true as the gateway's
 	// last word about it. A gateway that died takes its connections with
 	// it, and the platform must stop counting them.
-	Last string `json:"last"`
+	Last string
 	// Gateway is the gateway that holds the connection.
-	Gateway string `json:"gateway,omitempty"`
+	Gateway string
 }
 
 // connectionStale is how long a connection may go without a word from the
@@ -230,7 +230,7 @@ func staleConnection(c Connection) bool {
 	return time.Since(last) > connectionStale
 }
 
-// nowStamp is the time as the state file writes it.
+// nowStamp is the time, as the database writes it.
 func nowStamp() string {
 	return time.Now().UTC().Format(time.RFC3339)
 }

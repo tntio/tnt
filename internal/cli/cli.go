@@ -98,7 +98,7 @@ func DefaultEnv() *Env {
 
 // statePath returns the path of the local database.
 //
-// The state file belongs to the platform server. The client passes the path
+// The database belongs to the platform server. The client passes the path
 // on but never opens the file itself.
 func (env *Env) statePath() string {
 	if env.StatePath != "" {
@@ -130,7 +130,7 @@ type globals struct {
 	addr string
 	// addrSet records whether --addr was given.
 	addrSet bool
-	// state is the state file for `tnt server`.
+	// state is the database for `tnt server`.
 	state string
 	// stateSet records whether --state was given.
 	stateSet bool

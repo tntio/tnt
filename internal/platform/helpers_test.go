@@ -16,7 +16,7 @@ import (
 // signs its requests.
 //
 // The private key never reaches the platform's store — only the public
-// half does — so the tests keep it next to the state file, where the
+// half does — so the tests keep it next to the database, where the
 // helpers can find it.
 type testProject struct {
 	id    string
@@ -38,7 +38,7 @@ type testKey struct {
 	PrivateKey string `json:"private_key"`
 }
 
-// testKeysPath is where the keys live: next to the state file they
+// testKeysPath is where the keys live: next to the database they
 // belong to, so that two tests never share them.
 func testKeysPath(statePath string) string {
 	return statePath + ".keys.json"
