@@ -61,15 +61,15 @@ not change anything observable from the command line:
   rejected.
 - The fleet commands are for administrators, and the platform says so.
 
-A machine with no project gets one the first time it needs one, named
-after the person using it:
+A machine with no project gets one the first time it needs one. It is
+called `default`, and it becomes the current one:
 
 ```
 $ tnt box list
 No boxes found.
 
 $ tnt project current
-Project joshua (id=prj_FKKKCPSH7MBM4)
+Project default (id=prj_FKKKCPSH7MBM4)
 ```
 
 A project can be made by hand as well, and a machine may know several of

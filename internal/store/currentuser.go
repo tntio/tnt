@@ -46,32 +46,3 @@ func CurrentUserName() string {
 	}
 	return "unknown"
 }
-
-// LocalPart reduces a user name to something that can go in an email
-// address.
-//
-// On Windows the name is DOMAIN\joshua, and a backslash has no business in
-// an email address, so only the part after the last separator is kept.
-func LocalPart(name string) string {
-	if i := strings.LastIndexAny(name, `\/`); i >= 0 {
-		name = name[i+1:]
-	}
-
-	var b strings.Builder
-	for _, r := range strings.ToLower(name) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-		case r == '-' || r == '_' || r == '.':
-			b.WriteRune(r)
-		default:
-			b.WriteRune('-')
-		}
-	}
-
-	out := strings.Trim(b.String(), "-")
-	if out == "" {
-		return "user"
-	}
-	return out
-}

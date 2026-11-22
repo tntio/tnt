@@ -437,12 +437,6 @@ func currentProjectName(st *scenarioState) string {
 	return name
 }
 
-// currentSystemUser is the name a machine's first project gets: the
-// person using the machine.
-func currentSystemUser() string {
-	return store.LocalPart(store.CurrentUserName())
-}
-
 // scenarioStore is the local project store of a scenario.
 //
 // It lives in the scenario's own directory, so a scenario never touches
@@ -1739,18 +1733,6 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			}
 			if name != want {
 				return ctx, fmt.Errorf("the current project is %q, want %q", name, want)
-			}
-			return ctx, nil
-		})
-
-		sc.Step(`^当前 project 应该是当前系统用户$`, func(ctx context.Context) (context.Context, error) {
-			ctx, st := ensureState(ctx, t)
-			name, err := scenarioStore(st).CurrentName()
-			if err != nil {
-				return ctx, fmt.Errorf("there is no current project: %v", err)
-			}
-			if name != currentSystemUser() {
-				return ctx, fmt.Errorf("the current project is %q, want %q", name, currentSystemUser())
 			}
 			return ctx, nil
 		})

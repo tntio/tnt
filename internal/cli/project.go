@@ -10,7 +10,6 @@ import (
 
 	"tnthub.com/tnt/internal/project"
 	"tnthub.com/tnt/internal/sign"
-	"tnthub.com/tnt/internal/store"
 )
 
 // The project commands are the identity of the client.
@@ -392,15 +391,11 @@ func projectDelete(ctx context.Context, g *globals, args []string, env *Env) int
 
 // defaultProjectName is what a machine's first project is called.
 //
-// It is the name of the person using it — the OS user name — because
-// that is the one thing a person recognises. It is not the identity: the
-// id is.
+// It is "default": the name says what it is. A machine may know several
+// projects later, and the current one is the default — the way a profile
+// is in other tools.
 func defaultProjectName() string {
-	name := store.LocalPart(store.CurrentUserName())
-	if name == "" {
-		return "default"
-	}
-	return name
+	return "default"
 }
 
 // isNotFound says whether the error is about a project that is not there.

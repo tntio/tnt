@@ -107,7 +107,7 @@
     当 我执行 "tnt box list"
     那么 退出码应该是 0
     并且 本地保存的 project id 应该以 prj_ 开头
-    并且 当前 project 应该是当前系统用户
+    并且 当前 project 应该是 default
 
   场景: --project 选另一个 project
     假如 我有一个 project
