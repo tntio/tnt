@@ -28,6 +28,10 @@ type Stub struct {
 	// running holds the boxes that are up: the stand-in has no
 	// container, so "running" is "it was started and not stopped".
 	running map[string]bool
+	// networks holds the boxes that have a network of their own. The
+	// stand-in has no network to speak of, but every box still has one
+	// of its own — that is the shape the machine keeps.
+	networks map[string]bool
 }
 
 // NewStub returns a stand-in sandbox.
@@ -35,6 +39,7 @@ func NewStub() *Stub {
 	return &Stub{
 		listeners: map[string]map[int]net.Listener{},
 		running:   map[string]bool{},
+		networks:  map[string]bool{},
 	}
 }
 
@@ -70,7 +75,12 @@ func (s *Stub) Ensure(_ context.Context, name string, port int) (string, error) 
 	if s.running == nil {
 		s.running = map[string]bool{}
 	}
+	if s.networks == nil {
+		s.networks = map[string]bool{}
+	}
 	s.running[name] = true
+	// A box that runs is on a network of its own.
+	s.networks[name] = true
 	if s.listeners[name] == nil {
 		s.listeners[name] = map[int]net.Listener{}
 	}
@@ -93,6 +103,9 @@ func (s *Stub) Ensure(_ context.Context, name string, port int) (string, error) 
 // for, whenever it is asked. It is remembered as running all the same —
 // the machine reports what it has running, and a stand-in that never said
 // so would look like a machine that lost all its boxes.
+//
+// The box is on a network of its own from now on, the way it is on a
+// real machine.
 func (s *Stub) Start(_ context.Context, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -100,7 +113,11 @@ func (s *Stub) Start(_ context.Context, name string) error {
 	if s.running == nil {
 		s.running = map[string]bool{}
 	}
+	if s.networks == nil {
+		s.networks = map[string]bool{}
+	}
 	s.running[name] = true
+	s.networks[name] = true
 	return nil
 }
 
@@ -113,6 +130,9 @@ func (s *Stub) Refresh(string) {}
 //
 // The stand-in has no container to stop: it closes the box's listeners,
 // so the box stops answering until somebody comes back.
+//
+// The box's network goes with it: a sleeping box holds nothing, the
+// way it holds no container.
 func (s *Stub) Stop(_ context.Context, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -123,6 +143,7 @@ func (s *Stub) Stop(_ context.Context, name string) error {
 	}
 	delete(s.listeners, name)
 	delete(s.running, name)
+	delete(s.networks, name)
 	return nil
 }
 
@@ -233,8 +254,39 @@ func (s *Stub) Socket(_ context.Context, _ string, path string) (net.Listener, e
 //
 // The stand-in has no network of its own: the box and the machine that
 // carries it are both on the loopback, and that is the whole of it.
-func (s *Stub) Network(_ context.Context, _ string) (*Network, error) {
-	return &Network{Box: "127.0.0.1", Host: "127.0.0.1"}, nil
+//
+// The network is still there, and it is the box's own: every box has one
+// of its own, the way it has one on a real machine. Two boxes are on
+// two networks, and neither of them is on the other's.
+func (s *Stub) Network(_ context.Context, name string) (*Network, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.networks == nil {
+		s.networks = map[string]bool{}
+	}
+	s.networks[name] = true
+
+	return &Network{
+		Name: NetworkName(name),
+		Box:  "127.0.0.1",
+		Host: "127.0.0.1",
+	}, nil
+}
+
+// Networks returns the networks the machine has for its boxes.
+//
+// It is the machine's own answer, the way Running is: what the
+// stand-in has is what it says.
+func (s *Stub) Networks(_ context.Context) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	networks := []string{}
+	for name := range s.networks {
+		networks = append(networks, NetworkName(name))
+	}
+	return networks, nil
 }
 
 // Close closes the listeners the stand-in holds.
@@ -252,10 +304,14 @@ func (s *Stub) Close() error {
 	}
 	s.listeners = map[string]map[int]net.Listener{}
 	s.running = map[string]bool{}
+	s.networks = map[string]bool{}
 	return nil
 }
 
 // Remove closes the box's listeners.
+//
+// The box's network goes with it: a box that is deleted is not a box,
+// and the machine keeps nothing of it.
 func (s *Stub) Remove(_ context.Context, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -266,6 +322,7 @@ func (s *Stub) Remove(_ context.Context, name string) error {
 	}
 	delete(s.listeners, name)
 	delete(s.running, name)
+	delete(s.networks, name)
 	return nil
 }
 

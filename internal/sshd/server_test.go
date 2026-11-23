@@ -229,6 +229,8 @@ func (s *recordingSandbox) SetLimits(int, int) {}
 
 func (s *recordingSandbox) Running(context.Context) ([]string, error) { return nil, nil }
 
+func (s *recordingSandbox) Networks(context.Context) ([]string, error) { return nil, nil }
+
 // Program says where a program is in the box.
 //
 // The stand-in has the one program a box is asked for most often.

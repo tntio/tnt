@@ -24,11 +24,18 @@ import (
 // container runtime: the tests use it, and so does anybody who wants to
 // see the platform work before they have a fleet's rootfs.
 //
+// A sandbox that is handed to the command is used as it is: the tests keep
+// hold of the stand-in that way, so they can ask it what it knows.
+//
 // The fleet directory holds the rootfs every box is made from:
 //
 //	<dir>/rootfs            the template
 //	<dir>/boxes/<box>       the boxes' own copies
 func nodeSandbox(ctx context.Context, g *globals, dir string, env *Env) (sandbox.Sandbox, error) {
+	if env != nil && env.Sandbox != nil {
+		return env.Sandbox, nil
+	}
+
 	rootfs := filepath.Join(dir, "rootfs")
 	boxes := filepath.Join(dir, "boxes")
 

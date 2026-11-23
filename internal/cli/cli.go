@@ -32,6 +32,7 @@ import (
 	"tnthub.com/tnt/internal/gateway"
 	"tnthub.com/tnt/internal/platform"
 	"tnthub.com/tnt/internal/project"
+	"tnthub.com/tnt/internal/sandbox"
 )
 
 // Version is the tnt version.
@@ -72,6 +73,13 @@ type Env struct {
 	// Dialer opens connections to the gateway. nil means the CLI picks
 	// one: the real gateway, or an in-process one.
 	Dialer *gateway.Dialer
+	// Sandbox is the sandbox a machine runs its boxes in. nil means the
+	// node makes its own.
+	//
+	// It is here so that the tests can hold on to the stand-in and ask
+	// it what it knows: a box's network is the machine's own business,
+	// and there is no other way to look at it.
+	Sandbox sandbox.Sandbox
 	// Stdin, Stdout and Stderr are the process streams.
 	Stdin  io.Reader
 	Stdout io.Writer

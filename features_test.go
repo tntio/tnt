@@ -46,6 +46,7 @@ import (
 	"tnthub.com/tnt/internal/gateway"
 	"tnthub.com/tnt/internal/platform"
 	"tnthub.com/tnt/internal/project"
+	"tnthub.com/tnt/internal/sandbox"
 	"tnthub.com/tnt/internal/sign"
 	"tnthub.com/tnt/internal/store"
 )
@@ -484,6 +485,86 @@ func boxID(db *sql.DB, name string) (string, error) {
 	return id, nil
 }
 
+// boxIDOf is the id of the box with that name.
+//
+// The machine knows a box by its id and not by its name, so a scenario
+// that wants to ask the machine about a box has to look the id up
+// first.
+func boxIDOf(st *scenarioState, name string) (string, error) {
+	db, err := platformDB(st.statePath)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+
+	id, err := boxID(db, name)
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		return "", fmt.Errorf("there is no box named %s", name)
+	}
+	return id, nil
+}
+
+// machineSandbox is the machine's own half of a box.
+//
+// The scenario holds on to the stand-in the node runs its boxes in, so
+// that it can ask the machine what it knows.
+func machineSandbox(st *scenarioState) (sandbox.Sandbox, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	if st.sandbox == nil {
+		return nil, fmt.Errorf("there is no machine running")
+	}
+	return st.sandbox, nil
+}
+
+// forward is a forward the machine said it has.
+type forward struct {
+	// address is where the machine is listening.
+	address string
+	// network is the network the forward is on.
+	network string
+}
+
+// forwardsOf is what the machine said about its forwards.
+//
+// The machine's own log is where a person would look for it too.
+func forwardsOf(st *scenarioState) []forward {
+	log := st.errOut()
+
+	forwards := []forward{}
+	for _, line := range strings.Split(log, "\n") {
+		const marker = "has a forward on "
+		i := strings.Index(line, marker)
+		if i < 0 {
+			continue
+		}
+		rest := line[i+len(marker):]
+
+		address := rest
+		if end := strings.IndexAny(rest, " \n"); end >= 0 {
+			address = rest[:end]
+			rest = rest[end:]
+		} else {
+			rest = ""
+		}
+
+		name := ""
+		const on = "(network "
+		if j := strings.Index(rest, on); j >= 0 {
+			rest = rest[j+len(on):]
+			if end := strings.Index(rest, ")"); end >= 0 {
+				name = rest[:end]
+			}
+		}
+		forwards = append(forwards, forward{address: address, network: name})
+	}
+	return forwards
+}
+
 // substituteNoted replaces the placeholders a scenario wrote down with
 // the ids it noted.
 //
@@ -896,6 +977,11 @@ type scenarioState struct {
 	// told to it, because it is what the machines publish to and what
 	// the clients are told to dial.
 	srv *platform.Server
+	// sandbox is the machine's own half of a box: the stand-in the
+	// node runs its boxes in. The scenario holds on to it, because a
+	// box's network is the machine's own business and there is no other
+	// way to look at it.
+	sandbox sandbox.Sandbox
 	// agentSocket is the ssh agent the scenario made, if it asked for
 	// one. It is closed when the scenario is over.
 	agentSocket net.Listener
@@ -1126,7 +1212,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			ctx, st := ensureState(ctx, t)
 			// 后台跑的命令（节点）说的话不会正好赶上断言：这个步骤
 			// 等它一会儿。
-			deadline := time.Now().Add(3 * time.Second)
+			deadline := time.Now().Add(10 * time.Second)
 			for time.Now().Before(deadline) {
 				if strings.Contains(st.errOut(), want) {
 					return ctx, nil
@@ -1161,6 +1247,15 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			before := st.stdout.Len()
 			st.running = true
 			st.mu.Unlock()
+
+			// The machine's own half of a box: the stand-in the node
+			// runs its boxes in. It is made here, so the scenario can
+			// ask it what it knows about a box's network.
+			if strings.Contains(cmd, "fleet node") && strings.Contains(cmd, "--sandbox stub") {
+				st.mu.Lock()
+				st.sandbox = sandbox.NewStub()
+				st.mu.Unlock()
+			}
 
 			go func() {
 				code := runCLI(runCtx, st, cmd, apiURL, gw, gwTLS)
@@ -1619,6 +1714,137 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			st.notedBoxID = id
 			st.mu.Unlock()
 			return ctx, nil
+		})
+
+		sc.Step(`^两个箱子的网络不一样$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			// 机器按 id 认箱子，不是按名字 —— 先把名字换成 id。
+			one, err := boxIDOf(st, "one")
+			if err != nil {
+				return ctx, err
+			}
+			two, err := boxIDOf(st, "two")
+			if err != nil {
+				return ctx, err
+			}
+
+			boxes, err := machineSandbox(st)
+			if err != nil {
+				return ctx, err
+			}
+
+			first, err := boxes.Network(ctx, one)
+			if err != nil {
+				return ctx, err
+			}
+			second, err := boxes.Network(ctx, two)
+			if err != nil {
+				return ctx, err
+			}
+
+			if first.Name == "" || second.Name == "" {
+				return ctx, fmt.Errorf("a box has no network of its own: %q and %q", first.Name, second.Name)
+			}
+			if first.Name == second.Name {
+				return ctx, fmt.Errorf("the two boxes are on the same network %q", first.Name)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^箱子 (.*) 的转发在自己的网关上$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			id, err := boxIDOf(st, name)
+			if err != nil {
+				return ctx, err
+			}
+
+			boxes, err := machineSandbox(st)
+			if err != nil {
+				return ctx, err
+			}
+
+			network, err := boxes.Network(ctx, id)
+			if err != nil {
+				return ctx, err
+			}
+
+			// 机器自己的日志是它说这件事的地方：转发在哪个地址、在
+			// 哪个网络上。等一会儿：机器是过一会儿才把转发开好的。
+			deadline := time.Now().Add(15 * time.Second)
+			for {
+				forwards := forwardsOf(st)
+				if len(forwards) == 0 {
+					if !time.Now().Before(deadline) {
+						return ctx, fmt.Errorf("the machine did not say where the forward is:\n%s", st.errOut())
+					}
+					time.Sleep(50 * time.Millisecond)
+					continue
+				}
+				for _, forward := range forwards {
+					if forward.network != network.Name {
+						continue
+					}
+					host, _, err := net.SplitHostPort(forward.address)
+					if err != nil {
+						return ctx, fmt.Errorf("the machine said %q, which is not an address", forward.address)
+					}
+					if host != network.Host {
+						return ctx, fmt.Errorf("the forward of the box %q is on %s, want the gateway of its own network %s",
+							name, host, network.Host)
+					}
+					return ctx, nil
+				}
+				if !time.Now().Before(deadline) {
+					return ctx, fmt.Errorf("the machine has no forward on the network %q of the box %q:\n%s",
+						network.Name, name, st.errOut())
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		})
+
+		sc.Step(`^机器把箱子 (.*) 的网络拿走了$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			// 箱子删了，平台上就没有它了 —— id 是场景在删之前记下的。
+			id, err := boxIDOf(st, name)
+			if err != nil {
+				st.mu.Lock()
+				id = st.notedBoxID
+				st.mu.Unlock()
+				if id == "" {
+					return ctx, err
+				}
+			}
+
+			boxes, err := machineSandbox(st)
+			if err != nil {
+				return ctx, err
+			}
+
+			// 箱子删了，机器是过一会儿才把它拿走的：等一下。
+			want := sandbox.NetworkName(id)
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				networks, err := boxes.Networks(ctx)
+				if err != nil {
+					return ctx, err
+				}
+				gone := true
+				for _, network := range networks {
+					if network == want {
+						gone = false
+					}
+				}
+				if gone {
+					return ctx, nil
+				}
+				if !time.Now().Before(deadline) {
+					return ctx, fmt.Errorf("the machine still has the network %q of the box that is gone", want)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
 		})
 
 		sc.Step(`^我记下机群 (.*) 的 id$`, func(ctx context.Context, name string) (context.Context, error) {
@@ -2424,6 +2650,7 @@ func runCLIWith(ctx context.Context, st *scenarioState, cmd string, apiURL strin
 	endpoint := st.endpoint
 	fakeGateway := st.fakeGateway
 	gatewayAddr := st.gatewayAddr
+	boxes := st.sandbox
 	st.mu.Unlock()
 
 	if endpoint == "" {
@@ -2440,9 +2667,12 @@ func runCLIWith(ctx context.Context, st *scenarioState, cmd string, apiURL strin
 		// The node file lives in the scenario's own directory too, so a
 		// scenario never touches the real machine's node.
 		NodePath: filepath.Join(st.credDir, "node.json"),
-		Stdin:    strings.NewReader(stdin),
-		Stdout:   &lockedWriter{st: st, to: "stdout"},
-		Stderr:   &lockedWriter{st: st, to: "stderr"},
+		// The machine's own half of a box. The stand-in is made by the
+		// step that starts the node, and the scenario holds on to it.
+		Sandbox: boxes,
+		Stdin:   strings.NewReader(stdin),
+		Stdout:  &lockedWriter{st: st, to: "stdout"},
+		Stderr:  &lockedWriter{st: st, to: "stderr"},
 	}
 	if quiet {
 		env.Stdout = io.Discard

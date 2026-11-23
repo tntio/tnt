@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -52,7 +53,7 @@ func TestPodman_SaysWhyTheBoxDidNotComeUp(t *testing.T) {
 
 	// And the container of that second run is taken away afterwards: the
 	// machine keeps nothing.
-	if fake.there {
+	if fake.there() {
 		t.Error("the container was left behind")
 	}
 }
@@ -78,7 +79,7 @@ func TestPodman_NoContainerIsLeftBehind(t *testing.T) {
 	if !hasFlag(fake.starts[0], "--rm") {
 		t.Errorf("the box was not run with --rm: %s", strings.Join(fake.starts[0], " "))
 	}
-	if !fake.there {
+	if !fake.there() {
 		t.Error("the box is not running")
 	}
 
@@ -86,8 +87,106 @@ func TestPodman_NoContainerIsLeftBehind(t *testing.T) {
 	if err := manager.Stop(context.Background(), "web"); err != nil {
 		t.Fatalf("Stop failed: %v", err)
 	}
-	if fake.there {
+	if fake.there() {
 		t.Error("the container was left behind")
+	}
+}
+
+// TestPodman_EveryBoxGetsANetworkOfItsOwn is the isolation.
+//
+// The machine carries many boxes, and two boxes on one network would be
+// neighbours: one of them could reach the other. So the machine makes a
+// network per box and puts the box on it.
+func TestPodman_EveryBoxGetsANetworkOfItsOwn(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
+	if _, err := manager.Ensure(context.Background(), "web", 22); err != nil {
+		t.Fatalf("Ensure failed: %v", err)
+	}
+	if _, err := manager.Ensure(context.Background(), "api", 22); err != nil {
+		t.Fatalf("Ensure failed: %v", err)
+	}
+
+	// A network was made for each box, and each one is the box's own.
+	created := fake.createdNetworks()
+	if len(created) != 2 {
+		t.Fatalf("the machine made %d networks, want 2: %v", len(created), created)
+	}
+	if created[0] != NetworkName("web") || created[1] != NetworkName("api") {
+		t.Errorf("the networks are %v, want one for each box", created)
+	}
+
+	// And each box is put on its own network.
+	for i, box := range []string{"web", "api"} {
+		if len(fake.starts) <= i {
+			t.Fatalf("the box %q was never run: %v", box, fake.calls)
+		}
+		want := "--network " + NetworkName(box)
+		if !strings.Contains(strings.Join(fake.starts[i], " "), want) {
+			t.Errorf("the box %q is not on its own network: %s", box, strings.Join(fake.starts[i], " "))
+		}
+	}
+}
+
+// TestPodman_TheNetworkGoesWithTheBox is the machine keeping nothing.
+//
+// A box that is deleted is not a box, and the network it was on goes
+// with it: the machine does not fill up with the networks of boxes that
+// are gone.
+func TestPodman_TheNetworkGoesWithTheBox(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
+	if _, err := manager.Ensure(context.Background(), "web", 22); err != nil {
+		t.Fatalf("Ensure failed: %v", err)
+	}
+
+	if err := manager.Remove(context.Background(), "web"); err != nil {
+		t.Fatalf("Remove failed: %v", err)
+	}
+
+	removed := fake.removedNetworks()
+	if len(removed) != 1 || removed[0] != NetworkName("web") {
+		t.Errorf("the machine took %v away, want the box's own network", removed)
+	}
+
+	networks, err := manager.Networks(context.Background())
+	if err != nil {
+		t.Fatalf("Networks failed: %v", err)
+	}
+	if len(networks) != 0 {
+		t.Errorf("the machine still has %v", networks)
+	}
+}
+
+// TestPodman_ASleepingBoxLeavesNoNetwork is the box that is asleep.
+//
+// The box is asleep, not gone: its files are where they are, and the
+// next boot makes a new network of the same name for it. What a
+// sleeping box holds is nothing — a machine full of sleeping boxes
+// holds no networks at all.
+func TestPodman_ASleepingBoxLeavesNoNetwork(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
+	if _, err := manager.Ensure(context.Background(), "web", 22); err != nil {
+		t.Fatalf("Ensure failed: %v", err)
+	}
+	if err := manager.Stop(context.Background(), "web"); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+
+	if removed := fake.removedNetworks(); len(removed) != 1 || removed[0] != NetworkName("web") {
+		t.Errorf("the machine took %v away, want the network of the sleeping box", removed)
+	}
+
+	networks, err := manager.Networks(context.Background())
+	if err != nil {
+		t.Fatalf("Networks failed: %v", err)
+	}
+	if len(networks) != 0 {
+		t.Errorf("the machine still has %v", networks)
 	}
 }
 
@@ -95,6 +194,9 @@ func TestPodman_NoContainerIsLeftBehind(t *testing.T) {
 func newFakeManager(t *testing.T, fake *fakePodman) *Manager {
 	t.Helper()
 
+	if fake.networks == nil {
+		fake.networks = map[string]fakeNetwork{}
+	}
 	return &Manager{
 		opts: Options{
 			RootFS:   tempRootfs(t, true),
@@ -117,14 +219,32 @@ type fakePodman struct {
 	// with --rm is taken away with it, and one that was run without is
 	// there, stopped, with the reason in it.
 	dies bool
-	// there says the container is there.
-	there bool
-	// up says the container is running.
-	up bool
+	// containers holds the containers the runtime has, by name: true
+	// when the container is running, false when it is there but has
+	// fallen over.
+	containers map[string]bool
 	// starts holds every run, in order.
 	starts [][]string
 	// calls holds every call, in order.
 	calls [][]string
+	// networks holds the networks the runtime has, by name.
+	networks map[string]fakeNetwork
+}
+
+// fakeNetwork is a network of the fake runtime.
+type fakeNetwork struct {
+	// ip is the address a box on this network has.
+	ip string
+	// gateway is the address the box reaches the machine at.
+	gateway string
+}
+
+// there says whether the runtime has a container at all.
+func (f *fakePodman) there() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return len(f.containers) > 0
 }
 
 // run answers one podman call.
@@ -134,6 +254,13 @@ func (f *fakePodman) run(ctx context.Context, args ...string) ([]byte, error) {
 
 	f.calls = append(f.calls, args)
 
+	if f.containers == nil {
+		f.containers = map[string]bool{}
+	}
+	if f.networks == nil {
+		f.networks = map[string]fakeNetwork{}
+	}
+
 	if len(args) == 0 {
 		return nil, nil
 	}
@@ -142,21 +269,22 @@ func (f *fakePodman) run(ctx context.Context, args ...string) ([]byte, error) {
 	case "info":
 		return []byte("false"), nil
 
+	case "network":
+		return f.network(args)
+
 	case "run":
 		f.starts = append(f.starts, args)
+		name := containerArg(args)
 		removed := hasFlag(args, "--rm")
 		switch {
 		case !f.dies:
-			f.there = true
-			f.up = true
+			f.containers[name] = true
 		case removed:
 			// The runtime took it away when it exited.
-			f.there = false
-			f.up = false
+			delete(f.containers, name)
 		default:
 			// It is there, stopped, and it says why.
-			f.there = true
-			f.up = false
+			f.containers[name] = false
 		}
 		return nil, nil
 
@@ -167,7 +295,8 @@ func (f *fakePodman) run(ctx context.Context, args ...string) ([]byte, error) {
 				format = args[i+1]
 			}
 		}
-		if !f.there {
+		up, ok := f.containers[args[1]]
+		if !ok {
 			return []byte(fmt.Sprintf("Error: no such object: %q", args[1])), errors.New("exit status 1")
 		}
 		if strings.Contains(format, "ExitCode") {
@@ -175,13 +304,17 @@ func (f *fakePodman) run(ctx context.Context, args ...string) ([]byte, error) {
 		}
 		if strings.Contains(format, "Gateway") {
 			// The box's own address, and the address the box
-			// reaches the machine at.
-			if f.up {
-				return []byte("10.89.0.2|10.89.0.1"), nil
+			// reaches the machine at — both on the box's own network.
+			if !up {
+				return []byte("|"), nil
 			}
-			return []byte("|"), nil
+			network, ok := f.networks[networkInFormat(format)]
+			if !ok {
+				return []byte("|"), nil
+			}
+			return []byte(network.ip + "|" + network.gateway), nil
 		}
-		if f.up {
+		if up {
 			return []byte("true|10.89.0.2"), nil
 		}
 		return []byte("false|"), nil
@@ -190,12 +323,124 @@ func (f *fakePodman) run(ctx context.Context, args ...string) ([]byte, error) {
 		return []byte("the box cannot boot: this init gives up"), nil
 
 	case "stop", "rm":
-		f.there = false
-		f.up = false
+		delete(f.containers, args[len(args)-1])
 		return nil, nil
 	}
 
 	return nil, nil
+}
+
+// newNetwork is a network with an address of its own.
+//
+// The runtime hands out the first address that is free, the way the
+// real one does: a box that comes back to a network it had before gets
+// the address it had.
+func (f *fakePodman) newNetwork() fakeNetwork {
+	for n := 1; ; n++ {
+		ip := fmt.Sprintf("10.89.%d.2", n)
+		taken := false
+		for _, network := range f.networks {
+			if network.ip == ip {
+				taken = true
+			}
+		}
+		if taken {
+			continue
+		}
+		return fakeNetwork{
+			ip:      ip,
+			gateway: fmt.Sprintf("10.89.%d.1", n),
+		}
+	}
+}
+
+// containerArg is the name a run gives its container.
+func containerArg(args []string) string {
+	for i, arg := range args {
+		if arg == "--name" && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+// createdNetworks are the networks the runtime was asked to make.
+func (f *fakePodman) createdNetworks() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	names := []string{}
+	for _, call := range f.calls {
+		if len(call) > 2 && call[0] == "network" && call[1] == "create" {
+			names = append(names, call[len(call)-1])
+		}
+	}
+	return names
+}
+
+// removedNetworks are the networks the runtime was asked to take away.
+func (f *fakePodman) removedNetworks() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	names := []string{}
+	for _, call := range f.calls {
+		if len(call) > 2 && call[0] == "network" && call[1] == "rm" {
+			names = append(names, call[len(call)-1])
+		}
+	}
+	return names
+}
+
+// network answers the runtime's network commands.
+//
+// Every box gets a network of its own, with an address of its own: the
+// fake keeps them apart, the way the real runtime does.
+func (f *fakePodman) network(args []string) ([]byte, error) {
+	switch args[1] {
+	case "create":
+		name := args[len(args)-1]
+		if _, ok := f.networks[name]; ok {
+			// The real runtime says so, and the machine takes it as
+			// "the network is already there".
+			return []byte(fmt.Sprintf("Error: netavark (exit code 1): network already exists %s", name)),
+				errors.New("exit status 125")
+		}
+		f.networks[name] = f.newNetwork()
+		return []byte(name), nil
+
+	case "rm":
+		name := args[len(args)-1]
+		if _, ok := f.networks[name]; !ok {
+			return []byte(fmt.Sprintf("Error: unable to find network with name or ID %s: network not found", name)), errors.New("exit status 1")
+		}
+		delete(f.networks, name)
+		return []byte(name), nil
+
+	case "ls":
+		names := []string{}
+		for name := range f.networks {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		return []byte(strings.Join(names, "\n")), nil
+	}
+
+	return nil, nil
+}
+
+// networkInFormat is the network an inspect template names.
+func networkInFormat(format string) string {
+	start := strings.Index(format, `"`)
+	if start < 0 {
+		return ""
+	}
+	rest := format[start+1:]
+	end := strings.Index(rest, `"`)
+	if end < 0 {
+		return ""
+	}
+	return rest[:end]
 }
 
 // hasFlag says whether the command has that flag.

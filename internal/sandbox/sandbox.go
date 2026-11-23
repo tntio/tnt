@@ -9,11 +9,18 @@
 // of box, and a container whose PID 1 is a sleep is not a machine — it is
 // a process pretending to be one.
 //
-// **How the machine reaches a box.** The container is on the runtime's
-// bridge and has an address of its own, and the machine dials that address
-// directly. Nothing is published, nothing is forwarded, and no host port is
-// spent: a port becomes reachable the moment the client asks for it, and
-// the container does not change when it does.
+// **How the machine reaches a box.** The container is on a network of its
+// own and has an address on it, and the machine dials that address
+// directly. Nothing is published, nothing is forwarded, and no host port
+// is spent: a port becomes reachable the moment the client asks for it,
+// and the container does not change when it does.
+//
+// **Every box has a network of its own.** The machine makes one network
+// per box and puts the box on it, so two boxes are never neighbours: one
+// of them cannot reach the other, not even by taking the other's
+// address. The network lives with the box: it goes when the box is put
+// to sleep or deleted, so the machine keeps nothing of a box that is
+// not running.
 //
 // **The machine keeps no containers.** The container is run with --rm, so
 // the runtime takes it away when it exits: a box that sleeps — or that
@@ -89,6 +96,14 @@ type Sandbox interface {
 	// have is a box that is not running — whatever the platform thought.
 	Running(ctx context.Context) ([]string, error)
 
+	// Networks returns the networks the machine has for its boxes.
+	//
+	// It is the machine's own answer, the way Running is: the runtime is
+	// asked what it has, not what the machine remembers. A box that is
+	// not in the answer has no network of its own — it was taken away
+	// with the box.
+	Networks(ctx context.Context) ([]string, error)
+
 	// Exec runs a command inside a box.
 	//
 	// The box is woken up first if it is asleep: a command needs a
@@ -139,12 +154,23 @@ type Sandbox interface {
 
 // Network is what the machine and a box look like to each other.
 //
-// It is the network the machine's boxes live on: the box's own address
-// on it, and the address the box reaches the machine at.
+// It is the network the box is on: the box's own address on it, and the
+// address the box reaches the machine at.
 type Network struct {
-	// Box is the box's own address on the machine's network.
+	// Name is the network the box is on.
+	//
+	// Every box has a network of its own: the machine makes one for
+	// each box and takes it away when the box is gone. Two boxes are
+	// never on the same network, so one of them cannot reach the
+	// other — not even by taking the other's address.
+	Name string
+
+	// Box is the box's own address on that network.
 	Box string
-	// Host is the address the box reaches the machine at.
+
+	// Host is the address the box reaches the machine at: the
+	// network's own gateway, and not the machine's loopback — the box
+	// cannot reach that one.
 	Host string
 }
 
@@ -190,6 +216,9 @@ const initBinary = "/sbin/init"
 // containerPrefix is what every container this sandbox starts is called.
 const containerPrefix = "tnt-"
 
+// networkPrefix is what every network this sandbox makes is called.
+const networkPrefix = "tnt-net-"
+
 // containerName is the container's name for a box.
 //
 // The name is derived from the box's, and it carries a hash of it: two
@@ -197,6 +226,16 @@ const containerPrefix = "tnt-"
 // container.
 func containerName(box string) string {
 	return containerPrefix + sanitize(box) + "-" + shortHash(box)
+}
+
+// NetworkName is the name of the network a box has.
+//
+// Every box has a network of its own, and the name says which box it
+// belongs to: it is derived from the box's id and carries a hash of it,
+// so two boxes never share a network. The name cannot be read back to
+// the box, the way the network's label can.
+func NetworkName(box string) string {
+	return networkPrefix + sanitize(box) + "-" + shortHash(box)
 }
 
 // boxDir is the directory a box keeps its files in.

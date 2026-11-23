@@ -11,10 +11,11 @@ import (
 
 // The machine and the box, as they look to each other.
 //
-// A box is a container on the machine that carries it. The container
-// has an address of its own on the machine's network, and the machine
-// has an address the container reaches it at: the two are neighbours on
-// one network, and neither of them is the other.
+// A box is a container on the machine that carries it, and it is on a
+// network of its own: no other box on this machine is on that network,
+// so no other box can reach it. The container has an address of its own
+// there, and the machine has an address the container reaches it at: the
+// two are neighbours on one network, and neither of them is the other.
 //
 // It matters for the ports: a port that is forwarded *to* a box is the
 // box's own address, and a port that is forwarded *from* a box is the
@@ -36,14 +37,17 @@ func (m *Manager) Network(ctx context.Context, name string) (*Network, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Network{Box: ip, Host: gateway}, nil
+	return &Network{Name: NetworkName(b.id), Box: ip, Host: gateway}, nil
 }
 
 // network asks the runtime what the box's address is, and what address
 // the box reaches the machine at.
+//
+// Both are the ones of the box's own network: the machine is at that
+// network's gateway, and the box is at an address of its own on it. The
+// machine's loopback is not one of them — the box cannot reach it.
 func (m *Manager) network(ctx context.Context, b *box) (ip string, gateway string, err error) {
-	out, err := m.podman(ctx, "inspect", b.name, "--format",
-		"{{.NetworkSettings.IPAddress}}|{{.NetworkSettings.Gateway}}")
+	out, err := m.podman(ctx, "inspect", b.name, "--format", inspectNetwork(NetworkName(b.id)))
 	if err != nil {
 		return "", "", fmt.Errorf("ask the runtime about the box %q: %w", b.name, err)
 	}
@@ -53,6 +57,19 @@ func (m *Manager) network(ctx context.Context, b *box) (ip string, gateway strin
 		return "", "", fmt.Errorf("the box %q has no address of its own", b.name)
 	}
 	return parts[0], parts[1], nil
+}
+
+// inspectNetwork is the podman template that says where a box is.
+//
+// A box is on a network of its own, and its address is on that network:
+// the runtime keeps it in the network's own entry, and not at the top
+// level, where the default network's address would be. An older runtime
+// that knows only the top level is asked as well — it is the same
+// address, said in the older way.
+func inspectNetwork(network string) string {
+	return fmt.Sprintf(`{{$n := index .NetworkSettings.Networks %q}}`+
+		`{{if $n}}{{$n.IPAddress}}|{{$n.Gateway}}`+
+		`{{else}}{{.NetworkSettings.IPAddress}}|{{.NetworkSettings.Gateway}}{{end}}`, network)
 }
 
 // maxSocketPath is how long a socket's path may be.

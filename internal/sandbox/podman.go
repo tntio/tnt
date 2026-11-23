@@ -173,8 +173,8 @@ func New(ctx context.Context, opts Options) (*Manager, error) {
 
 // Ensure makes sure the box runs and that its port can be reached.
 //
-// The address it returns is the box's own address on the runtime's
-// bridge. Nothing is published and nothing is forwarded: the machine
+// The address it returns is the box's own address on the box's own
+// network. Nothing is published and nothing is forwarded: the machine
 // dials the box directly.
 func (m *Manager) Ensure(ctx context.Context, name string, port int) (string, error) {
 	if err := checkPort(port); err != nil {
@@ -238,6 +238,9 @@ func (m *Manager) Refresh(name string) {
 // The container goes first. Its files are the container's rootfs: taking
 // them away while it still runs would leave a machine with no
 // filesystem, and that is worse than a machine that is still there.
+//
+// The box's network goes with it: a box that is deleted is not a box,
+// and the machine keeps nothing of it.
 func (m *Manager) Remove(ctx context.Context, name string) error {
 	b := m.boxFor(name)
 
@@ -245,6 +248,10 @@ func (m *Manager) Remove(ctx context.Context, name string) error {
 	defer b.mu.Unlock()
 
 	if err := m.removeContainer(ctx, b.name); err != nil {
+		return err
+	}
+
+	if err := m.removeNetwork(ctx, b.id); err != nil {
 		return err
 	}
 
@@ -290,6 +297,14 @@ func (m *Manager) Stop(ctx context.Context, name string) error {
 		return err
 	}
 
+	// The box's network goes as well. The box is asleep, not gone: its
+	// files are where they are, and the next boot makes a new network
+	// of the same name for it. What a sleeping box holds is nothing —
+	// a machine full of sleeping boxes holds no networks either.
+	if err := m.removeNetwork(ctx, b.id); err != nil {
+		return err
+	}
+
 	b.running = false
 	b.ip = ""
 	b.seen = time.Time{}
@@ -322,6 +337,92 @@ func (m *Manager) limits() (int, int) {
 // it, so the name cannot be read back. The label can: it is the box's id
 // itself, and that is what the platform knows the box by.
 const boxLabel = "tnt.box"
+
+// networkLabel is the label every network of a box carries.
+//
+// It is the same key the containers use: a network belongs to a box the
+// same way a container does, and the label is the box's id itself.
+const networkLabel = boxLabel
+
+// ensureNetwork makes sure the box's network is there.
+//
+// Every box has a network of its own. The machine makes one per box and
+// puts the box on it: two boxes are then never neighbours, and one of
+// them cannot reach the other — not even by taking the other's address.
+//
+// The network lives with the box: it is made when the box is booted and
+// taken away when the box is put to sleep or deleted. A machine with a
+// hundred sleeping boxes holds no networks at all.
+func (m *Manager) ensureNetwork(ctx context.Context, b *box) error {
+	name := NetworkName(b.id)
+
+	out, err := m.podman(ctx, "network", "create",
+		"--label", networkLabel+"="+b.id, name)
+	if err != nil && !networkExists(out) {
+		return fmt.Errorf("make the network %q for the box %q: %w: %s",
+			name, b.id, err, strings.TrimSpace(string(out)))
+	}
+
+	// The network was already there: the box was here before, and it
+	// wakes up on the same network, with the same address of its own.
+	m.logf("the box %s has the network %s", b.id, name)
+	return nil
+}
+
+// networkExists says whether the runtime refused because the network is
+// already there.
+//
+// The network is made once and kept while the box lives, so the second
+// time the box comes up the network is already waiting for it.
+func networkExists(out []byte) bool {
+	return strings.Contains(string(out), "already exists")
+}
+
+// removeNetwork takes a box's network away.
+//
+// A network that is not there is not an error: the box is gone, which
+// is what was asked for. The containers on it go with it — the only
+// container that was on it is the box's own, and it is taken away first.
+func (m *Manager) removeNetwork(ctx context.Context, id string) error {
+	name := NetworkName(id)
+
+	out, err := m.podman(ctx, "network", "rm", "-f", name)
+	if err == nil {
+		m.logf("took the network %s away", name)
+		return nil
+	}
+
+	// The network may already be gone — from an earlier attempt, or
+	// from a machine that was restarted. That is not a failure.
+	if strings.Contains(string(out), "not found") ||
+		strings.Contains(string(out), "no such network") {
+		return nil
+	}
+	return fmt.Errorf("take the network %s away: %w: %s", name, err, strings.TrimSpace(string(out)))
+}
+
+// Networks returns the networks the machine has for its boxes.
+//
+// The runtime is asked what it has, the way Running asks it: the
+// machine's own picture is not the truth. Only the networks this
+// machine made are reported — the label is what says so.
+func (m *Manager) Networks(ctx context.Context) ([]string, error) {
+	out, err := m.podman(ctx, "network", "ls", "--filter", "label="+networkLabel,
+		"--format", "{{.Name}}")
+	if err != nil {
+		return nil, fmt.Errorf("ask the podman runtime what networks it has: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+
+	networks := []string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		name := strings.TrimSpace(line)
+		if name == "" {
+			continue
+		}
+		networks = append(networks, name)
+	}
+	return networks, nil
+}
 
 // Running asks the runtime which boxes are running.
 //
@@ -397,6 +498,12 @@ func (m *Manager) ensureContainer(ctx context.Context, b *box) error {
 		if err := m.removeContainer(ctx, b.name); err != nil {
 			return err
 		}
+	}
+
+	// The box's network is made before the container is run: the
+	// container is put on it, and it has to be there first.
+	if err := m.ensureNetwork(ctx, b); err != nil {
+		return err
 	}
 
 	address, err := m.start(ctx, b)
@@ -654,9 +761,11 @@ func (b *box) remember(ip string) {
 //   - `/sbin/init`: the container's first process — always the rootfs's
 //     own init.
 //
-// `--network bridge` puts the box on the runtime's bridge, where it has
-// an address the machine can dial. Nothing is published, nothing is
-// forwarded, and a port becomes reachable the moment it is asked for.
+// `--network <the box's own network>` puts the box on a network of its
+// own, where it has an address the machine can dial. Nothing is
+// published, nothing is forwarded, and a port becomes reachable the
+// moment it is asked for. And no other box is on that network: the
+// boxes on this machine cannot reach each other.
 //
 // The container's PID namespace is never the host's: a rootfs that boots
 // an init needs that init to be PID 1. The runtime is whatever podman is
@@ -691,7 +800,7 @@ func runArgvWith(id, name, rootfs string, cpus, memoryMiB int, remove bool) []st
 	// what it has running, and the answer has to name the boxes the
 	// way the platform knows them.
 	args = append(args, "--label", boxLabel+"="+id)
-	args = append(args, "--network", "bridge", "--stop-signal=SIGTERM")
+	args = append(args, "--network", NetworkName(id), "--stop-signal=SIGTERM")
 	args = append(args, "--rootfs", rootfs)
 	return append(args, initBinary)
 }

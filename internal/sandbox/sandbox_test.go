@@ -147,8 +147,8 @@ func TestRunArgv_TheFirstProcessIsTheRootfsInit(t *testing.T) {
 	if !strings.HasSuffix(joined, " "+initBinary) {
 		t.Errorf("the command does not end with the init: %s", joined)
 	}
-	if !strings.Contains(joined, "--network bridge") {
-		t.Errorf("the box is not on the bridge: %s", joined)
+	if !strings.Contains(joined, "--network "+NetworkName("box_1234abcd")) {
+		t.Errorf("the box is not on a network of its own: %s", joined)
 	}
 	// A box is a machine: it is asked to stop before it is killed.
 	if !strings.Contains(joined, "--stop-signal=SIGTERM") {
@@ -250,5 +250,53 @@ func TestStub_TheStandInAnswers(t *testing.T) {
 func TestHostArch_TheArchOfThisMachine(t *testing.T) {
 	if hostArch() != runtime.GOARCH {
 		t.Errorf("hostArch = %q, want %q", hostArch(), runtime.GOARCH)
+	}
+}
+
+// TestStub_EveryBoxHasItsOwnNetwork is the stand-in's networks.
+//
+// The stand-in has no network to speak of — the box and the machine are
+// both on the loopback — but every box has a network of its own, the
+// way it has one on a real machine. And a box that is deleted takes its
+// network with it.
+func TestStub_EveryBoxHasItsOwnNetwork(t *testing.T) {
+	stub := NewStub()
+	defer stub.Close()
+
+	first, err := stub.Network(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("Network failed: %v", err)
+	}
+	second, err := stub.Network(context.Background(), "api")
+	if err != nil {
+		t.Fatalf("Network failed: %v", err)
+	}
+
+	if first.Name != NetworkName("web") {
+		t.Errorf("the box is on the network %q, want its own %q", first.Name, NetworkName("web"))
+	}
+	if first.Name == second.Name {
+		t.Errorf("the two boxes are on the same network %q", first.Name)
+	}
+
+	// The machine's answer: the networks it has.
+	networks, err := stub.Networks(context.Background())
+	if err != nil {
+		t.Fatalf("Networks failed: %v", err)
+	}
+	if len(networks) != 2 {
+		t.Errorf("the machine has %v, want a network for each box", networks)
+	}
+
+	// A box that is deleted takes its network with it.
+	if err := stub.Remove(context.Background(), "web"); err != nil {
+		t.Fatalf("Remove failed: %v", err)
+	}
+	networks, err = stub.Networks(context.Background())
+	if err != nil {
+		t.Fatalf("Networks failed: %v", err)
+	}
+	if len(networks) != 1 || networks[0] != NetworkName("api") {
+		t.Errorf("the machine has %v, want only the network of the box that is left", networks)
 	}
 }

@@ -128,7 +128,11 @@ func (s *Server) handleTCPIPForward(ctx ssh.Context, _ *ssh.Server, req *gossh.R
 
 	key := forwardKey(box, payload.Addr, int(payload.Port))
 	s.forwards.put(key, listener)
-	s.logf("the box %s has a forward on %s", box, address)
+	if network.Name == "" {
+		s.logf("the box %s has a forward on %s", box, address)
+	} else {
+		s.logf("the box %s has a forward on %s (network %s)", box, address, network.Name)
+	}
 
 	// The port that was opened: a client that asked for port 0 is told
 	// which port it got, and the channel says the same.

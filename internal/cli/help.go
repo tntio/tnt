@@ -314,7 +314,9 @@ Flags:
   --fleet-dir <dir>     Where the machine keeps the rootfs and the boxes
   --sandbox <mode>      How the boxes are run: auto, podman or stub
 
-The machine is a Linux machine with a rootful podman for the podman mode.`)
+The machine is a Linux machine with a rootful podman for the podman mode.
+Every box gets a network of its own, so the boxes on one machine cannot
+reach each other.`)
 	case "fleet service", "fleet service install", "fleet service start", "fleet service stop", "fleet service status":
 		writeHelp(w, "tnt fleet service", "Manage the fleet node service.", `  tnt fleet service install|start|stop|status [--fleet <fleet>] [--fleet-dir <dir>]`)
 	case "server":

@@ -12,7 +12,9 @@ import (
 // look like to each other.
 //
 // A port that is forwarded to a box is the box's own address, and a
-// port that is forwarded from a box is the machine's.
+// port that is forwarded from a box is the machine's. Both are on the
+// box's own network: the machine is at that network's gateway, and the
+// box is at an address of its own on it.
 func TestManager_TheBoxAndTheMachineHaveAnAddressEach(t *testing.T) {
 	fake := &fakePodman{}
 	manager := newFakeManager(t, fake)
@@ -21,11 +23,85 @@ func TestManager_TheBoxAndTheMachineHaveAnAddressEach(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Network failed: %v", err)
 	}
-	if network.Box != "10.89.0.2" {
+	if network.Name != NetworkName("web") {
+		t.Errorf("the box is on the network %q, want its own %q", network.Name, NetworkName("web"))
+	}
+	if network.Box != "10.89.1.2" {
 		t.Errorf("the box's own address is %q, want the one the runtime gave", network.Box)
 	}
-	if network.Host != "10.89.0.1" {
+	if network.Host != "10.89.1.1" {
 		t.Errorf("the machine's address is %q, want the one the runtime gave", network.Host)
+	}
+}
+
+// TestManager_EveryBoxHasItsOwnNetwork is the isolation.
+//
+// The machine carries many boxes. Two boxes on one network would be
+// neighbours, and one of them could reach the other — so every box gets
+// a network of its own, with an address of its own on it.
+func TestManager_EveryBoxHasItsOwnNetwork(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
+	first, err := manager.Network(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("Network failed: %v", err)
+	}
+	second, err := manager.Network(context.Background(), "api")
+	if err != nil {
+		t.Fatalf("Network failed: %v", err)
+	}
+
+	if first.Name == second.Name {
+		t.Errorf("the two boxes are on the same network %q", first.Name)
+	}
+	if first.Box == second.Box {
+		t.Errorf("the two boxes have the same address %q", first.Box)
+	}
+	if first.Host == second.Host {
+		t.Errorf("the two boxes reach the machine at the same address %q", first.Host)
+	}
+
+	// The machine's answer is the runtime's: it has one network per
+	// box, and no more.
+	networks, err := manager.Networks(context.Background())
+	if err != nil {
+		t.Fatalf("Networks failed: %v", err)
+	}
+	if len(networks) != 2 {
+		t.Errorf("the machine has %d networks, want 2: %v", len(networks), networks)
+	}
+}
+
+// TestManager_TheBoxWakesUpOnItsOwnNetwork is the sleeping box.
+//
+// The box is asleep, not gone: it wakes up on the same network, with the
+// same address of its own. The network goes when the box is deleted.
+func TestManager_TheBoxWakesUpOnItsOwnNetwork(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
+	before, err := manager.Network(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("Network failed: %v", err)
+	}
+
+	if err := manager.Stop(context.Background(), "web"); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+
+	after, err := manager.Network(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("the box did not wake up: %v", err)
+	}
+	if after.Name != before.Name {
+		t.Errorf("the box woke up on the network %q, want its own %q", after.Name, before.Name)
+	}
+	if after.Box != before.Box {
+		t.Errorf("the box woke up at %q, want the address it had: %q", after.Box, before.Box)
+	}
+	if after.Host != before.Host {
+		t.Errorf("the box reaches the machine at %q, want the gateway of its own network: %q", after.Host, before.Host)
 	}
 }
 

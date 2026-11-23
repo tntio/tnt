@@ -1044,10 +1044,27 @@ There is no fallback. A container whose PID 1 is a sleep is a process
 pretending to be a machine, and a box is a machine.
 
 **The machine dials the box; nothing is published.** The container sits
-on podman's bridge and has an address of its own, and the machine
-connects to that address. Nothing is forwarded, no host port is spent,
-and a port becomes reachable the moment a client asks for it: the box
-does not change when another port of it is wanted.
+on a network of its own and has an address of its own there, and the
+machine connects to that address. Nothing is forwarded, no host port is
+spent, and a port becomes reachable the moment a client asks for it: the
+box does not change when another port of it is wanted.
+
+**Every box has a network of its own.** The machine makes one network per
+box and puts the box on it. Two boxes on this machine are then never
+neighbours: one of them cannot reach the other, and it cannot take the
+other's address either — the two networks are not bridged to each other.
+The network carries the box's id in a label, the way the container does:
+
+```
+$ podman network ls --filter label=tnt.box --format '{{.Name}}'
+tnt-net-box_86becf1fbe40-1a2b3c4d
+tnt-net-box_f74ddb85504c-5e6f7a8b
+```
+
+The network goes with the box: a box that is put to sleep or deleted
+takes its network with it, and the machine keeps nothing of a box that is
+not running. A box that wakes up gets a network of the same name — and,
+in practice, the same address of its own.
 
 **A fleet node is a Linux machine.** The podman sandbox needs Linux and a
 **rootful** podman — a rootless runtime keeps its network in a namespace
@@ -1665,9 +1682,12 @@ The machine's log says where it is listening, and a program inside the box
 that connects to that address reaches the service on your own machine. The
 port is on the machine that carries the box — the box is a container with a
 network of its own, and the machine's loopback is not the box's — so the
-machine's address is the one to use, not `localhost` inside the box. The
-port is the machine's, too: two boxes on one machine cannot take the same
-one.
+machine's address is the one to use, not `localhost` inside the box. That
+address is the **gateway of the box's own network**: every box has a
+network of its own, and the machine is at that network's gateway, where the
+box can reach it. Two boxes on one machine therefore do not even have the
+same address to fight over — and the port is the machine's, too: two boxes
+on one machine cannot take the same one.
 
 Only the box's own connections are served: the machine carries many boxes,
 and a box that could reach another box's way out would be reaching into

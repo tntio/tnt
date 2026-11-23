@@ -281,6 +281,10 @@ func (s *recordingSandbox) Stop(context.Context, string) error { return nil }
 // container, and the tests that use it do not put boxes on a machine.
 func (s *recordingSandbox) Running(context.Context) ([]string, error) { return nil, nil }
 
+// Networks says what networks the machine has. This stand-in has no
+// network of its own.
+func (s *recordingSandbox) Networks(context.Context) ([]string, error) { return nil, nil }
+
 func (s *recordingSandbox) SetLimits(cpus, memoryMiB int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

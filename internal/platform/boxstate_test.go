@@ -96,6 +96,10 @@ func (s *countingSandbox) Network(context.Context, string) (*sandbox.Network, er
 	return &sandbox.Network{Box: "127.0.0.1", Host: "127.0.0.1"}, nil
 }
 
+// Networks says what networks the machine has. This stand-in has none of
+// its own.
+func (s *countingSandbox) Networks(context.Context) ([]string, error) { return nil, nil }
+
 // Running says what the machine has running: the boxes it started and
 // that it has not stopped.
 func (s *countingSandbox) Running(context.Context) ([]string, error) {
@@ -227,6 +231,8 @@ func (brokenSandbox) Network(context.Context, string) (*sandbox.Network, error) 
 // Running says what the machine has running: nothing, because the box
 // never came up.
 func (brokenSandbox) Running(context.Context) ([]string, error) { return nil, nil }
+
+func (brokenSandbox) Networks(context.Context) ([]string, error) { return nil, nil }
 
 // TestNodeHub_ABoxThatWillNotBootIsAnError is the whole way round.
 //
