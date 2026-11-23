@@ -1752,6 +1752,45 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
+		sc.Step(`^机器给每个箱子一个网络$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			one, err := boxIDOf(st, "one")
+			if err != nil {
+				return ctx, err
+			}
+			two, err := boxIDOf(st, "two")
+			if err != nil {
+				return ctx, err
+			}
+
+			boxes, err := machineSandbox(st)
+			if err != nil {
+				return ctx, err
+			}
+
+			// 机器自己的回答：问运行时，不问自己的记忆。
+			networks, err := boxes.Networks(ctx)
+			if err != nil {
+				return ctx, err
+			}
+
+			want := map[string]bool{
+				sandbox.NetworkName(one): true,
+				sandbox.NetworkName(two): true,
+			}
+			for _, network := range networks {
+				if !want[network] {
+					return ctx, fmt.Errorf("the machine has the network %q, and it is not a box's own", network)
+				}
+				delete(want, network)
+			}
+			if len(want) != 0 {
+				return ctx, fmt.Errorf("the machine has %d networks, want one for each box", len(networks))
+			}
+			return ctx, nil
+		})
+
 		sc.Step(`^箱子 (.*) 的转发在自己的网关上$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 
