@@ -158,6 +158,14 @@ func (s *Stub) Exec(ctx context.Context, name string, spec ExecSpec, _ io.Reader
 	}
 	fmt.Fprintln(stdout)
 
+	if spec.TTY {
+		fmt.Fprintf(stdout, "TNT local box %q (simulated) has a terminal\n", name)
+	}
+
+	for _, variable := range spec.Env {
+		fmt.Fprintf(stdout, "TNT local box %q (simulated) has %s\n", name, variable)
+	}
+
 	if spec.AgentSocket != "" {
 		fmt.Fprintf(stdout, "TNT local box %q (simulated) has SSH_AUTH_SOCK=%s\n",
 			name, spec.AgentSocket)
@@ -196,6 +204,37 @@ func (s *Stub) AgentSocket(_ context.Context, _ string) (net.Listener, string, e
 		return nil, "", fmt.Errorf("make the agent's socket: %w", err)
 	}
 	return ln, AgentPath, nil
+}
+
+// Socket makes a unix socket for a box.
+//
+// The stand-in's box has no filesystem to put anything in, so the
+// socket is in a directory of its own — and the path it is given is
+// the one inside the box.
+func (s *Stub) Socket(_ context.Context, _ string, path string) (net.Listener, error) {
+	clean, err := socketPath(path)
+	if err != nil {
+		return nil, err
+	}
+
+	dir, err := os.MkdirTemp("", "tnt-socket-")
+	if err != nil {
+		return nil, fmt.Errorf("make the socket's directory: %w", err)
+	}
+
+	ln, err := net.Listen("unix", filepath.Join(dir, "socket"))
+	if err != nil {
+		return nil, fmt.Errorf("make the socket %q: %w", clean, err)
+	}
+	return ln, nil
+}
+
+// Network says what the machine and a box look like to each other.
+//
+// The stand-in has no network of its own: the box and the machine that
+// carries it are both on the loopback, and that is the whole of it.
+func (s *Stub) Network(_ context.Context, _ string) (*Network, error) {
+	return &Network{Box: "127.0.0.1", Host: "127.0.0.1"}, nil
 }
 
 // Close closes the listeners the stand-in holds.

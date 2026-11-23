@@ -310,3 +310,17 @@ func (s *recordingSandbox) Program(context.Context, string, string) (string, err
 func (s *recordingSandbox) AgentSocket(context.Context, string) (net.Listener, string, error) {
 	return nil, "", fmt.Errorf("the stand-in has no socket to give")
 }
+
+// Socket makes a unix socket in the box.
+//
+// This stand-in has no box to put a socket in.
+func (s *recordingSandbox) Socket(context.Context, string, string) (net.Listener, error) {
+	return nil, fmt.Errorf("the stand-in has no socket to give")
+}
+
+// Network says what the machine and the box look like to each other.
+//
+// This stand-in has no network of its own: both are on the loopback.
+func (s *recordingSandbox) Network(context.Context, string) (*sandbox.Network, error) {
+	return &sandbox.Network{Box: "127.0.0.1", Host: "127.0.0.1"}, nil
+}

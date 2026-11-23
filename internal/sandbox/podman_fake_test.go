@@ -173,6 +173,14 @@ func (f *fakePodman) run(ctx context.Context, args ...string) ([]byte, error) {
 		if strings.Contains(format, "ExitCode") {
 			return []byte("1"), nil
 		}
+		if strings.Contains(format, "Gateway") {
+			// The box's own address, and the address the box
+			// reaches the machine at.
+			if f.up {
+				return []byte("10.89.0.2|10.89.0.1"), nil
+			}
+			return []byte("|"), nil
+		}
 		if f.up {
 			return []byte("true|10.89.0.2"), nil
 		}

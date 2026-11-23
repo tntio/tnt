@@ -196,6 +196,13 @@ type recordingSandbox struct {
 	port int
 	// agent is the path, inside the box, of the client's ssh agent.
 	agent string
+	// network is what the machine and the box look like to each other.
+	// Empty means the loopback on both sides.
+	network *sandbox.Network
+	// networkBox is the box the machine last asked about.
+	networkBox string
+	// socket is the path of the socket the machine last made.
+	socket string
 }
 
 func (s *recordingSandbox) Ensure(_ context.Context, _ string, port int) (string, error) {
@@ -243,6 +250,56 @@ func (s *recordingSandbox) AgentSocket(_ context.Context, _ string) (net.Listene
 		return nil, "", err
 	}
 	return ln, "/run/tnt/agent.sock", nil
+}
+
+// Socket makes a unix socket in the box.
+//
+// The stand-in has no filesystem for the box, so the socket is in a
+// directory of its own.
+func (s *recordingSandbox) Socket(_ context.Context, _ string, path string) (net.Listener, error) {
+	dir, err := os.MkdirTemp("", "tnt-socket-")
+	if err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("unix", filepath.Join(dir, "socket"))
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	s.socket = path
+	s.mu.Unlock()
+
+	return ln, nil
+}
+
+// Network says what the machine and the box look like to each other.
+//
+// The stand-in has no network of its own: both are on the loopback.
+func (s *recordingSandbox) Network(_ context.Context, box string) (*sandbox.Network, error) {
+	s.mu.Lock()
+	s.networkBox = box
+	network := s.network
+	s.mu.Unlock()
+
+	if network != nil {
+		return network, nil
+	}
+	return &sandbox.Network{Box: "127.0.0.1", Host: "127.0.0.1"}, nil
+}
+
+// runNetwork is the box the machine last asked about.
+func (s *recordingSandbox) runNetwork() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.networkBox
+}
+
+// runSocket is the path of the socket the machine last made.
+func (s *recordingSandbox) runSocket() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.socket
 }
 
 // Exec remembers the box and the command, and says what it ran.

@@ -111,6 +111,22 @@ func boxSSH(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 
+	// The remote forwards are read before anything is opened: a
+	// forward that is written wrongly is a mistake in the command
+	// line, and it should be said so before the box is even woken up.
+	forwards, err := parseRemoteForwards(g.remoteForwards)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box ssh: %v\n", err)
+		return ExitUsage
+	}
+
+	// The variables of the session are read for the same reason.
+	variables, err := sessionEnv(g.env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box ssh: %v\n", err)
+		return ExitUsage
+	}
+
 	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box ssh: %v\n", err)
@@ -157,13 +173,38 @@ func boxSSH(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 
 	opts := sshOptions{
-		command: command,
-		login:   g.user,
-		forward: g.forward,
-		agent:   g.agent,
-		sftp:    g.sftp,
+		command:  command,
+		login:    g.user,
+		forward:  g.forward,
+		agent:    g.agent,
+		sftp:     g.sftp,
+		forwards: forwards,
+		tty:      g.tty,
+		env:      variables,
 	}
 	return sshClient(ctx, tunnel, br, opts, env)
+}
+
+// sessionEnv reads the variables of a command line.
+//
+// The syntax is Coder's: one flag may carry several variables, written
+// as NAME=VALUE and separated by commas.
+func sessionEnv(values []string) ([]string, error) {
+	variables := []string{}
+	for _, value := range values {
+		for _, pair := range strings.Split(value, ",") {
+			pair = strings.TrimSpace(pair)
+			if pair == "" {
+				continue
+			}
+			name, _, ok := strings.Cut(pair, "=")
+			if !ok || strings.TrimSpace(name) == "" {
+				return nil, fmt.Errorf("an environment variable is written as NAME=VALUE, got %q", pair)
+			}
+			variables = append(variables, pair)
+		}
+	}
+	return variables, nil
 }
 
 // stdioFlag says which flag was given to a `--stdio` session, where it
@@ -177,6 +218,7 @@ func stdioFlag(g *globals) string {
 		{g.agentSet, "--agent"},
 		{g.userSet, "--user"},
 		{g.sftpSet, "--sftp"},
+		{g.remoteForwardSet, "--remote-forward"},
 	} {
 		if f.given {
 			return f.name
@@ -198,6 +240,13 @@ type sshOptions struct {
 	agent bool
 	// sftp says the session is the sftp subsystem.
 	sftp bool
+	// forwards are the ports that are forwarded from the box.
+	forwards []remoteForward
+	// tty says the session is given a terminal even when it runs a
+	// command.
+	tty bool
+	// env are the variables the session is given.
+	env []string
 }
 
 // sshPipe hands the tunnel's bytes to the standard input and back.
@@ -318,18 +367,48 @@ func sshClient(ctx context.Context, tunnel net.Conn, br *bufio.Reader, opts sshO
 		}
 	}
 
+	// The remote forwards are the other way round: the machine listens,
+	// and what comes to that listener travels back over this connection
+	// to the address on this machine.
+	for _, forward := range opts.forwards {
+		if err := sshRemoteForward(ctx, env.Stderr, client, forward); err != nil {
+			fmt.Fprintf(env.Stderr, "tnt box ssh: %v\n", err)
+			return ExitError
+		}
+		fmt.Fprintf(env.Stderr, "tnt box ssh: the remote forward is ready: %s\n", forward.describe())
+	}
+
+	// The variables the session is given. They have to be sent before
+	// the session starts: the box's command is started with them.
+	for _, pair := range opts.env {
+		name, value, _ := strings.Cut(pair, "=")
+		if err := session.Setenv(name, value); err != nil {
+			fmt.Fprintf(env.Stderr, "tnt box ssh: the variable %q was refused: %v\n", name, err)
+			return ExitError
+		}
+	}
+
 	// A command is run without a terminal: its output is what it says,
 	// not what a terminal would make of it. A session with no command
-	// is a person at a keyboard, and a person gets a terminal.
-	if opts.command == "" {
-		name, rows, cols, ok := localTerminal(env.Stdin)
-		if ok {
-			modes := gossh.TerminalModes{gossh.ECHO: 1, gossh.TTY_OP_ISPEED: 14400}
-			if err := session.RequestPty(name, rows, cols, modes); err != nil {
-				fmt.Fprintf(env.Stderr, "tnt box ssh: the terminal was refused: %v\n", err)
-				return ExitError
-			}
+	// is a person at a keyboard, and a person gets a terminal — when
+	// there is one here to give.
+	//
+	// A command that asks for a terminal gets one whether or not there
+	// is one here: that is what asking for one means.
+	name, rows, cols, hasTerminal := localTerminal(env.Stdin)
+	if opts.tty || (opts.command == "" && hasTerminal) {
+		if !hasTerminal {
+			// There is no terminal here to copy the size from, so
+			// the size is one that fits: the same one Coder uses.
+			name, rows, cols = "xterm-256color", 128, 128
 		}
+		modes := gossh.TerminalModes{gossh.ECHO: 1, gossh.TTY_OP_ISPEED: 14400}
+		if err := session.RequestPty(name, rows, cols, modes); err != nil {
+			fmt.Fprintf(env.Stderr, "tnt box ssh: the terminal was refused: %v\n", err)
+			return ExitError
+		}
+	}
+	if opts.command == "" {
 		err = session.Shell()
 	} else {
 		err = session.Start(opts.command)

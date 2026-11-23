@@ -174,6 +174,11 @@ func (m *Manager) AgentSocket(ctx context.Context, name string) (net.Listener, s
 	var lastErr error
 	for _, inBox := range agentPaths {
 		onDisk := filepath.Join(b.rootfs, filepath.FromSlash(strings.TrimPrefix(inBox, "/")))
+		if socketTooLong(onDisk) {
+			lastErr = fmt.Errorf("the agent's socket in the box %q has too long a path: %d characters, and a socket's path holds %d",
+				name, len(onDisk), maxSocketPath)
+			continue
+		}
 		if err := os.MkdirAll(filepath.Dir(onDisk), 0o700); err != nil {
 			lastErr = fmt.Errorf("make the agent's directory in the box %q: %w", name, err)
 			continue

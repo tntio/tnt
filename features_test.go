@@ -899,6 +899,9 @@ type scenarioState struct {
 	// agentSocket is the ssh agent the scenario made, if it asked for
 	// one. It is closed when the scenario is over.
 	agentSocket net.Listener
+	// localService is the service the scenario opened on this machine,
+	// if it asked for one. It is closed when the scenario is over.
+	localService net.Listener
 	// stopGateway stops the real gateway. It is separate from stop,
 	// because a scenario may have both a gateway and a command running.
 	stopGateway func()
@@ -1498,6 +1501,41 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 				<-ctx.Done()
 				ln.Close()
 				os.Unsetenv("SSH_AUTH_SOCK")
+			}()
+
+			return ctx, nil
+		})
+
+		sc.Step(`^我在 (\d+) 上开一个本地服务$`, func(ctx context.Context, port string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+			if err != nil {
+				return ctx, fmt.Errorf("listen for the local service: %v", err)
+			}
+
+			// The service says back what it is given: the scenario
+			// wants to see that the bytes travelled the whole way.
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						defer conn.Close()
+						_, _ = io.Copy(conn, conn)
+					}()
+				}
+			}()
+
+			st.mu.Lock()
+			st.localService = ln
+			st.mu.Unlock()
+
+			go func() {
+				<-ctx.Done()
+				ln.Close()
 			}()
 
 			return ctx, nil

@@ -76,6 +76,9 @@ type Server struct {
 
 	conns chan Conn
 
+	// forwards holds the listeners the clients asked for.
+	forwards *forwarder
+
 	mu     sync.Mutex
 	closed bool
 	done   chan struct{}
@@ -87,10 +90,11 @@ type Server struct {
 // which is enough to talk to a client that does not check it.
 func New(sb sandbox.Sandbox, hostKey gossh.Signer) *Server {
 	return &Server{
-		Sandbox: sb,
-		HostKey: hostKey,
-		conns:   make(chan Conn, 16),
-		done:    make(chan struct{}),
+		Sandbox:  sb,
+		HostKey:  hostKey,
+		conns:    make(chan Conn, 16),
+		forwards: newForwarder(),
+		done:     make(chan struct{}),
 	}
 }
 
@@ -155,6 +159,15 @@ func (s *Server) Serve(ctx context.Context) error {
 			// sftp is a program, not a daemon: it runs inside the
 			// box, so the files are the box's own.
 			"sftp": s.sftp,
+		},
+		RequestHandlers: map[string]ssh.RequestHandler{
+			// The client wants a port on the far side: the machine
+			// listens, and every connection that comes to it is
+			// carried back over this connection.
+			"tcpip-forward":                          s.handleTCPIPForward,
+			"cancel-tcpip-forward":                   s.handleCancelForward,
+			"streamlocal-forward@openssh.com":        s.handleStreamLocalForward,
+			"cancel-streamlocal-forward@openssh.com": s.handleCancelForward,
 		},
 	}
 	if s.HostKey != nil {

@@ -342,8 +342,8 @@ tnt box connections <box>         Show who is connected to a sandbox right now.
 tnt box port-forward <box> [L:]R   Forward a local port to a port inside the box.
 tnt box ssh <box> [--stdio] [-- c] Run a command in a box, over SSH. The box
                                     needs no sshd of its own. --forward,
-                                    --agent, --user and --sftp are there
-                                    too.
+                                    --remote-forward, --agent, --user
+                                    and --sftp are there too.
 tnt fleet create <name>            Create a fleet. --idle-minutes <n> says
                                     how long its boxes may sit idle;
                                     --cpus and --memory-mib say how big
@@ -1653,6 +1653,41 @@ $ sftp -o ProxyCommand="tnt box ssh --stdio %h" web.tnthub
 The rootfs has to have `sftp-server` in it; a box that has not is told so
 rather than served an empty directory.
 
+**The way out is the other way round.** `--remote-forward` asks the machine
+to listen, and everything that comes to that listener travels back over the
+SSH connection to your own machine:
+
+```
+$ tnt box ssh web --remote-forward 8080:127.0.0.1:3000
+```
+
+The machine's log says where it is listening, and a program inside the box
+that connects to that address reaches the service on your own machine. The
+port is on the machine that carries the box — the box is a container with a
+network of its own, and the machine's loopback is not the box's — so the
+machine's address is the one to use, not `localhost` inside the box. The
+port is the machine's, too: two boxes on one machine cannot take the same
+one.
+
+Only the box's own connections are served: the machine carries many boxes,
+and a box that could reach another box's way out would be reaching into
+another project.
+
+The same thing with a socket: `--remote-forward /run/app.sock:/tmp/app.sock`
+makes a socket in the **box's own filesystem**, so a program inside the box
+reaches it at `/run/app.sock`.
+
+**A command can ask for a terminal, and for variables.**
+
+```
+$ tnt box ssh web --tty -- less        # a command that wants a terminal
+$ tnt box ssh web --env FOO=bar -- env # a variable for the command
+```
+
+A command runs without a terminal by default — its output is what it says,
+not what a terminal would make of it — and `--tty` asks for one anyway. The
+variables are the session's: they are set before the command starts.
+
 **The way in is a publish, like any other.** It is a publish of kind
 `shell` rather than `port`: the session runs in the box, and there is no
 port of it to name.
@@ -1718,7 +1753,8 @@ field, and the machine's own path to it is longer than the path inside the
 box. A box whose directory is so long that the machine's path does not fit
 gets a shorter one (`/a.sock` instead of `/run/tnt/agent.sock`); a box whose
 directory is longer still gets no agent, and the session says so in the
-machine's log.
+machine's log. A forwarded socket (`--remote-forward` with a path on each
+side) has the same limit, and says so too.
 
 ## ⚠️ Provisional: the wire protocols
 
@@ -1853,9 +1889,12 @@ Flags of one command (`tnt box ssh` only):
 | `--stdio` | The bytes are piped straight through: the system's own `ssh` does the talking |
 | `--print-config` | Print the ssh configuration that puts the ordinary `ssh` into a box |
 | `--forward [LOCAL:]PORT` | Forward a local port to a port inside the box |
+| `--remote-forward PORT:ADDRESS:PORT` | The machine listens on `PORT`, and what comes to it goes to `ADDRESS:PORT` here |
 | `--agent` | Let the client's own ssh agent into the box |
 | `--user <name>` | The user the session runs as inside the box |
 | `--sftp` | The session is the sftp subsystem |
+| `--tty` | Give the session a terminal, even when it runs a command |
+| `--env <NAME=VALUE>` | A variable for the session; may be given more than once |
 
 There is no `--local` / `--remote` switch any more: the client always talks
 to a server, and the flags say *which* one. Without them it starts the

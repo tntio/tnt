@@ -119,6 +119,33 @@ type Sandbox interface {
 	// is the one *inside* the box — the machine's path is not of use to
 	// anything that runs in the box.
 	AgentSocket(ctx context.Context, box string) (net.Listener, string, error)
+
+	// Socket makes a unix socket inside a box, at the path that was
+	// asked for.
+	//
+	// The socket is in the box's own rootfs, so the box reaches it at
+	// the path the caller gave: the machine's own path to it is longer,
+	// and nothing that runs in the box can see that one.
+	Socket(ctx context.Context, box string, path string) (net.Listener, error)
+
+	// Network says what the machine and a box look like to each other.
+	//
+	// The box has an address of its own on the machine's network, and
+	// the machine has an address the box reaches it at. A port that is
+	// forwarded *to* a box is the box's own address; a port that is
+	// forwarded *from* a box is the machine's.
+	Network(ctx context.Context, box string) (*Network, error)
+}
+
+// Network is what the machine and a box look like to each other.
+//
+// It is the network the machine's boxes live on: the box's own address
+// on it, and the address the box reaches the machine at.
+type Network struct {
+	// Box is the box's own address on the machine's network.
+	Box string
+	// Host is the address the box reaches the machine at.
+	Host string
 }
 
 // ErrNoProgram says the box has no program by that name.

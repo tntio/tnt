@@ -254,9 +254,15 @@ Flags:
   --print-config        print the ssh configuration that puts the ordinary
                         ssh into a box
   --forward [LOCAL:]PORT   forward a local port to a port inside the box
+  --remote-forward PORT:ADDRESS:PORT
+                        the machine listens on PORT, and what comes to it
+                        goes to ADDRESS:PORT here
   --agent               let the client's ssh agent into the box
   --user NAME           the user the session runs as inside the box
   --sftp                the session is the sftp subsystem
+  --tty                 give the session a terminal, even for a command
+  --env NAME=VALUE      a variable for the session; may be given more than
+                        once, and may carry several, separated by commas
 
 With --stdio the bytes go straight through, so the ordinary ssh can be
 used. Put this in ~/.ssh/config:

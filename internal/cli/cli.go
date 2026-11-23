@@ -180,6 +180,16 @@ type globals struct {
 	// sftp says the session is the sftp subsystem.
 	sftp    bool
 	sftpSet bool
+	// remoteForwards are the ports that are forwarded from the box.
+	remoteForwards   []string
+	remoteForwardSet bool
+	// tty says the session is given a terminal even when it runs a
+	// command.
+	tty    bool
+	ttySet bool
+	// env are the variables the session is given.
+	env    []string
+	envSet bool
 
 	rest    []string
 	unknown []string
@@ -315,6 +325,23 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 		case "--sftp":
 			g.sftp = true
 			g.sftpSet = true
+		case "--remote-forward":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			g.remoteForwards = append(g.remoteForwards, v)
+			g.remoteForwardSet = true
+		case "--tty":
+			g.tty = true
+			g.ttySet = true
+		case "--env":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			g.env = append(g.env, v)
+			g.envSet = true
 		case "--sandbox":
 			v, err := needValue()
 			if err != nil {
@@ -544,6 +571,9 @@ func foreignFlag(g *globals, group string, rest []string) string {
 		{g.agentSet, "--agent"},
 		{g.userSet, "--user"},
 		{g.sftpSet, "--sftp"},
+		{g.remoteForwardSet, "--remote-forward"},
+		{g.ttySet, "--tty"},
+		{g.envSet, "--env"},
 	} {
 		if f.given {
 			return f.name

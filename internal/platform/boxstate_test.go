@@ -82,6 +82,20 @@ func (s *countingSandbox) AgentSocket(context.Context, string) (net.Listener, st
 	return nil, "", fmt.Errorf("the stand-in has no socket to give")
 }
 
+// Socket makes a unix socket in the box.
+//
+// The stand-in has no box to put a socket in.
+func (s *countingSandbox) Socket(context.Context, string, string) (net.Listener, error) {
+	return nil, fmt.Errorf("the stand-in has no socket to give")
+}
+
+// Network says what the machine and the box look like to each other.
+//
+// The stand-in has no network of its own: both are on the loopback.
+func (s *countingSandbox) Network(context.Context, string) (*sandbox.Network, error) {
+	return &sandbox.Network{Box: "127.0.0.1", Host: "127.0.0.1"}, nil
+}
+
 // Running says what the machine has running: the boxes it started and
 // that it has not stopped.
 func (s *countingSandbox) Running(context.Context) ([]string, error) {
@@ -198,6 +212,16 @@ func (brokenSandbox) Program(context.Context, string, string) (string, error) {
 // AgentSocket fails: the box does not come up, so it has nothing.
 func (brokenSandbox) AgentSocket(context.Context, string) (net.Listener, string, error) {
 	return nil, "", fmt.Errorf("the box cannot boot: this init gives up")
+}
+
+// Socket fails: the box does not come up, so it has nothing.
+func (brokenSandbox) Socket(context.Context, string, string) (net.Listener, error) {
+	return nil, fmt.Errorf("the box cannot boot: this init gives up")
+}
+
+// Network fails: the box does not come up, so it has nothing.
+func (brokenSandbox) Network(context.Context, string) (*sandbox.Network, error) {
+	return nil, fmt.Errorf("the box cannot boot: this init gives up")
 }
 
 // Running says what the machine has running: nothing, because the box
