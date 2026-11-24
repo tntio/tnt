@@ -1058,6 +1058,11 @@ machine connects to that address. Nothing is forwarded, no host port is
 spent, and a port becomes reachable the moment a client asks for it: the
 box does not change when another port of it is wanted.
 
+A forwarded port goes one step further: the box is the one that dials, from
+inside its own network. That is what reaches a service that listens only on
+`127.0.0.1` inside the box — the machine cannot reach that from out here,
+because the box's loopback is the box's own.
+
 **Every box has a network of its own.** The machine makes one network per
 box and puts the box on it. Two boxes on this machine are then never
 neighbours: one of them cannot reach the other, and it cannot take the
@@ -1674,10 +1679,21 @@ $ tnt box ssh web --forward 8080:80
 $ curl http://127.0.0.1:8080/
 ```
 
-The port is a port *of the box*: the machine dials the box's own address for
-it, the same way it does for a published port. A service that listens only on
-`127.0.0.1` inside the box is therefore not reachable this way — the same
-limit `tnt box port-forward` has.
+The port is a port *of the box*: the box is the one that connects to it, and
+the address the client wrote is the box's own — the client's `127.0.0.1` is
+the box's `127.0.0.1`, not the machine's. A service that listens only on
+`127.0.0.1` inside the box is reached this way; the machine cannot reach it
+any other way, because the box has a network of its own and its loopback is
+its own.
+
+It is Coder's shape and Kubernetes' shape: the far side is the one that
+dials. A name is the box's to resolve, too — the machine's own resolver is
+not reachable from inside the box, and the box's own names are the box's
+business.
+
+```
+$ ssh -L 8080:127.0.0.1:3000 web.tnthub     # the same, with the ordinary ssh
+```
 
 **The client's ssh agent can go in.** With `--agent` the box is given a
 socket that leads to the client's own agent:

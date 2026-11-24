@@ -34,6 +34,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -994,6 +995,10 @@ type scenarioState struct {
 	// node runs its boxes in. The scenario holds on to it, because a
 	// box's network is the machine's own business and there is no other
 	// way to look at it.
+	//
+	// It is an interface and not the stand-in itself: a nil stand-in
+	// inside an interface is not a nil interface, and the machine would
+	// take it for a machine that runs boxes.
 	sandbox sandbox.Sandbox
 	// agentSocket is the ssh agent the scenario made, if it asked for
 	// one. It is closed when the scenario is over.
@@ -1001,6 +1006,9 @@ type scenarioState struct {
 	// localService is the service the scenario opened on this machine,
 	// if it asked for one. It is closed when the scenario is over.
 	localService net.Listener
+	// boxService is the service the scenario opened inside a box, if it
+	// asked for one. It is closed when the scenario is over.
+	boxService net.Listener
 	// stopGateway stops the real gateway. It is separate from stop,
 	// because a scenario may have both a gateway and a command running.
 	stopGateway func()
@@ -1698,6 +1706,40 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 			st.mu.Lock()
 			st.localService = ln
+			st.mu.Unlock()
+
+			go func() {
+				<-ctx.Done()
+				ln.Close()
+			}()
+
+			return ctx, nil
+		})
+
+		// 一个箱子里的服务，只听箱子的 127.0.0.1：机器从外面是够不着
+		// 它的 —— 箱子有自己的网络，它的 loopback 是它自己的。
+		sc.Step(`^我在箱子的 (\d+) 端口开一个只听 127\.0\.0\.1 的服务$`, func(ctx context.Context, port string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			st.mu.Lock()
+			stand, ok := st.sandbox.(*sandbox.Stub)
+			st.mu.Unlock()
+			if !ok || stand == nil {
+				return ctx, fmt.Errorf("there is no machine running")
+			}
+
+			number, err := strconv.Atoi(port)
+			if err != nil {
+				return ctx, fmt.Errorf("%q is not a port: %v", port, err)
+			}
+
+			ln, err := stand.Loopback(number)
+			if err != nil {
+				return ctx, fmt.Errorf("open the box's own service: %v", err)
+			}
+
+			st.mu.Lock()
+			st.boxService = ln
 			st.mu.Unlock()
 
 			go func() {

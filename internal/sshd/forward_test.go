@@ -14,9 +14,12 @@ import (
 
 // TestServer_AForwardedPortGoesIntoTheBox is the forwarded port.
 //
-// The client asked for a port from where it sits. The machine dials the
-// *box's* own address for it — the same address a published port is
-// reached at — and not the machine's.
+// The client asked for a port from where it sits. The box is the one that
+// connects: the address the client wrote is the box's own — the client's
+// 127.0.0.1 is the box's 127.0.0.1, and not the machine's.
+//
+// It is Coder's shape and Kubernetes' shape: the far side is the one that
+// dials.
 func TestServer_AForwardedPortGoesIntoTheBox(t *testing.T) {
 	// A listener that stands for the box's own port.
 	box, err := net.Listen("tcp", "127.0.0.1:0")
@@ -55,10 +58,16 @@ func TestServer_AForwardedPortGoesIntoTheBox(t *testing.T) {
 		t.Errorf("the port said %q, want the box's own answer", got)
 	}
 
-	// The machine asked the box where the port is, and it asked for the
-	// port the client wanted.
+	// The machine asked the box to connect, and it asked for the port the
+	// client wanted.
 	if got := sb.runPort(); got != 80 {
 		t.Errorf("the machine looked for port %d, want 80", got)
+	}
+
+	// And it asked for the address the client wrote: the client's
+	// 127.0.0.1 is the box's 127.0.0.1, and not the machine's.
+	if got := sb.dialHost(); got != "127.0.0.1" {
+		t.Errorf("the machine asked the box to connect to %q, want the 127.0.0.1 the client wrote", got)
 	}
 }
 

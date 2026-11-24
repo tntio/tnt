@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -167,6 +169,58 @@ func TestPodman_TheNameIsTakenByABoxThatIsUp(t *testing.T) {
 	}
 }
 
+// TestPodman_TheBoxIsDialedFromInside is the forwarded port.
+//
+// The box has a network of its own, and what is on its loopback is not on
+// the machine's. So the machine asks the runtime where the box's process
+// is, and goes into that process's network namespace to connect from
+// there.
+//
+// It is Coder's shape and Kubernetes' shape: the far side is the one that
+// dials.
+func TestPodman_TheBoxIsDialedFromInside(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
+	// The connection cannot be made here: there is no container and no
+	// namespace. What is checked is that the machine went looking for the
+	// box's process — that is how it gets into the box's network.
+	if _, err := manager.Dial(context.Background(), "web", "127.0.0.1", 8080); err == nil {
+		t.Fatal("the connection was made, want it to fail: there is no box here")
+	}
+
+	if !fake.askedForTheProcess() {
+		t.Errorf("the machine did not ask the runtime for the box's process: %v", fake.calls)
+	}
+}
+
+// TestPodman_ANameIsTheBoxsToResolve is the name.
+//
+// The machine's own resolver is not reachable from inside the box, and the
+// box's own names are the box's business. So the box is asked what a name
+// means, and the machine uses the answer.
+func TestPodman_ANameIsTheBoxsToResolve(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
+	asked := ""
+	manager.execRunner = func(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) error {
+		asked = strings.Join(argv, " ")
+		fmt.Fprintln(stdout, "10.89.1.7    myapp")
+		return nil
+	}
+
+	// The connection still cannot be made — there is no namespace here —
+	// but the name was the box's to say.
+	if _, err := manager.Dial(context.Background(), "web", "myapp", 8080); err == nil {
+		t.Fatal("the connection was made, want it to fail: there is no box here")
+	}
+
+	if !strings.Contains(asked, "getent hosts myapp") {
+		t.Errorf("the machine asked the box %q, want it to ask what the name means", asked)
+	}
+}
+
 // TestPodman_TheNetworkGoesWithTheBox is the machine keeping nothing.
 //
 // A box that is deleted is not a box, and the network it was on goes
@@ -260,6 +314,8 @@ type fakePodman struct {
 	// taken says the runtime refuses to make the container: the name is
 	// held by one that is already up. It is what a race looks like.
 	taken bool
+	// pids holds the process of each container, by name.
+	pids map[string]int
 	// containers holds the containers the runtime has, by name: true
 	// when the container is running, false when it is there but has
 	// fallen over.
@@ -362,6 +418,11 @@ func (f *fakePodman) run(ctx context.Context, args ...string) ([]byte, error) {
 		}
 		if strings.Contains(format, "ExitCode") {
 			return []byte("1"), nil
+		}
+		if strings.Contains(format, "State.Pid") {
+			// The box's process: the machine goes into its network
+			// namespace to reach what the box serves.
+			return []byte(strconv.Itoa(f.pidOf(args[1]))), nil
 		}
 		if strings.Contains(format, "Gateway") {
 			// The box's own address, and the address the box
@@ -548,6 +609,41 @@ func (f *fakePodman) address(container, format string) string {
 		return ""
 	}
 	return network.ip
+}
+
+// askedForTheProcess says whether the machine asked the runtime where the
+// box's process is.
+//
+// It is how the machine gets into the box's network: the process is in
+// the namespace the box's own services are in.
+func (f *fakePodman) askedForTheProcess() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	for _, call := range f.calls {
+		for _, arg := range call {
+			if arg == "{{.State.Pid}}" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// pidOf is the process of a container.
+// The stand-in has no processes: every container has one of its own, and
+// it is not a real one. The machine only asks for it to know which
+// network namespace to enter.
+func (f *fakePodman) pidOf(container string) int {
+	if f.pids == nil {
+		f.pids = map[string]int{}
+	}
+	if pid, ok := f.pids[container]; ok {
+		return pid
+	}
+	pid := 1000 + len(f.pids)
+	f.pids[container] = pid
+	return pid
 }
 
 // boxOf is the box a container is: the label it carries says.

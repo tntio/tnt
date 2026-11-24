@@ -23,8 +23,19 @@ import (
 // would be a lie the reader cannot check.
 type Stub struct {
 	mu sync.Mutex
-	// listeners holds the box's listeners, by box and by port.
+	// listeners holds the box's listeners, by box and by port: the ones
+	// the machine reaches the box at.
 	listeners map[string]map[int]net.Listener
+	// loopbacks holds the box's own listeners, by box and by port: the
+	// ones on the box's loopback, which only a connection made from
+	// inside the box reaches.
+	loopbacks map[string]map[int]net.Listener
+	// services holds the services a scenario put on the box's own
+	// loopback, by port.
+	//
+	// They are not by box: the stand-in is one box, and a scenario that
+	// wants a service in a box wants it in the box there is.
+	services map[int]net.Listener
 	// running holds the boxes that are up: the stand-in has no
 	// container, so "running" is "it was started and not stopped".
 	running map[string]bool
@@ -38,6 +49,8 @@ type Stub struct {
 func NewStub() *Stub {
 	return &Stub{
 		listeners: map[string]map[int]net.Listener{},
+		loopbacks: map[string]map[int]net.Listener{},
+		services:  map[int]net.Listener{},
 		running:   map[string]bool{},
 		networks:  map[string]bool{},
 	}
@@ -61,6 +74,11 @@ func (s *Stub) Running(_ context.Context) ([]string, error) {
 // answers. The listener binds a loopback port of its own — the box's port
 // is what the client asks for, not what the machine happens to be able to
 // bind.
+//
+// This is the machine's way in: the address is the one the machine dials
+// to reach the box. It is not the box's own loopback — a service that
+// listens on the box's 127.0.0.1 is not reachable this way, and that is
+// what Dial is for.
 func (s *Stub) Ensure(_ context.Context, name string, port int) (string, error) {
 	if err := checkPort(port); err != nil {
 		return "", err
@@ -95,6 +113,91 @@ func (s *Stub) Ensure(_ context.Context, name string, port int) (string, error) 
 	go serve(ln, name, port)
 	s.listeners[name][port] = ln
 	return ln.Addr().String(), nil
+}
+
+// Dial opens a connection to a port of the box, from inside the box.
+//
+// The stand-in has no network of its own, and it says so by keeping two
+// sets of listeners: the ones the machine reaches the box at, and the
+// ones on the box's own loopback. Only a connection made from inside the
+// box reaches the second set — which is the whole point of the shape.
+//
+// It is what most of the services in a box look like: they listen on the
+// box's own 127.0.0.1, and nowhere else.
+func (s *Stub) Dial(_ context.Context, name string, _ string, port int) (net.Conn, error) {
+	if err := checkPort(port); err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.loopbacks == nil {
+		s.loopbacks = map[string]map[int]net.Listener{}
+	}
+	if s.running == nil {
+		s.running = map[string]bool{}
+	}
+	if s.networks == nil {
+		s.networks = map[string]bool{}
+	}
+	s.running[name] = true
+	s.networks[name] = true
+	if s.loopbacks[name] == nil {
+		s.loopbacks[name] = map[int]net.Listener{}
+	}
+
+	// The service the scenario put on the box's own loopback, if it put
+	// one there.
+	if ln, ok := s.services[port]; ok {
+		return net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	}
+
+	ln, ok := s.loopbacks[name][port]
+	if !ok {
+		// The box's own port answers the way the box does.
+		var err error
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, fmt.Errorf("listen for the box: %w", err)
+		}
+		go serve(ln, name, port)
+		s.loopbacks[name][port] = ln
+	}
+
+	return net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+}
+
+// Loopback puts a service on the box's own loopback, at a port.
+//
+// The machine cannot reach it from outside: only a connection made from
+// inside the box can. It is what a service in a box looks like — most of
+// them listen on the box's own 127.0.0.1, and nowhere else.
+//
+// The service says back what it is given: the scenario wants to see that
+// the bytes travelled the whole way.
+func (s *Stub) Loopback(port int) (net.Listener, error) {
+	if err := checkPort(port); err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.services == nil {
+		s.services = map[int]net.Listener{}
+	}
+	if ln, ok := s.services[port]; ok {
+		return ln, nil
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("listen for the box's own service: %w", err)
+	}
+	go mirror(ln)
+	s.services[port] = ln
+	return ln, nil
 }
 
 // Start says the box is up.
@@ -381,6 +484,20 @@ func echo(conn net.Conn) {
 		if err != nil {
 			return
 		}
+	}
+}
+
+// mirror serves a listener that says back what it is given.
+//
+// It is the box's own service: the scenario wants to see that the bytes
+// travelled the whole way.
+func mirror(ln net.Listener) {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go echo(conn)
 	}
 }
 

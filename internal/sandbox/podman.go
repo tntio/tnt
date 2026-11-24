@@ -25,6 +25,12 @@ const DefaultBinary = "podman"
 // not be run for each of them.
 const livenessTTL = 2 * time.Second
 
+// dialTimeout is how long the machine waits for the box to answer.
+//
+// The connection is made from inside the box, and the box is a machine:
+// it may be busy, and the person waiting is a person.
+const dialTimeout = 5 * time.Second
+
 // stopGrace is how long a box is given to stop before it is killed.
 //
 // A box is a machine, and a machine is asked to stop before it is
@@ -119,6 +125,13 @@ type box struct {
 	ip string
 	// seen is when the runtime was last asked.
 	seen time.Time
+	// pid is the container's process, as the runtime last said.
+	pid int
+	// netns is the network namespace that process was in.
+	//
+	// It goes with the process: it is what tells one process from
+	// another, and a process that is gone has no namespace.
+	netns string
 }
 
 // New returns a sandbox that runs boxes in podman containers.
@@ -232,6 +245,9 @@ func (m *Manager) Refresh(name string) {
 
 	b.running = false
 	b.seen = time.Time{}
+	// The container was restarted: it is another process now, and the one
+	// the machine remembered is not this one's.
+	b.pid, b.netns = 0, ""
 }
 
 // Remove stops the box and takes its files away.
@@ -528,6 +544,10 @@ func (m *Manager) ensureContainer(ctx context.Context, b *box) error {
 		}
 	}
 
+	// A new container is a new process: the one the machine remembered is
+	// not this one's.
+	b.pid, b.netns = 0, ""
+
 	// The box's network is made before the container is run: the
 	// container is put on it, and it has to be there first.
 	if err := m.ensureNetwork(ctx, b); err != nil {
@@ -757,6 +777,133 @@ func (m *Manager) rootless(ctx context.Context) (bool, error) {
 }
 
 // podman runs a podman subcommand and returns what it said.
+// Dial opens a connection to a port of the box, from inside the box.
+//
+// The address is the one the client asked for, and it is resolved and
+// connected from inside the box: the client's "127.0.0.1" is the box's
+// 127.0.0.1, not the machine's.
+//
+// The connection is made in the box's own network namespace, which is
+// where its loopback is. The machine's way in — the address Ensure
+// returns — reaches the box's network, and not the box's loopback: a
+// service that listens on 127.0.0.1 inside the box is invisible from out
+// there. That is why the connection is made from in there.
+//
+// It is Coder's shape and Kubernetes' shape: the far side is the one that
+// dials.
+func (m *Manager) Dial(ctx context.Context, name string, host string, port int) (net.Conn, error) {
+	if err := checkPort(port); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(host) == "" {
+		host = "127.0.0.1"
+	}
+
+	b := m.boxFor(name)
+
+	b.mu.Lock()
+	if err := m.startLocked(ctx, b, name); err != nil {
+		b.mu.Unlock()
+		return nil, err
+	}
+	b.mu.Unlock()
+
+	// A name is the box's to resolve: the machine's own resolver is not
+	// reachable from inside the box, and the box's own names are the
+	// box's business.
+	if !isAddress(host) {
+		resolved, err := m.resolve(ctx, b, host)
+		if err != nil {
+			return nil, err
+		}
+		host = resolved
+	}
+
+	path, err := m.namespace(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+
+	return dialInNamespace(path, net.JoinHostPort(host, strconv.Itoa(port)), dialTimeout)
+}
+
+// namespace is the path of the box's network namespace.
+//
+// The container's process is the way in: the namespace it is in is the
+// box's own, and the box's loopback is in it.
+func (m *Manager) namespace(ctx context.Context, b *box) (string, error) {
+	pid, err := m.pid(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("/proc/%d/ns/net", pid), nil
+}
+
+// pid is the container's process, as the runtime last said.
+//
+// The runtime is not asked for it every time: a tunnel opens a connection
+// every now and then, and the runtime must not be run for each of them.
+// The namespace the process was in is remembered with it, so a process
+// that is gone — or one that the machine has taken for another — is
+// noticed and the runtime is asked again.
+func (m *Manager) pid(ctx context.Context, b *box) (int, error) {
+	b.mu.Lock()
+	pid, netns := b.pid, b.netns
+	b.mu.Unlock()
+
+	if pid > 0 {
+		if current, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/net", pid)); err == nil && current == netns {
+			return pid, nil
+		}
+	}
+
+	out, err := m.podman(ctx, "inspect", b.name, "--format", "{{.State.Pid}}")
+	if err != nil {
+		return 0, fmt.Errorf("the box %q does not say what its process is: %w: %s", b.name, err, strings.TrimSpace(string(out)))
+	}
+	pid, err = strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil || pid <= 0 {
+		return 0, fmt.Errorf("the box %q says its process is %q", b.name, strings.TrimSpace(string(out)))
+	}
+
+	// The namespace goes with it: it is what tells one process from
+	// another, and a process that is gone has no namespace.
+	netns, _ = os.Readlink(fmt.Sprintf("/proc/%d/ns/net", pid))
+
+	b.mu.Lock()
+	b.pid, b.netns = pid, netns
+	b.mu.Unlock()
+
+	return pid, nil
+}
+
+// resolve asks the box what a name means.
+//
+// The box's own resolver answers: the machine's resolver is not reachable
+// from inside the box, and a name the box knows is the box's business.
+func (m *Manager) resolve(ctx context.Context, b *box, host string) (string, error) {
+	out, err := m.capture(ctx, b, "getent", "hosts", host)
+	if err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) > 0 && isAddress(fields[0]) {
+				return fields[0], nil
+			}
+		}
+	}
+
+	return "", fmt.Errorf("the box %q does not know %q", b.name, host)
+}
+
+// isAddress says whether a word is an address, and not a name.
+//
+// It is what tells "127.0.0.1" from "localhost": the first is an address
+// and is used as it is; the second is a name, and the box is the one that
+// says what it means.
+func isAddress(host string) bool {
+	return net.ParseIP(host) != nil
+}
+
 func (m *Manager) podman(ctx context.Context, args ...string) ([]byte, error) {
 	if m.runner != nil {
 		return m.runner(ctx, args...)

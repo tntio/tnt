@@ -46,6 +46,13 @@ func (s *countingSandbox) Ensure(context.Context, string, int) (string, error) {
 	return "127.0.0.1:1", nil
 }
 
+// Dial opens a connection to a port of the box, from inside the box.
+//
+// The stand-in has nothing to connect to.
+func (s *countingSandbox) Dial(context.Context, string, string, int) (net.Conn, error) {
+	return nil, fmt.Errorf("the box has no port")
+}
+
 func (s *countingSandbox) Refresh(string) {}
 
 func (s *countingSandbox) Remove(context.Context, string) error { return nil }
@@ -189,6 +196,11 @@ func (brokenSandbox) Start(context.Context, string) error {
 // Ensure fails: the box does not come up.
 func (brokenSandbox) Ensure(context.Context, string, int) (string, error) {
 	return "", fmt.Errorf("the box cannot boot: this init gives up")
+}
+
+// Dial fails: the box does not come up.
+func (brokenSandbox) Dial(context.Context, string, string, int) (net.Conn, error) {
+	return nil, fmt.Errorf("the box cannot boot: this init gives up")
 }
 
 // Refresh forgets what the machine knows.

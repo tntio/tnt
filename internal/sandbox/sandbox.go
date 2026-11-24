@@ -58,6 +58,18 @@ type Sandbox interface {
 	// it has to be cheap once the box is up.
 	Ensure(ctx context.Context, box string, port int) (string, error)
 
+	// Dial opens a connection to a port of the box, from inside the box.
+	//
+	// The address is the one the client asked for, and it is resolved and
+	// connected from inside the box: the client's "127.0.0.1" is the box's
+	// 127.0.0.1, not the machine's. The machine cannot reach it any other
+	// way — the box has a network of its own, and what is on its loopback
+	// is not on the machine's.
+	//
+	// It is Coder's shape and Kubernetes' shape: the far side is the one
+	// that dials.
+	Dial(ctx context.Context, box string, host string, port int) (net.Conn, error)
+
 	// Start makes sure the box runs, without asking where it is.
 	//
 	// It is what the platform asks for when a box is made: a new box is

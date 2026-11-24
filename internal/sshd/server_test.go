@@ -194,6 +194,8 @@ type recordingSandbox struct {
 	address string
 	// port is the port the machine last looked for.
 	port int
+	// host is the address the machine last asked the box to connect to.
+	host string
 	// agent is the path, inside the box, of the client's ssh agent.
 	agent string
 	// network is what the machine and the box look like to each other.
@@ -215,6 +217,30 @@ func (s *recordingSandbox) Ensure(_ context.Context, _ string, port int) (string
 		return "127.0.0.1:1", nil
 	}
 	return address, nil
+}
+
+// Dial opens a connection to a port of the box, from inside the box.
+//
+// The stand-in is the box: it connects to the address it was given, and
+// it remembers what it was asked for.
+func (s *recordingSandbox) Dial(_ context.Context, _ string, host string, port int) (net.Conn, error) {
+	s.mu.Lock()
+	s.host = host
+	s.port = port
+	address := s.address
+	s.mu.Unlock()
+
+	if address == "" {
+		return nil, fmt.Errorf("the box has no port %d", port)
+	}
+	return net.DialTimeout("tcp", address, 2*time.Second)
+}
+
+// dialHost is the address the machine last asked the box to connect to.
+func (s *recordingSandbox) dialHost() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.host
 }
 
 func (s *recordingSandbox) Start(context.Context, string) error { return nil }

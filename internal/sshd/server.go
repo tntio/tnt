@@ -307,12 +307,18 @@ func (s *Server) applyWindows(windows <-chan ssh.Window, out chan sandbox.Window
 
 // forward opens a channel into a port of the box.
 //
-// The target is a port *inside the box*: the box's own address, and
-// not the machine's. The client asked for a port from where it sits,
+// The target is a port *inside the box*: the address the client wrote,
+// and not the machine's. The client asked for a port from where it sits,
 // and inside the box that is what it means.
 //
-// The port has to be one the box is serving: the machine dials the
-// box's own address, the same way it does for a published port.
+// **The connection is made from inside the box.** The box has a network
+// of its own, and what is on its loopback is not on the machine's: a
+// service that listens on 127.0.0.1 inside the box is invisible from out
+// there, and most of the services in a box look like that. So the box is
+// the one that dials — the address the client wrote is the box's own.
+//
+// It is Coder's shape and Kubernetes' shape: the far side is the one that
+// dials.
 func (s *Server) forward(srv *ssh.Server, conn *gossh.ServerConn, newChan gossh.NewChannel, ctx ssh.Context) {
 	var data struct {
 		DestAddr   string
@@ -337,13 +343,7 @@ func (s *Server) forward(srv *ssh.Server, conn *gossh.ServerConn, newChan gossh.
 		return
 	}
 
-	address, err := s.Sandbox.Ensure(ctx, box, port)
-	if err != nil {
-		newChan.Reject(gossh.ConnectionFailed, err.Error())
-		return
-	}
-
-	local, err := net.DialTimeout("tcp", address, dialTimeout)
+	local, err := s.Sandbox.Dial(ctx, box, data.DestAddr, port)
 	if err != nil {
 		newChan.Reject(gossh.ConnectionFailed, err.Error())
 		return

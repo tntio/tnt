@@ -269,6 +269,13 @@ func (s *recordingSandbox) Ensure(context.Context, string, int) (string, error) 
 	return "127.0.0.1:1", nil
 }
 
+// Dial opens a connection to a port of the box, from inside the box.
+//
+// The stand-in has nothing to connect to.
+func (s *recordingSandbox) Dial(context.Context, string, string, int) (net.Conn, error) {
+	return nil, fmt.Errorf("the box has no port")
+}
+
 func (s *recordingSandbox) Start(context.Context, string) error { return nil }
 
 func (s *recordingSandbox) Refresh(string) {}
