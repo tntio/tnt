@@ -63,11 +63,16 @@
     那么 退出码应该是 1
     并且 错误输出应该包含 no box matches
 
+  # 主机密钥是不记的：它是机器的，一台机器上一把，箱子换了机器就是另一
+  # 把，记下来没有意义。既然不记，就不该每次连接都念一遍「Permanently
+  # added … to the list of known hosts」—— ssh 在 INFO 上说这句话，所以
+  # 配置里把它压到 ERROR。coder 的 ssh 配置也是这么做的。
   场景: 打印 ssh 配置
     当 我执行 "tnt box ssh --print-config"
     那么 退出码应该是 0
     并且 输出应该包含 ProxyCommand
     并且 输出应该包含 box ssh --stdio
+    并且 输出应该包含 LogLevel ERROR
 
   场景: 端口转发进箱子里
     假如 我有一个 project
