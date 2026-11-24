@@ -185,11 +185,11 @@ func New(ctx context.Context, opts Options) (*Manager, error) {
 	return m, nil
 }
 
-// Ensure makes sure the box runs and that its port can be reached.
+// Ensure makes sure the box runs.
 //
 // The address it returns is the box's own address on the box's own
-// network. Nothing is published and nothing is forwarded: the machine
-// dials the box directly.
+// network. Nothing is published and nothing is forwarded: the box is
+// reached on that address, and what is inside the box is Dial's business.
 func (m *Manager) Ensure(ctx context.Context, name string, port int) (string, error) {
 	if err := checkPort(port); err != nil {
 		return "", err

@@ -51,11 +51,12 @@ import (
 // be reachable: the sandbox makes the box runnable and says where to reach
 // it.
 type Sandbox interface {
-	// Ensure makes sure the box runs and that its port can be reached,
-	// and returns the address the machine dials to reach that port.
+	// Ensure makes sure the box runs and returns the address it has on
+	// its own network.
 	//
-	// It is called again for every connection that goes into the box, so
-	// it has to be cheap once the box is up.
+	// It is the box's address and not the machine's: the machine is not
+	// on the box's network. What a client reaches *inside* the box is
+	// Dial's business — the box is the one that goes there.
 	Ensure(ctx context.Context, box string, port int) (string, error)
 
 	// Dial opens a connection to a port of the box, from inside the box.

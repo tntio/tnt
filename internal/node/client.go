@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -411,14 +412,10 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 	// How long the box may sit idle is the platform's business: it is the
 	// one that decides when a box falls asleep. The machine is told what
 	// to do, not when.
-	resolver := func(ctx context.Context, refresh bool) (string, error) {
-		if refresh {
-			c.Sandbox.Refresh(msg.BoxID)
-		}
-		return c.Sandbox.Ensure(ctx, msg.BoxID, msg.Port)
-	}
-
-	if _, err := resolver(ctx, false); err != nil {
+	//
+	// The box is started first: a published port is a port of a box that
+	// is running.
+	if err := c.Sandbox.Start(ctx, msg.BoxID); err != nil {
 		c.logf("could not run the box %s: %v", msg.Box, err)
 		// The box could not be started. The platform is told, so the
 		// box's state says what happened and not only that it is not
@@ -428,12 +425,22 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 		return
 	}
 
+	// The connection into the box is made by the box: the port is a port
+	// of the box, and the box has a network of its own. A service that
+	// listens only on the box's loopback is not reachable from out here.
+	dialer := func(ctx context.Context, refresh bool) (net.Conn, error) {
+		if refresh {
+			c.Sandbox.Refresh(msg.BoxID)
+		}
+		return c.Sandbox.Dial(ctx, msg.BoxID, "127.0.0.1", msg.Port)
+	}
+
 	// The box is running: the platform is told, so it knows the box
 	// is awake.
 	c.ReportState(msg.BoxID, api.BoxStateRunning, "the box came up")
 	c.reportRunningNow()
 
-	if err := c.Publisher.Publish(ctx, msg.ID, msg.BoxID, msg.Port, resolver); err != nil {
+	if err := c.Publisher.Publish(ctx, msg.ID, msg.BoxID, msg.Port, dialer); err != nil {
 		c.logf("could not publish %s:%d: %v", msg.Box, msg.Port, err)
 		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
 		return

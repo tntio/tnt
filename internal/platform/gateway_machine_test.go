@@ -3,6 +3,8 @@ package platform
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
+	"net"
 	"testing"
 
 	"tnthub.com/tnt/internal/api"
@@ -99,13 +101,15 @@ func TestGateway_AMachinePublishesAnotherProjectsBox(t *testing.T) {
 		t.Fatalf("the box %s is not in the database", publish.Box)
 	}
 	publisher.SetNodeID(carried.Node)
-	resolver := func(ctx context.Context, refresh bool) (string, error) {
-		return stand.Ensure(ctx, "web", publish.Port)
+	// The connection into the box is made by the box: a box that was
+	// restarted has another address and the machine is asked again.
+	dialer := func(ctx context.Context, refresh bool) (net.Conn, error) {
+		return stand.Dial(ctx, "web", "127.0.0.1", publish.Port)
 	}
 
 	// The publish is accepted: the machine carries the box, and that is
 	// what says the machine may.
-	if err := publisher.Publish(ctx, publish.ID, publish.Box, publish.Port, resolver); err != nil {
+	if err := publisher.Publish(ctx, publish.ID, publish.Box, publish.Port, dialer); err != nil {
 		t.Fatalf("the gateway refused the machine's publish: %v", err)
 	}
 	t.Cleanup(publisher.Close)
@@ -178,13 +182,13 @@ func TestGateway_AStrangerDoesNotPublish(t *testing.T) {
 		t.Fatalf("the box %s is not in the database", publish.Box)
 	}
 	publisher.SetNodeID(carried.Node)
-	resolver := func(ctx context.Context, refresh bool) (string, error) {
-		return "127.0.0.1:22", nil
+	dialer := func(ctx context.Context, refresh bool) (net.Conn, error) {
+		return nil, fmt.Errorf("the stranger has no box")
 	}
 
 	// The publish is refused: the stranger is not a machine of the
 	// platform.
-	err = publisher.Publish(ctx, publish.ID, publish.Box, publish.Port, resolver)
+	err = publisher.Publish(ctx, publish.ID, publish.Box, publish.Port, dialer)
 	if err == nil {
 		t.Fatal("the gateway accepted a publish from a stranger")
 	}

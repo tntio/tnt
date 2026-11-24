@@ -109,12 +109,12 @@ func startTestGateway(t *testing.T) *testGateway {
 		t.Fatalf("the box %s is not in the database", publish.Box)
 	}
 	publisher.SetNodeID(carried.Node)
-	// The address is a resolver, because a box that was restarted has
-	// another address and the machine is asked again.
-	resolver := func(ctx context.Context, refresh bool) (string, error) {
-		return stand.Ensure(ctx, "web", publish.Port)
+	// The connection into the box is made by the box: a box that was
+	// restarted has another address and the machine is asked again.
+	dialer := func(ctx context.Context, refresh bool) (net.Conn, error) {
+		return stand.Dial(ctx, "web", "127.0.0.1", publish.Port)
 	}
-	if err := publisher.Publish(ctx, publish.ID, publish.Box, publish.Port, resolver); err != nil {
+	if err := publisher.Publish(ctx, publish.ID, publish.Box, publish.Port, dialer); err != nil {
 		t.Fatalf("publisher.Publish failed: %v", err)
 	}
 	t.Cleanup(publisher.Close)

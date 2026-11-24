@@ -501,6 +501,10 @@ $ tnt box port-forward mybox 8080:80
 Forwarding from 127.0.0.1:8080 -> mybox:80
 ```
 
+The port is a port of the box, and the box is the one that connects to it:
+the machine goes into the box's network and connects from there. A service
+that listens only on `127.0.0.1` inside the box is reached this way.
+
 ## Fleets
 
 A **fleet** is a pool of **machines**. The machines are its **nodes**:
@@ -1052,16 +1056,19 @@ tnt fleet node: the rootfs /srv/tnt/fleet/rootfs has no /sbin/init — a box boo
 There is no fallback. A container whose PID 1 is a sleep is a process
 pretending to be a machine, and a box is a machine.
 
-**The machine dials the box; nothing is published.** The container sits
-on a network of its own and has an address of its own there, and the
-machine connects to that address. Nothing is forwarded, no host port is
-spent, and a port becomes reachable the moment a client asks for it: the
-box does not change when another port of it is wanted.
+**Nothing is published on the host.** The container sits on a network of its
+own and has an address of its own there. No host port is spent, and a port
+becomes reachable the moment a client asks for it: the box does not change
+when another port of it is wanted.
 
-A forwarded port goes one step further: the box is the one that dials, from
-inside its own network. That is what reaches a service that listens only on
-`127.0.0.1` inside the box — the machine cannot reach that from out here,
-because the box's loopback is the box's own.
+**The box is the one that connects.** A port of the box is reached from
+inside the box — the machine goes into the box's network and connects from
+there. That is what reaches a service that listens only on `127.0.0.1`
+inside the box: the box's loopback is the box's own, and the machine cannot
+reach it from out here.
+
+It is Coder's shape and Kubernetes' shape: the far side is the one that
+dials.
 
 **Every box has a network of its own.** The machine makes one network per
 box and puts the box on it. Two boxes on this machine are then never

@@ -75,10 +75,9 @@ func (s *Stub) Running(_ context.Context) ([]string, error) {
 // is what the client asks for, not what the machine happens to be able to
 // bind.
 //
-// This is the machine's way in: the address is the one the machine dials
-// to reach the box. It is not the box's own loopback — a service that
-// listens on the box's 127.0.0.1 is not reachable this way, and that is
-// what Dial is for.
+// This is the box's address on its own network. It is not the box's own
+// loopback — a service that listens on the box's 127.0.0.1 is not reached
+// this way, and that is what Dial is for.
 func (s *Stub) Ensure(_ context.Context, name string, port int) (string, error) {
 	if err := checkPort(port); err != nil {
 		return "", err

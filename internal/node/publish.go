@@ -63,10 +63,6 @@ type Publisher struct {
 	// that has been up for a day publishes with a fresh one.
 	TLSConfig func(ctx context.Context) (*tls.Config, error)
 
-	// Local opens the endpoint on this machine that the published port
-	// reaches. nil means net.Dialer.
-	Local func(ctx context.Context, network, addr string) (net.Conn, error)
-
 	// Shell is the machine's SSH endpoint.
 	//
 	// A publish of a box's shell does not reach a port of the box: it
@@ -99,13 +95,20 @@ func (p *Publisher) logf(format string, args ...any) {
 	}
 }
 
-// LocalResolver gives the address to dial for a published port.
+// LocalDialer opens the connection into the box that a published port
+// reaches.
+//
+// **The box is the one that connects.** The port is a port of the box, and
+// the box has a network of its own: a service that listens only on the
+// box's loopback is not reachable from out here, because the box's loopback
+// is the box's own. So the machine goes into the box's network and
+// connects from there.
 //
 // refresh asks the machine to look at the box again: it is what the
-// publisher does when the address it had stopped working. A box that was
-// restarted has another address, and the machine is the only one that can
-// say what it is.
-type LocalResolver func(ctx context.Context, refresh bool) (string, error)
+// publisher does when the connection it had stopped working. A box that
+// was restarted has another address, and the machine is the only one that
+// can say what it is.
+type LocalDialer func(ctx context.Context, refresh bool) (net.Conn, error)
 
 // publishedPort is what a publish offers: a port and the local endpoint
 // it reaches — or the box's shell, which is not a port at all.
@@ -113,8 +116,8 @@ type publishedPort struct {
 	port int
 	// box is the box this publish reaches, by id.
 	box string
-	// local gives the address to dial, right now.
-	local LocalResolver
+	// local gives the connection into the box, right now.
+	local LocalDialer
 	// shell says the publish opens the box itself: the tunnel carries
 	// an SSH session, and the session runs in the box.
 	shell bool
@@ -172,10 +175,9 @@ func (p *Publisher) machineID() string {
 // The registration lives on a control connection that stays open: it is
 // how the gateway asks for a work connection when a client comes in.
 //
-// The local endpoint is not a fixed string but a resolver: the box's
-// address can move — the box was restarted — and the machine is asked
-// again when that happens.
-func (p *Publisher) Publish(ctx context.Context, id, box string, port int, local LocalResolver) error {
+// The local endpoint is not a fixed string but a dialer: the box can move —
+// the box was restarted — and the machine is asked again when that happens.
+func (p *Publisher) Publish(ctx context.Context, id, box string, port int, local LocalDialer) error {
 	p.mu.Lock()
 	p.published[id] = publishedPort{port: port, box: box, local: local}
 	p.mu.Unlock()
@@ -357,12 +359,7 @@ func (p *Publisher) openWork(ctx context.Context, publishID, workID string) {
 		return
 	}
 
-	dialLocal := p.Local
-	if dialLocal == nil {
-		dialLocal = (&net.Dialer{}).DialContext
-	}
-
-	localConn, err := p.dialLocal(ctx, dialLocal, entry.local)
+	localConn, err := p.dialLocal(ctx, entry.local)
 	if err != nil {
 		conn.Close()
 		return
@@ -390,28 +387,24 @@ func (p *Publisher) openWork(ctx context.Context, publishID, workID string) {
 
 // dialLocal opens the connection into the box.
 //
-// The address is asked for again when the first attempt fails: the box may
-// have been restarted, and it has another address now. The machine is the
-// only one that knows.
-func (p *Publisher) dialLocal(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), local LocalResolver) (net.Conn, error) {
+// The box is asked again when the first attempt fails: the box may have
+// been restarted, and it has another address now. The machine is the only
+// one that knows.
+func (p *Publisher) dialLocal(ctx context.Context, local LocalDialer) (net.Conn, error) {
 	if local == nil {
-		return nil, fmt.Errorf("the publish has no address to dial")
+		return nil, fmt.Errorf("the publish has no way into the box")
 	}
 
-	address, err := local(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	conn, err := dial(ctx, "tcp", address)
+	conn, err := local(ctx, false)
 	if err == nil {
 		return conn, nil
 	}
 
-	address, refreshErr := local(ctx, true)
+	conn, refreshErr := local(ctx, true)
 	if refreshErr != nil {
 		return nil, err
 	}
-	return dial(ctx, "tcp", address)
+	return conn, nil
 }
 
 // dial opens a TLS connection to the gateway.
