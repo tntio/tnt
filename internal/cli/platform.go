@@ -66,6 +66,25 @@ func normalizeEndpoint(raw string) string {
 	return raw + platform.APIPrefix
 }
 
+// platformAddress turns an API base URL back into the address of the
+// platform.
+//
+// This is what the user is given: where the platform is. The version
+// prefix is the product's business — the CLI puts it on when it talks to
+// the API, and takes it off when it remembers where the platform lives.
+// The user never has to type it, and never sees it in their own files.
+func platformAddress(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	raw = strings.TrimRight(raw, "/")
+	if raw == "" {
+		return ""
+	}
+	return strings.TrimSuffix(raw, platform.APIPrefix)
+}
+
 // openPlatform connects the CLI to a platform API server.
 //
 // With an endpoint the client talks to that server — the real platform, or

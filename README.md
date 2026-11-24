@@ -83,7 +83,7 @@ Project web created (id=prj_42N2UBNA52E7W)
 
 $ tnt project list
 NAME   ID                PLATFORM
-* web  prj_42N2UBNA52E7W  http://127.0.0.1:8080/api/v1
+* web  prj_42N2UBNA52E7W  http://127.0.0.1:8080
 ```
 
 **How the current user is found** (`internal/store/currentuser.go`):
@@ -112,6 +112,15 @@ its own.
 
 The address is the host: the `/api/v1` prefix is part of the protocol, and
 the client adds it. `https://tnthub.com/api/v1` works too.
+
+What the project remembers is the host, without the prefix — the prefix is
+the product's business, and the user's own files do not carry it:
+
+```
+$ tnt project list
+NAME   ID                PLATFORM
+* web  prj_42N2UBNA52E7W  http://127.0.0.1:8080
+```
 
 `$TNT_BASE_URL` names a platform for a command that is not logged in — it
 is the unattended escape hatch, for CI and containers.

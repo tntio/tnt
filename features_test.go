@@ -61,6 +61,8 @@ type fakeAPI struct {
 	body     string
 	lastAuth string
 	lastPath string
+	// lastRawPath is the path as it came in, prefix and all.
+	lastRawPath string
 	// signClient issues the client certificate the tunnel scenarios ask
 	// for. The tunnel needs one: the token is traded for it here, and the
 	// gateway checks it during the handshake.
@@ -84,13 +86,23 @@ func (f *fakeAPI) reset() {
 	f.body = "{}"
 	f.lastAuth = ""
 	f.lastPath = ""
+	f.lastRawPath = ""
 }
 
-// lastRequestPath returns the path of the most recent request.
+// lastRequestPath returns the path of the most recent request, without the
+// API prefix.
 func (f *fakeAPI) lastRequestPath() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.lastPath
+}
+
+// lastRequestRawPath returns the path of the most recent request as it came
+// in: with the API prefix, if the client sent one.
+func (f *fakeAPI) lastRequestRawPath() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastRawPath
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -103,6 +115,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	status, body, sign := f.status, f.body, f.signClient
 	f.lastAuth = r.Header.Get("Authorization")
 	f.lastPath = path
+	f.lastRawPath = r.URL.Path
 	f.mu.Unlock()
 
 	// A project is made by handing over a public key. The fake answers
@@ -2100,6 +2113,15 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
+		// 带前缀的原始路径：假 API 自己会剥掉 /api/v1，所以要另外记一份。
+		sc.Step(`^平台 API 收到的原始路径应该是 (.*)$`, func(ctx context.Context, want string) (context.Context, error) {
+			ctx, _ = ensureState(ctx, t)
+			if got := api.lastRequestRawPath(); got != want {
+				return ctx, fmt.Errorf("platform API raw path = %q, want %q", got, want)
+			}
+			return ctx, nil
+		})
+
 		sc.Step(`^我清空输出$`, func(ctx context.Context) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			st.clearOutput()
@@ -2192,6 +2214,27 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			ctx, st := ensureState(ctx, t)
 			if got := st.out(); !strings.Contains(got, want) {
 				return ctx, fmt.Errorf("stdout does not contain %q, got:\n%s", want, got)
+			}
+			return ctx, nil
+		})
+
+		// 平台地址是用户给的：前缀是产品的事。
+		sc.Step(`^记住的平台地址应该是平台的地址$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			entry, err := scenarioStore(st).Current()
+			if err != nil {
+				return ctx, fmt.Errorf("no project stored: %v", err)
+			}
+			if entry.Endpoint != apiURL {
+				return ctx, fmt.Errorf("the project remembers %q, want the platform's address %q", entry.Endpoint, apiURL)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^输出应该包含平台的地址$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			if got := st.out(); !strings.Contains(got, apiURL) {
+				return ctx, fmt.Errorf("stdout does not mention the platform's address %q, got:\n%s", apiURL, got)
 			}
 			return ctx, nil
 		})
@@ -2713,6 +2756,7 @@ func runCLIWithProject(ctx context.Context, st *scenarioState, cmd string, apiUR
 	// the harness put things.
 	cmd = strings.ReplaceAll(cmd, "<dir>", st.credDir)
 	cmd = strings.ReplaceAll(cmd, "<state>", st.statePath)
+	cmd = strings.ReplaceAll(cmd, "<平台地址>", apiURL)
 
 	fields := strings.Fields(cmd)
 	if len(fields) > 0 && fields[0] == "tnt" {

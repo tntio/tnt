@@ -26,3 +26,29 @@ func TestNormalizeEndpoint_TheVersionIsPartOfTheURL(t *testing.T) {
 		}
 	}
 }
+
+// TestPlatformAddress_TheVersionIsNotPartOfIt is the address the user is
+// given.
+//
+// The version prefix is the protocol's business: it goes on when the
+// command talks to the API, and it does not stay in the address the
+// project remembers.
+func TestPlatformAddress_TheVersionIsNotPartOfIt(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"https://tnthub.com", "https://tnthub.com"},
+		{"https://tnthub.com/", "https://tnthub.com"},
+		{"https://tnthub.com/api/v1", "https://tnthub.com"},
+		{"https://tnthub.com/api/v1/", "https://tnthub.com"},
+		{"http://127.0.0.1:8080/api/v1", "http://127.0.0.1:8080"},
+		{"  http://127.0.0.1:8080/api/v1  ", "http://127.0.0.1:8080"},
+	}
+	for _, c := range cases {
+		if got := platformAddress(c.in); got != c.want {
+			t.Errorf("platformAddress(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}

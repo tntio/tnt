@@ -42,6 +42,21 @@
     并且 输出应该包含 other
     并且 输出应该包含 prj_
 
+  # 平台地址是用户给的：平台把 API 挂在哪个路径下是产品自己的事，用户不该
+  # 被要求知道 /api/v1 这一截。配置里记裸地址，请求的时候再由 CLI 补上前缀。
+  场景: 项目记住的是平台的裸地址
+    当 我执行 "tnt project create web --endpoint <平台地址>"
+    那么 退出码应该是 0
+    并且 记住的平台地址应该是平台的地址
+
+  场景: 输出里没有 API 前缀
+    当 我执行 "tnt project create web --endpoint <平台地址>"
+    那么 退出码应该是 0
+    当 我执行 "tnt project current"
+    那么 退出码应该是 0
+    并且 输出应该包含平台的地址
+    并且 输出不应该包含 /api/v1
+
   场景: 切换当前 project
     假如 我有一个 project
     并且 我有另一个 project

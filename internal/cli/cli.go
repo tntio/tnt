@@ -660,12 +660,15 @@ func credentialFor(env *Env, name string) (*project.Credential, error) {
 // gone when the command ends, and its address is of no use to the next
 // one. An address that was named — by the flag or by the environment —
 // is remembered, because that platform is still there tomorrow.
+//
+// What is remembered is where the platform is, not where its API lives:
+// the version prefix is put on again when the command talks to it.
 func (g *globals) savedEndpoint() string {
 	if g.endpointSet {
-		return g.endpoint
+		return platformAddress(g.endpoint)
 	}
 	if v := strings.TrimSpace(os.Getenv("TNT_BASE_URL")); v != "" {
-		return normalizeEndpoint(v)
+		return platformAddress(v)
 	}
 	return ""
 }
