@@ -19,6 +19,7 @@ package sshd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -375,7 +376,16 @@ func (s *Server) sftp(sess ssh.Session) {
 
 	program, err := s.Sandbox.Program(sess.Context(), box, "sftp-server")
 	if err != nil {
-		s.logf("the box %s has no sftp server: %v", box, err)
+		s.logf("the box %s cannot serve sftp: %v", box, err)
+
+		// The client is told too, in the session's own words: a client
+		// that only hears "Connection closed" takes it for a network
+		// that went away.
+		if errors.Is(err, sandbox.ErrNoProgram) {
+			fmt.Fprintln(sess.Stderr(), "this box has no sftp server: sftp-server is not installed in it")
+		} else {
+			fmt.Fprintf(sess.Stderr(), "the box's sftp server could not be run: %v\n", err)
+		}
 		_ = sess.Exit(1)
 		return
 	}

@@ -1720,10 +1720,18 @@ permissions are the box's permissions. The box needs no `sshd` for it:
 
 ```
 $ sftp -o ProxyCommand="tnt box ssh --stdio %h" web.tnthub
+$ scp -o ProxyCommand="tnt box ssh --stdio %h" tnt web.tnthub:/tmp/
 ```
 
-The rootfs has to have `sftp-server` in it; a box that has not is told so
-rather than served an empty directory.
+`scp` speaks the same subsystem, so it works wherever `sftp` does — modern
+`scp` is sftp underneath.
+
+The program is the box's, and it is looked for on the box's own PATH and
+then in the places distributions keep programs that are not meant to be
+called by name: `/usr/lib/openssh/sftp-server` on Ubuntu, `/usr/libexec/openssh`
+on Fedora, and so on. OpenSSH itself names the program by that full path,
+never by PATH. A rootfs that has no `sftp-server` at all is told so — the
+client is told too, so `scp` says why instead of only "Connection closed".
 
 **The way out is the other way round.** `--remote-forward` asks the machine
 to listen, and everything that comes to that listener travels back over the

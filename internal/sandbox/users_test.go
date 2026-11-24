@@ -79,6 +79,48 @@ func TestManager_TheProgramsAreTheBoxsOwn(t *testing.T) {
 	}
 }
 
+// TestManager_AProgramIsLookedForBeyondPath is the program that is not on
+// PATH.
+//
+// A distribution does not have to put a program on PATH: sftp-server is
+// in /usr/lib/openssh on Ubuntu and in /usr/libexec/openssh on Fedora,
+// and OpenSSH has never required it on PATH. The box's shell is the one
+// that looks, and the name is the shell's argument — a name is only ever
+// a name.
+func TestManager_AProgramIsLookedForBeyondPath(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
+	var asked []string
+	manager.execRunner = func(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) error {
+		asked = append([]string{}, argv...)
+		fmt.Fprint(stdout, "/usr/lib/openssh/sftp-server\n")
+		return nil
+	}
+
+	path, err := manager.Program(context.Background(), "web", "sftp-server")
+	if err != nil {
+		t.Fatalf("Program failed: %v", err)
+	}
+	if path != "/usr/lib/openssh/sftp-server" {
+		t.Errorf("the program's path is %q, want the one the box gave", path)
+	}
+
+	// The box is asked to look in the places a distribution keeps
+	// programs that are not meant to be called by name.
+	script := strings.Join(asked, " ")
+	for _, want := range []string{"command -v", "/usr/lib/", "/usr/libexec/"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the box was asked %q, want it to look for %q", script, want)
+		}
+	}
+
+	// And the name goes in as an argument, not into the script.
+	if len(asked) == 0 || asked[len(asked)-1] != "sftp-server" {
+		t.Errorf("the shell was asked for %q, want the program's name as its argument", asked)
+	}
+}
+
 // TestManager_AProgramThatIsNotThereIsNotThere is the program that is not there.
 //
 // The box's own shell says so, and the machine does not go looking for

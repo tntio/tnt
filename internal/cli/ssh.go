@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -536,7 +537,25 @@ func sshSftp(ctx context.Context, client *gossh.Client, opts sshOptions, env *En
 		return ExitError
 	}
 	defer ch.Close()
-	go gossh.DiscardRequests(reqs)
+
+	// The session's own status is what the sftp server left behind, and
+	// it is what the command returns: a session that failed is not a
+	// session that worked.
+	status := make(chan int, 1)
+	go func() {
+		code := 0
+		for req := range reqs {
+			ok := false
+			if req.Type == "exit-status" && len(req.Payload) >= 4 {
+				code = int(binary.BigEndian.Uint32(req.Payload))
+				ok = true
+			}
+			if req.WantReply {
+				_ = req.Reply(ok, nil)
+			}
+		}
+		status <- code
+	}()
 
 	// The agent is asked for before the subsystem starts, so that the
 	// box knows about it before the transfer begins.
@@ -585,7 +604,15 @@ func sshSftp(ctx context.Context, client *gossh.Client, opts sshOptions, env *En
 	case <-done:
 	case <-ctx.Done():
 	}
-	return ExitOK
+
+	// The session's end comes with its status: the channel is closed
+	// after the request that carries it.
+	select {
+	case code := <-status:
+		return code
+	case <-ctx.Done():
+		return ExitOK
+	}
 }
 
 // forwardPorts opens a local port and sends what comes to it into the

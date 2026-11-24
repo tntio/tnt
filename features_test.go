@@ -1750,6 +1750,22 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
+		// 发行版装完 rootfs 不一定带 sftp-server：箱子自己的东西，箱子
+		// 也可以没有。
+		sc.Step(`^箱子里没有 sftp server$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			st.mu.Lock()
+			stand, ok := st.sandbox.(*sandbox.Stub)
+			st.mu.Unlock()
+			if !ok || stand == nil {
+				return ctx, fmt.Errorf("there is no machine running")
+			}
+
+			stand.Without("sftp-server")
+			return ctx, nil
+		})
+
 		sc.Step(`^环境变量 TNT_PROJECT_KEY 是\s*(.*)$`, func(ctx context.Context, key string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			if key == notedKey {

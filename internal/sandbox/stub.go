@@ -43,6 +43,8 @@ type Stub struct {
 	// stand-in has no network to speak of, but every box still has one
 	// of its own — that is the shape the machine keeps.
 	networks map[string]bool
+	// missing holds the programs the stand-in's box does not have.
+	missing map[string]bool
 }
 
 // NewStub returns a stand-in sandbox.
@@ -53,6 +55,7 @@ func NewStub() *Stub {
 		services:  map[int]net.Listener{},
 		running:   map[string]bool{},
 		networks:  map[string]bool{},
+		missing:   map[string]bool{},
 	}
 }
 
@@ -325,10 +328,29 @@ func (s *Stub) Exec(ctx context.Context, name string, spec ExecSpec, _ io.Reader
 // The stand-in has the one program a box is asked for most often, and
 // nothing else: it is a stand-in, not a distribution.
 func (s *Stub) Program(_ context.Context, _ string, name string) (string, error) {
-	if name == "sftp-server" {
+	s.mu.Lock()
+	missing := s.missing[name]
+	s.mu.Unlock()
+
+	if name == "sftp-server" && !missing {
 		return "/usr/lib/ssh/sftp-server", nil
 	}
 	return "", fmt.Errorf("%w: %q", ErrNoProgram, name)
+}
+
+// Without says the stand-in's box does not have a program.
+//
+// It is how a scenario asks for a box whose rootfs is short of one: the
+// program is what the box would run, and a box without it is a box
+// without it.
+func (s *Stub) Without(program string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.missing == nil {
+		s.missing = map[string]bool{}
+	}
+	s.missing[program] = true
 }
 
 // AgentSocket makes a socket the stand-in's box can reach.

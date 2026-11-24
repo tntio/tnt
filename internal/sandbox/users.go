@@ -125,10 +125,35 @@ func lookupUser(passwd, name string) (*User, error) {
 	return nil, fmt.Errorf("%w: %q", ErrNoUser, name)
 }
 
+// findProgram is the shell's search for a program in a box.
+//
+// The name is the shell's first argument, so a name is only ever a name.
+//
+// The shell's PATH is asked first, and then the places a distribution
+// keeps programs that are not meant to be called by name: sftp-server is
+// in /usr/lib/openssh on Ubuntu and in /usr/libexec/openssh on Fedora,
+// and it has never been on PATH — the box's own sshd names it by its
+// full path for the same reason.
+const findProgram = `
+path=$(command -v "$1" 2>/dev/null) || path=
+if [ -z "$path" ]; then
+	for candidate in "/usr/lib/$1" "/usr/libexec/$1" "/usr/sbin/$1" /usr/lib/*/"$1" /usr/libexec/*/"$1"; do
+		if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+			path=$candidate
+			break
+		fi
+	done
+fi
+printf '%s\n' "$path"
+`
+
 // Program returns the path of a program inside a box.
 //
 // It is the box's own program: the box is a machine of its own, and
 // what it has installed is its own business.
+//
+// A distribution does not have to put a program on PATH, so the box is
+// asked to look further than PATH before it says it has none.
 func (m *Manager) Program(ctx context.Context, name, program string) (string, error) {
 	b := m.boxFor(name)
 
@@ -145,7 +170,7 @@ func (m *Manager) Program(ctx context.Context, name, program string) (string, er
 
 	// The shell is asked, because the box's programs are the ones its
 	// own shell can find: the machine's PATH is not the box's.
-	out, err := m.capture(ctx, b, "/bin/sh", "-c", "command -v "+program)
+	out, err := m.capture(ctx, b, "/bin/sh", "-c", findProgram, "tnt", program)
 	if err != nil {
 		return "", err
 	}
