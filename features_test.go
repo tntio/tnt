@@ -1092,6 +1092,8 @@ func TestFeatures(t *testing.T) {
 			TestingT: t,
 			// 有 undefined / pending 步骤就失败 —— 否则漏写步骤实现时测试照样全绿
 			Strict: true,
+			// 调试用：TNT_TAG 只跑带这个标签的场景
+			Tags: os.Getenv("TNT_TAG"),
 		},
 	}
 
@@ -1234,52 +1236,18 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 		})
 
 		sc.Step(`^我启动 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
-			// 启动一个不会自己退出的命令（port-forward 之类），等它打出第一行
-			// 输出就继续。它会一直活着，直到场景调用「我停止它」。
 			ctx, st := ensureState(ctx, t)
-			runCtx, cancel := context.WithCancel(ctx)
+			return startBackground(ctx, st, cmd, apiURL, gw, gwTLS, "")
+		})
 
-			st.mu.Lock()
-			st.stop = cancel
-			// The command may print nothing of its own — the buffer can
-			// already hold the banner of something else — so what is
-			// waited for is *new* output, not any output.
-			before := st.stdout.Len()
-			st.running = true
-			st.mu.Unlock()
-
-			// The machine's own half of a box: the stand-in the node
-			// runs its boxes in. It is made here, so the scenario can
-			// ask it what it knows about a box's network.
-			if strings.Contains(cmd, "fleet node") && strings.Contains(cmd, "--sandbox stub") {
-				st.mu.Lock()
-				st.sandbox = sandbox.NewStub()
-				st.mu.Unlock()
+		// 跟「我启动」一样在后台跑一个不会自己退出的命令，但说的是另一个
+		// project —— 比如另一个 project 的端口转发。
+		sc.Step(`^我用另一个 project 启动 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			if err := ensureLocalProject(ctx, st, t, otherProject, gw, gwTLS); err != nil {
+				return ctx, err
 			}
-
-			go func() {
-				code := runCLI(runCtx, st, cmd, apiURL, gw, gwTLS)
-				st.mu.Lock()
-				st.running = false
-				if !st.done {
-					st.exitCode = code
-					st.done = true
-				}
-				st.mu.Unlock()
-			}()
-
-			deadline := time.Now().Add(3 * time.Second)
-			for time.Now().Before(deadline) {
-				st.mu.Lock()
-				grown := st.stdout.Len() > before
-				running := st.running
-				st.mu.Unlock()
-				if grown || !running {
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			return ctx, nil
+			return startBackground(ctx, st, cmd, apiURL, gw, gwTLS, otherProject)
 		})
 
 		sc.Step(`^我停止它$`, func(ctx context.Context) (context.Context, error) {
@@ -2646,6 +2614,59 @@ func boxState(st *scenarioState, name string) string {
 	return state
 }
 
+// startBackground starts a command that does not stop by itself — a
+// port-forward and the like — and waits for its first line of output.
+//
+// The command lives until the scenario stops it. The project it speaks
+// for is named here, and not read from the state later: the command runs
+// in another goroutine, and what it says for must be settled before it
+// starts.
+func startBackground(ctx context.Context, st *scenarioState, cmd, apiURL string, gw *fakeGateway, gwTLS *tls.Config, project string) (context.Context, error) {
+	runCtx, cancel := context.WithCancel(ctx)
+
+	st.mu.Lock()
+	st.stop = cancel
+	// The command may print nothing of its own — the buffer can
+	// already hold the banner of something else — so what is
+	// waited for is *new* output, not any output.
+	before := st.stdout.Len()
+	st.running = true
+	st.mu.Unlock()
+
+	// The machine's own half of a box: the stand-in the node
+	// runs its boxes in. It is made here, so the scenario can
+	// ask it what it knows about a box's network.
+	if strings.Contains(cmd, "fleet node") && strings.Contains(cmd, "--sandbox stub") {
+		st.mu.Lock()
+		st.sandbox = sandbox.NewStub()
+		st.mu.Unlock()
+	}
+
+	go func() {
+		code := runCLIAs(runCtx, st, cmd, apiURL, gw, gwTLS, project)
+		st.mu.Lock()
+		st.running = false
+		if !st.done {
+			st.exitCode = code
+			st.done = true
+		}
+		st.mu.Unlock()
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st.mu.Lock()
+		grown := st.stdout.Len() > before
+		running := st.running
+		st.mu.Unlock()
+		if grown || !running {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return ctx, nil
+}
+
 // runCLI runs one command against the scenario's platform server.
 //
 // The CLI is pointed at the server with --endpoint, so the request really
@@ -2653,6 +2674,14 @@ func boxState(st *scenarioState, name string) string {
 // how the client's side of the contract is pinned down.
 func runCLI(ctx context.Context, st *scenarioState, cmd string, apiURL string, gw *fakeGateway, gwTLS *tls.Config) int {
 	return runCLIWith(ctx, st, cmd, apiURL, gw, gwTLS, true, false)
+}
+
+// runCLIAs runs one command as a named project.
+//
+// The project is settled before the command starts: a command that runs
+// in another goroutine must not read it from the state later.
+func runCLIAs(ctx context.Context, st *scenarioState, cmd, apiURL string, gw *fakeGateway, gwTLS *tls.Config, project string) int {
+	return runCLIWithProject(ctx, st, cmd, apiURL, gw, gwTLS, true, false, project)
 }
 
 // runCLINode runs a command whose output is thrown away.
@@ -2673,6 +2702,12 @@ func runCLIAuto(ctx context.Context, st *scenarioState, cmd string) int {
 
 // runCLIWith is the shared body of the two runners above.
 func runCLIWith(ctx context.Context, st *scenarioState, cmd string, apiURL string, gw *fakeGateway, gwTLS *tls.Config, useEndpoint bool, quiet bool) int {
+	return runCLIWithProject(ctx, st, cmd, apiURL, gw, gwTLS, useEndpoint, quiet, "")
+}
+
+// runCLIWithProject is the shared body, for a command that speaks for a
+// named project. An empty project means the current one.
+func runCLIWithProject(ctx context.Context, st *scenarioState, cmd string, apiURL string, gw *fakeGateway, gwTLS *tls.Config, useEndpoint bool, quiet bool, project string) int {
 	// A scenario may name a file in its own directory: the placeholders
 	// are filled in here, so the feature file does not have to know where
 	// the harness put things.
@@ -2700,6 +2735,9 @@ func runCLIWith(ctx context.Context, st *scenarioState, cmd string, apiURL strin
 		Output:    "text",
 		Store:     scenarioStore(st),
 		StatePath: st.statePath,
+		// The project the command speaks for. Empty means the current
+		// one, which is what most scenarios want.
+		Project: project,
 		// The service files live in the scenario's own directory, so a
 		// scenario never touches the real machine's services.
 		ServiceDir: filepath.Join(st.credDir, "services"),

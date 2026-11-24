@@ -354,9 +354,28 @@ func sshClient(ctx context.Context, tunnel net.Conn, br *bufio.Reader, opts sshO
 	}
 	defer session.Close()
 
-	session.Stdin = env.Stdin
 	session.Stdout = env.Stdout
 	session.Stderr = env.Stderr
+
+	// The session's input is this machine's own input, and it is written
+	// into the session by hand.
+	//
+	// The session library would do it by itself, and then wait for it:
+	// the session is not over until the person at the keyboard has said
+	// that there is no more. A command that has answered is over, and it
+	// does not wait for the keyboard — so the writing is done here, and
+	// the session is free to end when the command ends.
+	if env.Stdin != nil {
+		stdin, err := session.StdinPipe()
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "tnt box ssh: the session's input failed: %v\n", err)
+			return ExitError
+		}
+		go func() {
+			io.Copy(stdin, env.Stdin)
+			stdin.Close()
+		}()
+	}
 
 	// The agent is asked for on the session, before the session starts:
 	// the box has to know about it before the command begins.

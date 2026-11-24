@@ -72,6 +72,16 @@ func inspectNetwork(network string) string {
 		`{{else}}{{.NetworkSettings.IPAddress}}|{{.NetworkSettings.Gateway}}{{end}}`, network)
 }
 
+// inspectAddress is the podman template that says where a box is.
+//
+// It is the address of the box on its own network, and it is the same
+// address the network template above names — without the gateway, for
+// the callers that want only the address.
+func inspectAddress(network string) string {
+	return fmt.Sprintf(`{{$n := index .NetworkSettings.Networks %q}}`+
+		`{{if $n}}{{$n.IPAddress}}{{else}}{{.NetworkSettings.IPAddress}}{{end}}`, network)
+}
+
 // maxSocketPath is how long a socket's path may be.
 //
 // The path is a fixed-size field in the system calls that make a

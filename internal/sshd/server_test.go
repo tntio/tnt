@@ -251,7 +251,7 @@ func (s *recordingSandbox) AgentSocket(_ context.Context, _ string) (net.Listene
 	if err != nil {
 		return nil, "", err
 	}
-	return ln, "/run/tnt/agent.sock", nil
+	return ln, "/var/lib/tnt/agent.sock", nil
 }
 
 // Socket makes a unix socket in the box.

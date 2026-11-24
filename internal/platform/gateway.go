@@ -323,8 +323,14 @@ func (g *Gateway) handle(raw net.Conn) {
 // publish takes a machine's control connection.
 //
 // The machine may only publish a port the platform asked it to publish:
-// the publish has to exist, the account has to own it, and the machine
-// has to be the one carrying the box.
+// the publish has to exist, the machine has to be one of the platform's
+// own, and the machine has to be the one carrying the box.
+//
+// The publish belongs to the project that asked for the way in, and the
+// machine is not that project: a machine carries boxes of other
+// projects and publishes their ports on their behalf. So what says the
+// machine may is not who owns the publish — it is that the machine is one
+// of the platform's own, and that the platform put the box on it.
 func (g *Gateway) publish(conn net.Conn, br *bufio.Reader, account, id, nodeID string, port int, from string) {
 	publish, ok := g.store.FindPublish(id)
 	if !ok {
@@ -332,8 +338,8 @@ func (g *Gateway) publish(conn net.Conn, br *bufio.Reader, account, id, nodeID s
 		conn.Write([]byte("TNT/2 404 no such publish\n"))
 		return
 	}
-	if publish.Project != account {
-		g.logf("refused publish id=%s: it is not this account's", id)
+	if !g.isPlatformMachine(account) {
+		g.logf("refused publish id=%s: %s is not a machine of the platform", id, account)
 		conn.Write([]byte("TNT/2 403 refused\n"))
 		return
 	}
@@ -375,6 +381,18 @@ func (g *Gateway) publish(conn net.Conn, br *bufio.Reader, account, id, nodeID s
 	}
 	g.mu.Unlock()
 	g.logf("unpublished id=%s", id)
+}
+
+// isPlatformMachine says whether an account is one of the platform's own
+// machines.
+//
+// Only the system project may put a machine in a fleet, so the account
+// that speaks for a machine is the platform's own. That is what tells a
+// machine apart from a client: a client asks for a way in, a machine
+// opens one.
+func (g *Gateway) isPlatformMachine(account string) bool {
+	project, ok := g.store.ProjectByID(account)
+	return ok && project.System
 }
 
 // work takes the connection a machine opened for a client.

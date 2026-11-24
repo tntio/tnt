@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -430,18 +431,45 @@ func (m *Manager) Networks(ctx context.Context) ([]string, error) {
 // running, whether or not this process started it. That is what makes a
 // machine that restarted and came back without its containers say so —
 // and a machine that kept its containers through a restart keep them.
+//
+// The runtime is asked for JSON, and not for a template: the ways of
+// naming one label in a template differ between the versions of the
+// runtime — one has the labels as a map of names and another has them as
+// a list of "name=value" strings — and only the JSON says the same thing
+// in both.
 func (m *Manager) Running(ctx context.Context) ([]string, error) {
 	out, err := m.podman(ctx, "ps",
 		"--filter", "label="+boxLabel,
-		"--format", "{{.Label \""+boxLabel+"\"}}")
+		"--format", "json")
 	if err != nil {
 		return nil, fmt.Errorf("ask the podman runtime what is running: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 
+	boxes, err := runningBoxes(out)
+	if err != nil {
+		return nil, fmt.Errorf("read what the podman runtime says is running: %w", err)
+	}
+	return boxes, nil
+}
+
+// runningBoxes reads the ids of the boxes out of what the runtime says is
+// running.
+//
+// The box's id is in the container's label: the runtime is asked for the
+// containers that carry it, and the label is what says which box each of
+// them is.
+func runningBoxes(out []byte) ([]string, error) {
+	var containers []struct {
+		Labels map[string]string `json:"Labels"`
+	}
+	if err := json.Unmarshal(out, &containers); err != nil {
+		return nil, err
+	}
+
 	boxes := []string{}
 	seen := map[string]bool{}
-	for _, line := range strings.Split(string(out), "\n") {
-		id := strings.TrimSpace(line)
+	for _, container := range containers {
+		id := strings.TrimSpace(container.Labels[boxLabel])
 		if id == "" || seen[id] {
 			continue
 		}
@@ -480,7 +508,7 @@ func (m *Manager) ensureContainer(ctx context.Context, b *box) error {
 
 	// The runtime is asked what it knows: the container may be up from
 	// before the node restarted, and it may have another address now.
-	running, ip, found := m.inspect(ctx, b.name)
+	running, ip, found := m.inspect(ctx, b)
 	if found && running {
 		b.remember(ip)
 		return nil
@@ -583,7 +611,7 @@ func (m *Manager) run(ctx context.Context, b *box, remove bool) (string, error) 
 		}
 	}
 
-	running, ip, found := m.inspect(ctx, b.name)
+	running, ip, found := m.inspect(ctx, b)
 	if found && running {
 		return ip, nil
 	}
@@ -597,7 +625,7 @@ func (m *Manager) run(ctx context.Context, b *box, remove bool) (string, error) 
 	// The container is kept, so it can be read. It may need a moment to
 	// fall over: a container that is going to fall over falls over in a
 	// moment, and one that is still up after that is up.
-	running, ip, found = m.settle(ctx, b.name)
+	running, ip, found = m.settle(ctx, b)
 	if found && running {
 		return ip, nil
 	}
@@ -614,10 +642,10 @@ func (m *Manager) run(ctx context.Context, b *box, remove bool) (string, error) 
 // It is the answer to "did the box come up": a container that is going to
 // fall over falls over in a moment, and one that is still running after
 // that is up.
-func (m *Manager) settle(ctx context.Context, name string) (running bool, ip string, found bool) {
+func (m *Manager) settle(ctx context.Context, b *box) (running bool, ip string, found bool) {
 	deadline := time.Now().Add(settleWait)
 	for {
-		running, ip, found = m.inspect(ctx, name)
+		running, ip, found = m.inspect(ctx, b)
 		if !found || !running || !time.Now().Before(deadline) {
 			return running, ip, found
 		}
@@ -666,12 +694,17 @@ func nameTaken(out []byte) bool {
 //
 // found is false when there is no such container, or when the runtime
 // could not be asked at all.
-func (m *Manager) inspect(ctx context.Context, name string) (running bool, ip string, found bool) {
+func (m *Manager) inspect(ctx context.Context, b *box) (running bool, ip string, found bool) {
 	// The two facts are separated by a bar, not by a space: a container
 	// that is stopped has no address, and a space would leave one field
 	// where two were expected — the container would look like it was
 	// never there, and the machine would try to make it again.
-	out, err := m.podman(ctx, "inspect", name, "--format", "{{.State.Running}}|{{.NetworkSettings.IPAddress}}")
+	//
+	// The address is asked for on the box's own network: a container
+	// that is on a network of its own has no address at the top level,
+	// and the runtime keeps it in the network's own entry.
+	out, err := m.podman(ctx, "inspect", b.name, "--format",
+		"{{.State.Running}}|"+inspectAddress(NetworkName(b.id)))
 	if err != nil {
 		return false, "", false
 	}

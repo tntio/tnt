@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -223,6 +224,11 @@ type fakePodman struct {
 	// when the container is running, false when it is there but has
 	// fallen over.
 	containers map[string]bool
+	// networksOf holds the network each container is on, by name.
+	networksOf map[string]string
+	// boxesOf holds the box each container is, by name: the label the
+	// container carries is what says.
+	boxesOf map[string]string
 	// starts holds every run, in order.
 	starts [][]string
 	// calls holds every call, in order.
@@ -276,6 +282,14 @@ func (f *fakePodman) run(ctx context.Context, args ...string) ([]byte, error) {
 		f.starts = append(f.starts, args)
 		name := containerArg(args)
 		removed := hasFlag(args, "--rm")
+		if f.networksOf == nil {
+			f.networksOf = map[string]string{}
+		}
+		if f.boxesOf == nil {
+			f.boxesOf = map[string]string{}
+		}
+		f.networksOf[name] = flagArg(args, "--network")
+		f.boxesOf[name] = flagArg(args, "--label")
 		switch {
 		case !f.dies:
 			f.containers[name] = true
@@ -314,10 +328,38 @@ func (f *fakePodman) run(ctx context.Context, args ...string) ([]byte, error) {
 			}
 			return []byte(network.ip + "|" + network.gateway), nil
 		}
+		// The address, and whether the container is up.
+		ip := ""
 		if up {
-			return []byte("true|10.89.0.2"), nil
+			ip = f.address(args[1], format)
 		}
-		return []byte("false|"), nil
+		if strings.Contains(format, "State.Running") {
+			running := "false"
+			if up {
+				running = "true"
+			}
+			return []byte(running + "|" + ip), nil
+		}
+		return []byte(ip), nil
+
+	case "ps":
+		// The runtime is asked for JSON, and the labels are what say
+		// which box a container is.
+		boxes := []map[string]any{}
+		for name, up := range f.containers {
+			if !up {
+				continue
+			}
+			boxes = append(boxes, map[string]any{
+				"Id":     name,
+				"Labels": map[string]string{boxLabel: f.boxOf(name)},
+			})
+		}
+		out, err := json.Marshal(boxes)
+		if err != nil {
+			return nil, err
+		}
+		return out, nil
 
 	case "logs":
 		return []byte("the box cannot boot: this init gives up"), nil
@@ -441,6 +483,43 @@ func networkInFormat(format string) string {
 		return ""
 	}
 	return rest[:end]
+}
+
+// address is the address a container has, as the runtime says it.
+//
+// A container that is on a network of its own has no address at the top
+// level: the runtime keeps it in the network's own entry, and a template
+// that asks the top level is answered with nothing. A template that
+// names the network is answered with the address of that network.
+func (f *fakePodman) address(container, format string) string {
+	name := networkInFormat(format)
+	if name == "" {
+		return ""
+	}
+	network, ok := f.networks[name]
+	if !ok {
+		return ""
+	}
+	return network.ip
+}
+
+// boxOf is the box a container is: the label it carries says.
+func (f *fakePodman) boxOf(container string) string {
+	label := f.boxesOf[container]
+	if _, id, found := strings.Cut(label, "="); found {
+		return id
+	}
+	return label
+}
+
+// flagArg is the value that follows a flag.
+func flagArg(args []string, flag string) string {
+	for i, arg := range args {
+		if arg == flag && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
 }
 
 // hasFlag says whether the command has that flag.

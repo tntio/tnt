@@ -1618,6 +1618,19 @@ $ tnt box ssh --print-config          # the ssh configuration to use
 The exit code is the command's own, so a script that runs something in a box
 can see how it ended.
 
+**The runtime is given an input of its own.** `podman exec` waits for *its*
+input to end before it says the command is done, and the session's input
+does not end when the command does. So the machine holds the pipe, and the
+command says how it ended by leaving its exit code in the box, in
+`/var/lib/tnt/exit`. The machine reads it there and tells the client.
+
+**A session with a terminal ends when its input ends.** A session with a
+terminal is a person at a keyboard, and when that keyboard is gone — the
+terminal closed, or Ctrl-D — the session ends: the machine says the end of
+the input to the program inside the box the way a terminal says it, and the
+program ends. A command without a terminal is not told: it runs the way it
+was asked to run.
+
 ### The session runs as the box's own user
 
 The name on the SSH login says which **user** the session runs as — never
@@ -1771,7 +1784,7 @@ the terminal inside the box does with it what a terminal does.
 **The agent's socket has a limit.** A unix socket's path is a fixed-size
 field, and the machine's own path to it is longer than the path inside the
 box. A box whose directory is so long that the machine's path does not fit
-gets a shorter one (`/a.sock` instead of `/run/tnt/agent.sock`); a box whose
+gets a shorter one (`/a.sock` instead of `/var/lib/tnt/agent.sock`); a box whose
 directory is longer still gets no agent, and the session says so in the
 machine's log. A forwarded socket (`--remote-forward` with a path on each
 side) has the same limit, and says so too.

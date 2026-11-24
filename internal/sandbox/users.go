@@ -27,8 +27,12 @@ import (
 // shorter, and it is there for the boxes whose directory is so long
 // that the machine's own path does not fit in a socket's address: a
 // socket's path is a fixed-size field, and a long one is refused.
+//
+// Neither is under /run: the runtime mounts /run as a temporary
+// filesystem of its own, and a socket written there is not one the box
+// can reach.
 var agentPaths = []string{
-	"/run/tnt/agent.sock",
+	"/var/lib/tnt/agent.sock",
 	"/a.sock",
 }
 
@@ -36,7 +40,7 @@ var agentPaths = []string{
 //
 // The machine's own path is of no use to anything that runs in the box:
 // the box has its own filesystem, and this is the path in it.
-const AgentPath = "/run/tnt/agent.sock"
+const AgentPath = "/var/lib/tnt/agent.sock"
 
 // User is a user of a box.
 //
@@ -209,7 +213,9 @@ func (m *Manager) AgentSocket(ctx context.Context, name string) (net.Listener, s
 func (m *Manager) capture(ctx context.Context, b *box, argv ...string) (string, error) {
 	run := m.execRunner
 	if run == nil {
-		run = m.runCommand
+		// The machine is asking the box a question: there is no
+		// terminal and no session, so the question has no input.
+		run = m.runCommandFor(b, false)
 	}
 
 	var out bytes.Buffer

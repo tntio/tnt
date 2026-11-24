@@ -120,13 +120,16 @@ func TestManager_TheAgentsSocketIsInTheBox(t *testing.T) {
 	}
 	defer listener.Close()
 
-	if path != "/run/tnt/agent.sock" {
-		t.Errorf("the socket's path in the box is %q, want /run/tnt/agent.sock", path)
+	// The path in the box is one of the two the machine tries: the one
+	// a person would like to see, or the short one when the box's own
+	// directory is so long that the machine's path does not fit.
+	if path != "/var/lib/tnt/agent.sock" && path != "/a.sock" {
+		t.Errorf("the socket's path in the box is %q, want one of the machine's own", path)
 	}
 
 	// The socket is really there, in the box's own directory.
 	rootfs := filepath.Join(manager.opts.BoxesDir, boxDir("web"), "rootfs")
-	onDisk := filepath.Join(rootfs, "run", "tnt", "agent.sock")
+	onDisk := filepath.Join(rootfs, filepath.FromSlash(path))
 	if _, err := os.Stat(onDisk); err != nil {
 		t.Fatalf("the socket is not in the box's rootfs: %v", err)
 	}

@@ -1,10 +1,13 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -77,9 +80,177 @@ func TestExec_TheQuotesAreSafe(t *testing.T) {
 		t.Fatalf("Exec failed: %v", err)
 	}
 
-	want := `exec /bin/sh -c 'echo "it'\''s here"'`
+	want := `/bin/sh -c 'echo "it'\''s here"'; c=$?; echo $c > /var/lib/tnt/exit; exit $c`
 	if script != want {
 		t.Errorf("the script is %q, want %q", script, want)
+	}
+}
+
+// TestExec_TheCommandLeavesItsExitCode is how the machine learns that the
+// command is done.
+//
+// The runtime waits for its own input to end before it says the command
+// is done, and the session's input does not end when the command does.
+// So the command leaves its exit code in the box, and the machine waits
+// for that.
+func TestExec_TheCommandLeavesItsExitCode(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
+	var script string
+	manager.execRunner = func(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+		script = args[len(args)-1]
+		return nil
+	}
+
+	_, err := manager.Exec(context.Background(), "web",
+		ExecSpec{Command: "id"}, nil, io.Discard, io.Discard)
+	if err != nil {
+		t.Fatalf("Exec failed: %v", err)
+	}
+
+	if !strings.Contains(script, "echo $c > "+exitPath) {
+		t.Errorf("the command does not leave its exit code: %q", script)
+	}
+}
+
+// TestExec_TheRuntimeWaitsForItsOwnInput is the runtime's input.
+//
+// The machine gives the runtime a pipe of its own and not the session's
+// stream: a session's input does not end when the command does, and a
+// runtime that was given it would never say the command is done.
+//
+// The stand-in for the runtime here does what the real one does: it
+// waits for its input to end. The session's input in this test never
+// ends — and the command must still be over.
+func TestExec_TheRuntimeWaitsForItsOwnInput(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
+	// The stand-in for the runtime: it writes the exit code into the
+	// box, the way a command does, and then waits for its own input to
+	// end.
+	dir := t.TempDir()
+	runtime := filepath.Join(dir, "podman")
+	body := "#!/bin/sh\n" +
+		"mkdir -p \"$(dirname \"$TNT_EXIT\")\"\n" +
+		"echo 42 > \"$TNT_EXIT\"\n" +
+		"cat > /dev/null\n" +
+		"exit 0\n"
+	if err := os.WriteFile(runtime, []byte(body), 0o755); err != nil {
+		t.Fatalf("write the stand-in runtime: %v", err)
+	}
+	manager.binary = runtime
+
+	// The exit file is inside the box: the machine reads it from the
+	// box's own filesystem.
+	exit := filepath.Join(manager.opts.BoxesDir, boxDir("web"), "rootfs", filepath.FromSlash(exitPath))
+	t.Setenv("TNT_EXIT", exit)
+
+	// The session's input: it never ends.
+	session := &endlessReader{}
+
+	code, err := manager.Exec(context.Background(), "web",
+		ExecSpec{Command: "id"}, session, io.Discard, io.Discard)
+	if err != nil {
+		t.Fatalf("Exec failed: %v", err)
+	}
+	if code != 42 {
+		t.Errorf("the command left with the code %d, want the 42 it wrote", code)
+	}
+}
+
+// endlessReader is an input that never ends.
+//
+// It is what a session's input looks like when the person at the other
+// end is still there.
+type endlessReader struct{}
+
+func (e *endlessReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	return len(p), nil
+}
+
+// TestExec_TheTerminalHearsTheEndOfTheInput is a terminal that hears the
+// end.
+//
+// The session's input ends when the person at the keyboard is gone. A
+// command with a terminal ends with it: the terminal says "there is no
+// more" with an end-of-file, and the program inside the box reads it the
+// way it reads a Ctrl-D at the keyboard.
+//
+// Without that, a shell waits for a person who is not there any more, and
+// the box is held for as long as that shell lives.
+func TestExec_TheTerminalHearsTheEndOfTheInput(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
+	// The stand-in for the runtime: it writes down what it was given and
+	// waits for its input to end.
+	dir := t.TempDir()
+	runtime := filepath.Join(dir, "podman")
+	given := filepath.Join(dir, "input")
+	body := "#!/bin/sh\n" +
+		"cat > \"" + given + "\"\n" +
+		"exit 0\n"
+	if err := os.WriteFile(runtime, []byte(body), 0o755); err != nil {
+		t.Fatalf("write the stand-in runtime: %v", err)
+	}
+	manager.binary = runtime
+
+	// The session's input: it ends right away — there is no more.
+	session := strings.NewReader("")
+
+	if _, err := manager.Exec(context.Background(), "web",
+		ExecSpec{Command: "id", TTY: true}, session, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Exec failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(given)
+	if err != nil {
+		t.Fatalf("read what the runtime was given: %v", err)
+	}
+	if !bytes.ContainsRune(raw, endOfFile) {
+		t.Errorf("the runtime was given %q, want the end of the input in it", raw)
+	}
+}
+
+// TestExec_ACommandWithoutATerminalIsNotToldAboutTheEnd is a command that
+// has no terminal.
+//
+// The end of the session's input is the end of the person at the
+// keyboard, and a command that was given no terminal has no keyboard to
+// end: it runs the way it was asked to run.
+func TestExec_ACommandWithoutATerminalIsNotToldAboutTheEnd(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
+	dir := t.TempDir()
+	runtime := filepath.Join(dir, "podman")
+	given := filepath.Join(dir, "input")
+	body := "#!/bin/sh\n" +
+		"cat > \"" + given + "\"\n" +
+		"exit 0\n"
+	if err := os.WriteFile(runtime, []byte(body), 0o755); err != nil {
+		t.Fatalf("write the stand-in runtime: %v", err)
+	}
+	manager.binary = runtime
+
+	session := strings.NewReader("")
+
+	if _, err := manager.Exec(context.Background(), "web",
+		ExecSpec{Command: "id"}, session, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Exec failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(given)
+	if err != nil {
+		t.Fatalf("read what the runtime was given: %v", err)
+	}
+	if bytes.ContainsRune(raw, endOfFile) {
+		t.Errorf("the runtime was given %q, want no end of the input in it", raw)
 	}
 }
 

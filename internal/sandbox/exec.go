@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // DefaultShell is the shell a command runs in when the box does not say
@@ -17,6 +20,29 @@ import (
 // operator puts in the rootfs, and a box that has one can be reached by
 // naming it.
 const DefaultShell = "/bin/sh"
+
+// exitPath is where a command in a box says that it is done.
+//
+// It is a path inside the box: the command writes its exit code there,
+// and the machine reads it from the box's own filesystem. The runtime is
+// waiting for its own input to end before it says the command is done,
+// and the session's input does not end when the command does — so the
+// command has to say so itself.
+//
+// It is not under /run: the runtime mounts /run as a temporary
+// filesystem of its own, and what is written there is not the box's.
+const exitPath = "/var/lib/tnt/exit"
+
+// exitPoll is how often the machine looks for the exit code.
+const exitPoll = 20 * time.Millisecond
+
+// endOfFile is what a terminal says when there is no more input.
+//
+// It is the character a person presses with Ctrl-D, and it is what the
+// machine sends into a command with a terminal when the session's input
+// ends: the program inside the box reads it the way it reads a Ctrl-D
+// at the keyboard, and ends.
+const endOfFile = 0x04
 
 // Exec runs a command inside a box.
 //
@@ -48,7 +74,7 @@ func (m *Manager) Exec(ctx context.Context, name string, spec ExecSpec, stdin io
 
 	run := m.execRunner
 	if run == nil {
-		run = m.runCommand
+		run = m.runCommandFor(b, spec.TTY)
 	}
 
 	errOut := stderr
@@ -61,6 +87,12 @@ func (m *Manager) Exec(ctx context.Context, name string, spec ExecSpec, stdin io
 	err := run(ctx, argv, stdin, stdout, errOut)
 	if err == nil {
 		return 0, nil
+	}
+
+	// The command says what it left with, and the machine says it back.
+	var left *exitError
+	if errors.As(err, &left) {
+		return left.code, nil
 	}
 
 	var exitErr *exec.ExitError
@@ -119,16 +151,132 @@ func (m *Manager) prepare(ctx context.Context, b *box, spec ExecSpec) ExecSpec {
 	return spec
 }
 
+// runCommandFor returns the runner for a command in a box.
+//
+// The runner is bound to the box, because the box is where the command
+// says that it is done. It is told whether the command has a terminal,
+// because the end of the session's input means something different to a
+// command with one.
+func (m *Manager) runCommandFor(b *box, terminal bool) func(context.Context, []string, io.Reader, io.Writer, io.Writer) error {
+	return func(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) error {
+		return m.runCommand(ctx, b, argv, stdin, stdout, stderr, terminal)
+	}
+}
+
 // runCommand runs the podman CLI.
 //
-// The streams are the command's: what the runtime writes on them is
-// what the session shows.
-func (m *Manager) runCommand(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) error {
+// **The runtime is given a stdin of its own.** The session's stream goes
+// into the command, and not into the runtime: the runtime waits for its
+// own input to end before it says the command is done, and the session's
+// input does not end when the command does. A runtime that was given the
+// session's stream would leave the session waiting for a command that
+// has already answered.
+//
+// So the machine holds the pipe, and closes it when the command says it
+// is done — which is what the exit code in the box is for.
+func (m *Manager) runCommand(ctx context.Context, b *box, argv []string, stdin io.Reader, stdout, stderr io.Writer, terminal bool) error {
+	// Where the command says it is done. It is inside the box: the
+	// command writes there, and the machine reads it from the box's own
+	// filesystem.
+	host := filepath.Join(b.rootfs, filepath.FromSlash(exitPath))
+	if err := os.MkdirAll(filepath.Dir(host), 0o700); err != nil {
+		return fmt.Errorf("make the exit file's directory in the box %q: %w", b.id, err)
+	}
+	os.Remove(host)
+
 	cmd := exec.CommandContext(ctx, m.binary, argv...)
-	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	return cmd.Run()
+
+	// A command with no input of its own — the machine asking the box a
+	// question — gets no pipe: the runtime reads nothing, and it says the
+	// command is done as soon as the command is.
+	var pw *os.File
+	if stdin != nil {
+		pr, pipe, err := os.Pipe()
+		if err != nil {
+			return fmt.Errorf("make the pipe for the command: %w", err)
+		}
+		defer pr.Close()
+		pw = pipe
+		cmd.Stdin = pr
+
+		// The session's stream goes into the pipe.
+		go func() {
+			io.Copy(pw, stdin)
+			// The session's input is over. A command with a terminal
+			// ends with it: the terminal says "there is no more" with
+			// an end-of-file, and the program inside the box has to
+			// hear it. Without that, a shell waits for a person who is
+			// not there any more, and the box is held for as long as
+			// that shell lives.
+			if terminal {
+				pw.Write([]byte{endOfFile})
+			}
+			pw.Close()
+		}()
+	}
+
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	if pw == nil {
+		// Nothing to wait for: the runtime says when it is done.
+		return <-done
+	}
+
+	// The command says it is done by writing its exit code into the
+	// box. The pipe is closed then, and that is what ends the runtime's
+	// wait.
+	ticker := time.NewTicker(exitPoll)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-done:
+			// The runtime is done. The command may have died with it,
+			// and then there is no exit code to read.
+			if code, ok := readExitCode(host); ok {
+				return &exitError{code: code}
+			}
+			return err
+		case <-ticker.C:
+			if code, ok := readExitCode(host); ok {
+				pw.Close()
+				<-done
+				return &exitError{code: code}
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// readExitCode reads the exit code a command in a box left behind.
+//
+// A file that is not there yet means the command has not said it is done.
+func readExitCode(path string) (int, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	code, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		return 0, false
+	}
+	return code, true
+}
+
+// exitError is the exit code of a command in a box.
+type exitError struct {
+	code int
+}
+
+func (e *exitError) Error() string {
+	return fmt.Sprintf("the command left with the code %d", e.code)
 }
 
 // shell returns the shell a command runs in.
@@ -173,6 +321,12 @@ func execArgv(container, shell string, spec ExecSpec) []string {
 // The terminal's size is set first. The runtime's exec has no way of
 // saying how big the terminal is, and a terminal that says it is zero by
 // zero is a terminal that confuses every program that asks it.
+//
+// The last thing the script does is leave the exit code in the box. The
+// machine waits for it: the runtime waits for its own input to end before
+// it says the command is done, and the session's input does not end when
+// the command does. The script leaves the code and gives it back as its
+// own, so the runtime says the same thing either way.
 func execScript(shell string, spec ExecSpec) string {
 	parts := []string{}
 	if spec.TTY {
@@ -181,10 +335,11 @@ func execScript(shell string, spec ExecSpec) string {
 		}
 	}
 	if strings.TrimSpace(spec.Command) == "" {
-		parts = append(parts, "exec "+shell+" -l")
+		parts = append(parts, shell+" -l")
 	} else {
-		parts = append(parts, "exec "+shell+" -c "+shellQuote(spec.Command))
+		parts = append(parts, shell+" -c "+shellQuote(spec.Command))
 	}
+	parts = append(parts, "c=$?; echo $c > "+exitPath+"; exit $c")
 	return strings.Join(parts, "; ")
 }
 
