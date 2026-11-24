@@ -1809,6 +1809,7 @@ Host *.tnthub
 	ProxyCommand tnt box ssh --stdio %h
 	StrictHostKeyChecking=no
 	UserKnownHostsFile=/dev/null
+	LogLevel ERROR
 # ------------END-TNT---------------
 ```
 
@@ -1818,10 +1819,12 @@ $ ssh mybox.tnthub
 
 The host key is the machine's, and it is not checked: the tunnel is already
 the client's proof of who it is, and the key says nothing about the box. The
-key belongs to the machine — it is the same for every box the machine
-carries, and it survives a restart, so a client that remembers it is not told
-something new every time the machine comes back. It lives next to the node
-file, in `ssh_host_ed25519`.
+key belongs to the machine — the same key for every box it carries — so a
+box that moves to another machine has another one, and remembering it would
+mean remembering something that says nothing about the box. Nothing is kept
+instead, and `LogLevel ERROR` keeps ssh from announcing a first sighting at
+every connection. The key itself lives next to the node file, in
+`ssh_host_ed25519`.
 
 **What the SSH protocol does not do.** A signal the client sends ends the
 session — it cannot be handed to the process inside the box, so the machine says

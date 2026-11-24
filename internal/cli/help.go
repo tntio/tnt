@@ -271,6 +271,7 @@ used. Put this in ~/.ssh/config:
   	ProxyCommand tnt box ssh --stdio %h
   	StrictHostKeyChecking=no
   	UserKnownHostsFile=/dev/null
+  	LogLevel ERROR
 
 and then ssh mybox.tnthub goes into mybox.`)
 	case "fleet":

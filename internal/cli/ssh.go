@@ -60,10 +60,13 @@ const sshHostSuffix = ".tnthub"
 //		ProxyCommand tnt box ssh --stdio %h
 //		StrictHostKeyChecking=no
 //		UserKnownHostsFile=/dev/null
+//		LogLevel ERROR
 //
 // The host key is the machine's, and it is not checked: the tunnel is
 // already the client's proof of who it is, and the key says nothing
-// about the box.
+// about the box. Nothing is kept, so every connection is a first
+// sighting — and ssh says so on INFO at every one of them, which is why
+// the level is turned down. Coder's ssh configuration does the same.
 func boxSSH(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box ssh: %v\n", err)
@@ -732,6 +735,7 @@ Host *%s
 	ProxyCommand %s box ssh --stdio %%h
 	StrictHostKeyChecking=no
 	UserKnownHostsFile=/dev/null
+	LogLevel ERROR
 # ------------END-TNT---------------
 `, sshHostSuffix, binary)
 }
