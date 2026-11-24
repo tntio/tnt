@@ -228,7 +228,9 @@ func (s *Server) session(sess ssh.Session) {
 		// The window has to be read: the channel it comes in has room
 		// for one message, and a client that resizes its window would
 		// block on the second one.
-		go s.drainWindows(windows)
+		resize := make(chan sandbox.Window, 1)
+		spec.Resize = resize
+		go s.applyWindows(windows, resize)
 	}
 	if spec.Term != "" {
 		// The terminal's type is part of the pty request, not of the
@@ -279,13 +281,27 @@ func (s *Server) session(sess ssh.Session) {
 	_ = sess.Exit(code)
 }
 
-// drainWindows reads the client's window changes and lets them go.
+// applyWindows hands the window's changes to the command in the box.
 //
-// The size cannot be handed to the process inside the box: the
-// runtime's exec has no way of saying it. The size the session starts
-// with is the one it keeps.
-func (s *Server) drainWindows(windows <-chan ssh.Window) {
-	for range windows {
+// Only the last size matters: a size that has not been taken yet is
+// stale, and it is dropped rather than passed on.
+func (s *Server) applyWindows(windows <-chan ssh.Window, out chan sandbox.Window) {
+	for w := range windows {
+		size := sandbox.Window{Rows: int(w.Height), Cols: int(w.Width)}
+		select {
+		case out <- size:
+		default:
+			// The last size is still waiting for the command to take
+			// it. It is stale now, so it goes.
+			select {
+			case <-out:
+			default:
+			}
+			select {
+			case out <- size:
+			default:
+			}
+		}
 	}
 }
 

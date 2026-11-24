@@ -208,6 +208,25 @@ type ExecSpec struct {
 	// AgentSocket is the path, inside the box, of the socket that
 	// leads to the client's ssh agent. Empty means there is no agent.
 	AgentSocket string
+	// Resize carries the new size of the terminal while the command
+	// runs. It is nil when the command has no terminal.
+	//
+	// It is how the window follows: whoever holds the terminal changes
+	// its size, and the command inside hears about it the way a
+	// program at a keyboard does.
+	Resize <-chan Window
+}
+
+// Window is the size of a terminal, in characters.
+//
+// It is what the person at the keyboard says about the window they are
+// sitting in front of, and what the box is told: a program in the box
+// lays its output out for a terminal of that size.
+type Window struct {
+	// Rows is the number of lines.
+	Rows int
+	// Cols is the number of columns.
+	Cols int
 }
 
 // initBinary is the container's PID 1: the rootfs's own init.

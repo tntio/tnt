@@ -420,6 +420,20 @@ func sshClient(ctx context.Context, tunnel net.Conn, br *bufio.Reader, opts sshO
 			// There is no terminal here to copy the size from, so
 			// the size is one that fits: the same one Coder uses.
 			name, rows, cols = "xterm-256color", 128, 128
+		} else {
+			// The terminal here stops being a terminal and becomes a
+			// wire: the keys go to the box as they are typed, and the
+			// box's own terminal does the echoing. A terminal that
+			// echoed as well would show every key twice.
+			//
+			// It is given back when the session is over — it belongs
+			// to the person at the keyboard, not to the box.
+			restore, err := rawTerminal(env.Stdin)
+			if err != nil {
+				fmt.Fprintf(env.Stderr, "tnt box ssh: the terminal was not changed: %v\n", err)
+				return ExitError
+			}
+			defer restore()
 		}
 		modes := gossh.TerminalModes{gossh.ECHO: 1, gossh.TTY_OP_ISPEED: 14400}
 		if err := session.RequestPty(name, rows, cols, modes); err != nil {
@@ -431,6 +445,17 @@ func sshClient(ctx context.Context, tunnel net.Conn, br *bufio.Reader, opts sshO
 		err = session.Shell()
 	} else {
 		err = session.Start(opts.command)
+	}
+
+	// The window is watched while the session lasts: when it changes,
+	// the box is told, so that the program inside lays itself out for
+	// the window there is now.
+	if hasTerminal {
+		defer watchWindow(session, env.Stdin)()
+		// The size the session was asked for can be out of date
+		// already, so it is told again now that there is a session to
+		// tell.
+		sendWindowSize(session, env.Stdin)
 	}
 
 	// One wait, and one only: the session's own status is what the
@@ -641,7 +666,7 @@ func (c bufferedConn) Read(p []byte) (int, error) {
 //
 // The box's terminal is made the same size: a program that lays its
 // output out for a terminal of that size has to be told one.
-func localTerminal(in io.Reader) (name string, rows, cols int, ok bool) {
+func localTerminal(in io.Reader) (name string, height, width int, ok bool) {
 	f, isFile := in.(*os.File)
 	if !isFile {
 		return "", 0, 0, false
@@ -655,11 +680,11 @@ func localTerminal(in io.Reader) (name string, rows, cols int, ok bool) {
 	if name == "" {
 		name = "xterm-256color"
 	}
-	rows, cols, err := term.GetSize(fd)
+	width, height, err := term.GetSize(fd)
 	if err != nil {
 		return name, 24, 80, true
 	}
-	return name, rows, cols, true
+	return name, height, width, true
 }
 
 // sshConfigSnippet is the ssh configuration that puts the ordinary ssh

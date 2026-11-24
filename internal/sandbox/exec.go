@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"tnthub.com/tnt/internal/pty"
 )
 
 // DefaultShell is the shell a command runs in when the box does not say
@@ -35,6 +37,14 @@ const exitPath = "/var/lib/tnt/exit"
 
 // exitPoll is how often the machine looks for the exit code.
 const exitPoll = 20 * time.Millisecond
+
+// terminalGrace is how long a command that was told that the input is
+// over has to end by itself.
+//
+// A shell that was told to stop still has to say how it ended, and that
+// takes a moment. A command that does not end by then is ended the way
+// a terminal ends: the terminal goes away.
+const terminalGrace = time.Second
 
 // endOfFile is what a terminal says when there is no more input.
 //
@@ -74,7 +84,7 @@ func (m *Manager) Exec(ctx context.Context, name string, spec ExecSpec, stdin io
 
 	run := m.execRunner
 	if run == nil {
-		run = m.runCommandFor(b, spec.TTY)
+		run = m.runCommandFor(b, spec)
 	}
 
 	errOut := stderr
@@ -157,9 +167,9 @@ func (m *Manager) prepare(ctx context.Context, b *box, spec ExecSpec) ExecSpec {
 // says that it is done. It is told whether the command has a terminal,
 // because the end of the session's input means something different to a
 // command with one.
-func (m *Manager) runCommandFor(b *box, terminal bool) func(context.Context, []string, io.Reader, io.Writer, io.Writer) error {
+func (m *Manager) runCommandFor(b *box, spec ExecSpec) func(context.Context, []string, io.Reader, io.Writer, io.Writer) error {
 	return func(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) error {
-		return m.runCommand(ctx, b, argv, stdin, stdout, stderr, terminal)
+		return m.runCommand(ctx, b, argv, spec, stdin, stdout, stderr)
 	}
 }
 
@@ -174,7 +184,10 @@ func (m *Manager) runCommandFor(b *box, terminal bool) func(context.Context, []s
 //
 // So the machine holds the pipe, and closes it when the command says it
 // is done — which is what the exit code in the box is for.
-func (m *Manager) runCommand(ctx context.Context, b *box, argv []string, stdin io.Reader, stdout, stderr io.Writer, terminal bool) error {
+//
+// A command with a terminal is different: the machine holds a terminal
+// of its own, and the runtime gets the other end of it.
+func (m *Manager) runCommand(ctx context.Context, b *box, argv []string, spec ExecSpec, stdin io.Reader, stdout, stderr io.Writer) error {
 	// Where the command says it is done. It is inside the box: the
 	// command writes there, and the machine reads it from the box's own
 	// filesystem.
@@ -185,6 +198,14 @@ func (m *Manager) runCommand(ctx context.Context, b *box, argv []string, stdin i
 	os.Remove(host)
 
 	cmd := exec.CommandContext(ctx, m.binary, argv...)
+
+	// A command with a terminal gets one of the machine's own: the
+	// runtime is given the other end of a pty the machine opened, and
+	// the machine keeps the end that can be sized.
+	if spec.TTY {
+		return m.runOnTerminal(ctx, cmd, spec, stdin, stdout, host)
+	}
+
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
@@ -204,15 +225,6 @@ func (m *Manager) runCommand(ctx context.Context, b *box, argv []string, stdin i
 		// The session's stream goes into the pipe.
 		go func() {
 			io.Copy(pw, stdin)
-			// The session's input is over. A command with a terminal
-			// ends with it: the terminal says "there is no more" with
-			// an end-of-file, and the program inside the box has to
-			// hear it. Without that, a shell waits for a person who is
-			// not there any more, and the box is held for as long as
-			// that shell lives.
-			if terminal {
-				pw.Write([]byte{endOfFile})
-			}
 			pw.Close()
 		}()
 	}
@@ -221,13 +233,118 @@ func (m *Manager) runCommand(ctx context.Context, b *box, argv []string, stdin i
 		return err
 	}
 
+	return m.waitForCommand(ctx, cmd, host, func() {
+		if pw != nil {
+			pw.Close()
+		}
+	})
+}
+
+// runOnTerminal runs a command that has a terminal.
+//
+// The terminal is the machine's own. The runtime is given the other end
+// of a pty the machine opened, and the machine keeps the end that can
+// be sized: that is what makes the window follow. The machine changes
+// the size of the terminal it holds, the kernel tells the runtime about
+// it, and the runtime hands it on to the terminal inside the box.
+//
+// The size the session starts with is the size of the terminal the
+// machine opens: there is no other place it could come from, and no
+// other way for the runtime to learn it.
+func (m *Manager) runOnTerminal(ctx context.Context, cmd *exec.Cmd, spec ExecSpec, stdin io.Reader, stdout io.Writer, exit string) error {
+	master, slave, err := pty.Open()
+	if err != nil {
+		return fmt.Errorf("open a terminal for the command: %w", err)
+	}
+	defer master.Close()
+
+	if spec.Height > 0 && spec.Width > 0 {
+		size := pty.Winsize{Rows: uint16(spec.Height), Cols: uint16(spec.Width)}
+		if err := pty.SetSize(master, size); err != nil {
+			return fmt.Errorf("set the size of the terminal: %w", err)
+		}
+	}
+
+	pty.Attach(cmd, slave)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// The command holds the other end now. A read on the master has to
+	// end when the command is gone, and it only ends when everybody
+	// else has let go of the terminal.
+	slave.Close()
+
+	// The session's input goes into the terminal, and what the terminal
+	// says comes back out.
+	ended := make(chan struct{})
+	if stdin != nil {
+		go func() {
+			io.Copy(master, stdin)
+			// The session's input is over. A command with a terminal
+			// ends with it: the terminal says "there is no more" with
+			// an end-of-file, and the program inside the box has to
+			// hear it. Without that, a shell waits for a person who
+			// is not there any more, and the box is held for as long
+			// as that shell lives.
+			master.Write([]byte{endOfFile})
+			close(ended)
+		}()
+	} else {
+		close(ended)
+	}
+	go func() {
+		// The terminal is gone when the command is: the read ends with
+		// the error that means "there is nobody on the other end".
+		io.Copy(stdout, master)
+	}()
+
+	// A command that does not end when it is told that the input is
+	// over is ended the way a terminal ends: the terminal goes away.
+	// The wait gives it a moment to end by itself first — a shell that
+	// was told to stop still has to say how it ended.
+	go func() {
+		select {
+		case <-ended:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-time.After(terminalGrace):
+			master.Close()
+		case <-ctx.Done():
+		}
+	}()
+
+	// The window: every change of it is the terminal's new size.
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case size, ok := <-spec.Resize:
+				if !ok {
+					return
+				}
+				if size.Rows <= 0 || size.Cols <= 0 {
+					continue
+				}
+				pty.SetSize(master, pty.Winsize{Rows: uint16(size.Rows), Cols: uint16(size.Cols)})
+			}
+		}
+	}()
+
+	return m.waitForCommand(ctx, cmd, exit, func() { master.Close() })
+}
+
+// waitForCommand waits for the command to be done.
+//
+// The command says that it is done by writing its exit code into the
+// box. The runtime is done when the command is: for a command without a
+// terminal that is the runtime's own wait, and for one with a terminal
+// it is the terminal ending — which is what end does.
+func (m *Manager) waitForCommand(ctx context.Context, cmd *exec.Cmd, exit string, end func()) error {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-
-	if pw == nil {
-		// Nothing to wait for: the runtime says when it is done.
-		return <-done
-	}
 
 	// The command says it is done by writing its exit code into the
 	// box. The pipe is closed then, and that is what ends the runtime's
@@ -239,13 +356,14 @@ func (m *Manager) runCommand(ctx context.Context, b *box, argv []string, stdin i
 		case err := <-done:
 			// The runtime is done. The command may have died with it,
 			// and then there is no exit code to read.
-			if code, ok := readExitCode(host); ok {
+			if code, ok := readExitCode(exit); ok {
+				end()
 				return &exitError{code: code}
 			}
 			return err
 		case <-ticker.C:
-			if code, ok := readExitCode(host); ok {
-				pw.Close()
+			if code, ok := readExitCode(exit); ok {
+				end()
 				<-done
 				return &exitError{code: code}
 			}
@@ -318,9 +436,9 @@ func execArgv(container, shell string, spec ExecSpec) []string {
 // line as its argument. An interactive session gets the login shell
 // instead.
 //
-// The terminal's size is set first. The runtime's exec has no way of
-// saying how big the terminal is, and a terminal that says it is zero by
-// zero is a terminal that confuses every program that asks it.
+// The terminal's size is not set here: the terminal the command runs in
+// already has it, and a program that asks how big it is gets the right
+// answer without anybody having to say it twice.
 //
 // The last thing the script does is leave the exit code in the box. The
 // machine waits for it: the runtime waits for its own input to end before
@@ -329,11 +447,6 @@ func execArgv(container, shell string, spec ExecSpec) []string {
 // own, so the runtime says the same thing either way.
 func execScript(shell string, spec ExecSpec) string {
 	parts := []string{}
-	if spec.TTY {
-		if rows, cols := spec.Height, spec.Width; rows > 0 && cols > 0 {
-			parts = append(parts, fmt.Sprintf("stty rows %d cols %d 2>/dev/null", rows, cols))
-		}
-	}
 	if strings.TrimSpace(spec.Command) == "" {
 		parts = append(parts, shell+" -l")
 	} else {

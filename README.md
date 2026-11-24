@@ -1782,13 +1782,22 @@ carries, and it survives a restart, so a client that remembers it is not told
 something new every time the machine comes back. It lives next to the node
 file, in `ssh_host_ed25519`.
 
-**What the SSH protocol does not do.** The terminal's size is set when the
-session starts, and it does not follow a resize: the runtime's `exec` has no
-way of saying it, and the same is true of `docker exec`. A signal the client
-sends ends the session — it cannot be handed to the process inside the box,
-so the machine says so in its log rather than pretending it was delivered.
-The `Ctrl-C` of a terminal is not a signal request, though: it is a byte, and
-the terminal inside the box does with it what a terminal does.
+**What the SSH protocol does not do.** A signal the client sends ends the
+session — it cannot be handed to the process inside the box, so the machine says
+so in its log rather than pretending it was delivered. The `Ctrl-C` of a terminal
+is not a signal request, though: it is a byte, and the terminal inside the box
+does with it what a terminal does.
+
+**The terminal follows the window.** The client's terminal stops being a
+terminal while the session lasts: the keys go to the box as they are typed, and
+the box's own terminal does the echoing — a terminal that echoed as well would
+show every key twice. It is given back when the session is over.
+
+The size of the window is the size of the terminal inside the box, and it
+follows a resize: the machine holds the terminal, and the runtime is told about
+the new size the way a program at a keyboard is told. The runtime's own
+terminal cannot be resized from the outside — that is why the machine opens one
+of its own and hands the runtime the other end.
 
 **The agent's socket has a limit.** A unix socket's path is a fixed-size
 field, and the machine's own path to it is longer than the path inside the

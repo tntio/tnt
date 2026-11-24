@@ -163,12 +163,25 @@ func (s *Stub) Exec(ctx context.Context, name string, spec ExecSpec, _ io.Reader
 	s.running[name] = true
 	s.mu.Unlock()
 
+	// The window: the stand-in says what the terminal became, the way a
+	// program inside a box notices that the window moved.
+	if spec.Resize != nil {
+		go func() {
+			for size := range spec.Resize {
+				fmt.Fprintf(stdout, "TNT local box %q (simulated) terminal is now %d %d\n", name, size.Rows, size.Cols)
+			}
+		}()
+	}
+
 	command := strings.TrimSpace(spec.Command)
 	if command == "" {
 		// A shell waits for the person at the keyboard, and so does
 		// the stand-in: a session that ended the moment it began
 		// would be nothing like a session.
 		fmt.Fprintf(stdout, "TNT local box %q (simulated) ran: the login shell\n", name)
+		if spec.TTY {
+			fmt.Fprintf(stdout, "TNT local box %q (simulated) terminal is %d %d\n", name, spec.Height, spec.Width)
+		}
 		<-ctx.Done()
 		return 0, nil
 	}
@@ -181,6 +194,13 @@ func (s *Stub) Exec(ctx context.Context, name string, spec ExecSpec, _ io.Reader
 
 	if spec.TTY {
 		fmt.Fprintf(stdout, "TNT local box %q (simulated) has a terminal\n", name)
+		fmt.Fprintf(stdout, "TNT local box %q (simulated) terminal is %d %d\n", name, spec.Height, spec.Width)
+	}
+
+	// The one command whose answer is about the terminal itself: a
+	// program in the box asks how big it is.
+	if command == "stty size" {
+		fmt.Fprintf(stdout, "%d %d\n", spec.Height, spec.Width)
 	}
 
 	for _, variable := range spec.Env {

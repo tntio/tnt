@@ -187,13 +187,13 @@ func TestExec_TheTerminalHearsTheEndOfTheInput(t *testing.T) {
 	fake := &fakePodman{}
 	manager := newFakeManager(t, fake)
 
-	// The stand-in for the runtime: it writes down what it was given and
-	// waits for its input to end.
+	// The stand-in for the runtime: it waits for a line, and says
+	// whether it got one.
 	dir := t.TempDir()
 	runtime := filepath.Join(dir, "podman")
 	given := filepath.Join(dir, "input")
 	body := "#!/bin/sh\n" +
-		"cat > \"" + given + "\"\n" +
+		"if read line; then echo \"got:$line\" > \"" + given + "\"; else echo eof > \"" + given + "\"; fi\n" +
 		"exit 0\n"
 	if err := os.WriteFile(runtime, []byte(body), 0o755); err != nil {
 		t.Fatalf("write the stand-in runtime: %v", err)
@@ -212,8 +212,8 @@ func TestExec_TheTerminalHearsTheEndOfTheInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read what the runtime was given: %v", err)
 	}
-	if !bytes.ContainsRune(raw, endOfFile) {
-		t.Errorf("the runtime was given %q, want the end of the input in it", raw)
+	if !strings.Contains(string(raw), "eof") {
+		t.Errorf("the runtime was given %q, want it to hear the end of the input", raw)
 	}
 }
 
@@ -256,18 +256,51 @@ func TestExec_ACommandWithoutATerminalIsNotToldAboutTheEnd(t *testing.T) {
 
 // TestExec_TheTerminalSizeIsInThere is the terminal.
 //
-// The runtime's exec has no way of saying how big the terminal is, and
-// a terminal that says it is zero by zero is a terminal that confuses
-// every program that asks it.
+// The command runs in a terminal of the machine's own, and that terminal
+// is as big as the window the client sits in front of. A program that
+// asks how big it is gets the right answer.
 func TestExec_TheTerminalSizeIsInThere(t *testing.T) {
 	fake := &fakePodman{}
 	manager := newFakeManager(t, fake)
 
-	var script string
+	// The stand-in for the runtime: it asks its own terminal how big it
+	// is, and writes the answer down.
+	dir := t.TempDir()
+	runtime := filepath.Join(dir, "podman")
+	given := filepath.Join(dir, "size")
+	body := "#!/bin/sh\n" +
+		"stty size > \"" + given + "\"\n" +
+		"exit 0\n"
+	if err := os.WriteFile(runtime, []byte(body), 0o755); err != nil {
+		t.Fatalf("write the stand-in runtime: %v", err)
+	}
+	manager.binary = runtime
+
+	if _, err := manager.Exec(context.Background(), "web",
+		ExecSpec{TTY: true, Width: 120, Height: 40, Command: "ls"}, nil, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Exec failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(given)
+	if err != nil {
+		t.Fatalf("read the size of the terminal: %v", err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != "40 120" {
+		t.Errorf("the terminal is %q, want it to be %q", got, "40 120")
+	}
+}
+
+// TestExec_TheCommandGetsATerminal is the terminal itself.
+//
+// A command that asked for a terminal gets one: that is what asking for
+// one means.
+func TestExec_TheCommandGetsATerminal(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
 	var argv []string
 	manager.execRunner = func(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		argv = args
-		script = args[len(args)-1]
 		return nil
 	}
 
@@ -279,10 +312,6 @@ func TestExec_TheTerminalSizeIsInThere(t *testing.T) {
 
 	if !hasFlag(argv, "--tty") {
 		t.Errorf("the command did not get a terminal: %s", strings.Join(argv, " "))
-	}
-
-	if !strings.Contains(script, "stty rows 40 cols 120") {
-		t.Errorf("the terminal's size was not set: %q", script)
 	}
 }
 

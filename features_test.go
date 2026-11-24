@@ -1017,6 +1017,10 @@ type scenarioState struct {
 	// certSerial is the certificate the last exchange bought, so a
 	// scenario can ask what happened to it afterwards.
 	certSerial string
+	// terminal is the terminal a scenario gave its command, if it asked
+	// for one. A command at a keyboard behaves differently, and a
+	// scenario can only see that with a terminal of its own.
+	terminal *scenarioTerminal
 }
 
 // ensureState returns the scenario state, creating it on first use.
@@ -1271,6 +1275,93 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			st.mu.Unlock()
 			if stop != nil {
 				stop()
+			}
+			return ctx, nil
+		})
+
+		// 一个在键盘前的命令，要有一个真的终端：它得能看出自己有个
+		// 终端，场景也得能看见终端是什么样。
+		sc.Step(`^我在一个终端里执行 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			return runInTerminal(ctx, st, 24, 80, cmd, apiURL, gw, gwTLS, false)
+		})
+
+		sc.Step(`^我在一个 (\d+) 列 (\d+) 行的终端里执行 "(.*)"$`, func(ctx context.Context, rows, cols int, cmd string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			return runInTerminal(ctx, st, rows, cols, cmd, apiURL, gw, gwTLS, false)
+		})
+
+		sc.Step(`^我在一个终端里启动 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			return runInTerminal(ctx, st, 24, 80, cmd, apiURL, gw, gwTLS, true)
+		})
+
+		sc.Step(`^我在一个 (\d+) 列 (\d+) 行的终端里启动 "(.*)"$`, func(ctx context.Context, rows, cols int, cmd string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			return runInTerminal(ctx, st, rows, cols, cmd, apiURL, gw, gwTLS, true)
+		})
+
+		sc.Step(`^我在终端里输入 "(.*)"$`, func(ctx context.Context, text string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			term := st.scenarioTerminal()
+			if term == nil {
+				return ctx, fmt.Errorf("the command was not given a terminal")
+			}
+			// The session has to be up before anything is typed: the
+			// keys go to the box, and there is no box yet.
+			if !st.waitForOutput("login shell", 10*time.Second) {
+				return ctx, fmt.Errorf("the session did not come up: %q", st.out())
+			}
+			if err := term.typeText(text + "\n"); err != nil {
+				return ctx, terminalError(err)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^终端里应该看不到 (.*)$`, func(ctx context.Context, unwanted string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			term := st.scenarioTerminal()
+			if term == nil {
+				return ctx, fmt.Errorf("the command was not given a terminal")
+			}
+			// The terminal is given a moment to show what it was
+			// given.
+			time.Sleep(300 * time.Millisecond)
+			if got := term.output(); strings.Contains(got, unwanted) {
+				return ctx, fmt.Errorf("the terminal shows %q, want it not to show %q", got, unwanted)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^本地终端应该恢复原来的样子$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			term := st.scenarioTerminal()
+			if term == nil {
+				return ctx, fmt.Errorf("the command was not given a terminal")
+			}
+			if !term.restored() {
+				return ctx, fmt.Errorf("the terminal was not given back the way it was")
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我把终端变成 (\d+) 列 (\d+) 行$`, func(ctx context.Context, rows, cols int) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			term := st.scenarioTerminal()
+			if term == nil {
+				return ctx, fmt.Errorf("the command was not given a terminal")
+			}
+			if err := term.resize(rows, cols); err != nil {
+				return ctx, terminalError(err)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^输出最终应该包含 (.*)$`, func(ctx context.Context, want string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			// 后台跑的命令说的话不会正好赶上断言：这个步骤等它一会儿。
+			if !st.waitForOutput(want, 10*time.Second) {
+				return ctx, fmt.Errorf("the output does not say %q: %q", want, st.out())
 			}
 			return ctx, nil
 		})
@@ -2794,6 +2885,11 @@ func runCLIWithProject(ctx context.Context, st *scenarioState, cmd string, apiUR
 		Stdin:   strings.NewReader(stdin),
 		Stdout:  &lockedWriter{st: st, to: "stdout"},
 		Stderr:  &lockedWriter{st: st, to: "stderr"},
+	}
+	if term := st.scenarioTerminal(); term != nil {
+		// The command is at a keyboard: its input is a terminal, and
+		// the command can tell that it has one.
+		env.Stdin = term.slave
 	}
 	if quiet {
 		env.Stdout = io.Discard
