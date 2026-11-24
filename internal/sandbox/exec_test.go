@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestExec_TheCommandRunsInTheBoxsContainer is the command's place.
@@ -80,20 +81,18 @@ func TestExec_TheQuotesAreSafe(t *testing.T) {
 		t.Fatalf("Exec failed: %v", err)
 	}
 
-	want := `/bin/sh -c 'echo "it'\''s here"'; c=$?; echo $c > /var/lib/tnt/exit; exit $c`
+	want := `/bin/sh -c 'echo "it'\''s here"'`
 	if script != want {
 		t.Errorf("the script is %q, want %q", script, want)
 	}
 }
 
-// TestExec_TheCommandLeavesItsExitCode is how the machine learns that the
-// command is done.
+// TestExec_TheCommandLeavesNothingBehind is the command's own ending.
 //
-// The runtime waits for its own input to end before it says the command
-// is done, and the session's input does not end when the command does.
-// So the command leaves its exit code in the box, and the machine waits
-// for that.
-func TestExec_TheCommandLeavesItsExitCode(t *testing.T) {
+// The command says how it ended by ending: the runtime's exit code is
+// the command's, and there is nothing for the machine to go and look
+// for in the box.
+func TestExec_TheCommandLeavesNothingBehind(t *testing.T) {
 	fake := &fakePodman{}
 	manager := newFakeManager(t, fake)
 
@@ -109,55 +108,65 @@ func TestExec_TheCommandLeavesItsExitCode(t *testing.T) {
 		t.Fatalf("Exec failed: %v", err)
 	}
 
-	if !strings.Contains(script, "echo $c > "+exitPath) {
-		t.Errorf("the command does not leave its exit code: %q", script)
+	if strings.Contains(script, "/var/lib/tnt") {
+		t.Errorf("the command writes something down in the box: %q", script)
+	}
+	if !strings.Contains(script, "id") {
+		t.Errorf("the command is not what was asked for: %q", script)
 	}
 }
 
-// TestExec_TheRuntimeWaitsForItsOwnInput is the runtime's input.
+// TestExec_TheRuntimesExitIsTheCommands is the runtime's own ending.
 //
 // The machine gives the runtime a pipe of its own and not the session's
 // stream: a session's input does not end when the command does, and a
-// runtime that was given it would never say the command is done.
+// runtime that was given the session's stream would be reading a
+// stream that is still open.
 //
-// The stand-in for the runtime here does what the real one does: it
-// waits for its input to end. The session's input in this test never
-// ends — and the command must still be over.
-func TestExec_TheRuntimeWaitsForItsOwnInput(t *testing.T) {
+// The runtime's exit code is the command's exit code, so the machine
+// has the answer as soon as the runtime is gone — even though the
+// session's input never ends.
+func TestExec_TheRuntimesExitIsTheCommands(t *testing.T) {
 	fake := &fakePodman{}
 	manager := newFakeManager(t, fake)
 
-	// The stand-in for the runtime: it writes the exit code into the
-	// box, the way a command does, and then waits for its own input to
-	// end.
-	dir := t.TempDir()
-	runtime := filepath.Join(dir, "podman")
-	body := "#!/bin/sh\n" +
-		"mkdir -p \"$(dirname \"$TNT_EXIT\")\"\n" +
-		"echo 42 > \"$TNT_EXIT\"\n" +
-		"cat > /dev/null\n" +
-		"exit 0\n"
-	if err := os.WriteFile(runtime, []byte(body), 0o755); err != nil {
-		t.Fatalf("write the stand-in runtime: %v", err)
-	}
-	manager.binary = runtime
-
-	// The exit file is inside the box: the machine reads it from the
-	// box's own filesystem.
-	exit := filepath.Join(manager.opts.BoxesDir, boxDir("web"), "rootfs", filepath.FromSlash(exitPath))
-	t.Setenv("TNT_EXIT", exit)
+	// The stand-in for the runtime: it runs the script the machine gave
+	// it, and it ends the way that script ended.
+	manager.binary = runtimeThatRunsTheScript(t, t.TempDir(), "")
 
 	// The session's input: it never ends.
 	session := &endlessReader{}
 
 	code, err := manager.Exec(context.Background(), "web",
-		ExecSpec{Command: "id"}, session, io.Discard, io.Discard)
+		ExecSpec{Command: "exit 42"}, session, io.Discard, io.Discard)
 	if err != nil {
 		t.Fatalf("Exec failed: %v", err)
 	}
 	if code != 42 {
-		t.Errorf("the command left with the code %d, want the 42 it wrote", code)
+		t.Errorf("the command left with the code %d, want the 42 it ended with", code)
 	}
+}
+
+// runtimeThatRunsTheScript writes a stand-in for the runtime.
+//
+// It does what the real one does: it runs the script the machine gave
+// it, and it ends the way that script ended. The script is the last
+// argument — the machine's command line ends with it.
+//
+// The extra lines are run before the script, which is how a test makes a
+// command take its time.
+func runtimeThatRunsTheScript(t *testing.T, dir, extra string) string {
+	t.Helper()
+
+	path := filepath.Join(dir, "podman")
+	body := "#!/bin/sh\n" +
+		"for last do :; done\n" +
+		extra +
+		"exec /bin/sh -c \"$last\"\n"
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		t.Fatalf("write the stand-in runtime: %v", err)
+	}
+	return path
 }
 
 // endlessReader is an input that never ends.
@@ -251,6 +260,92 @@ func TestExec_ACommandWithoutATerminalIsNotToldAboutTheEnd(t *testing.T) {
 	}
 	if bytes.ContainsRune(raw, endOfFile) {
 		t.Errorf("the runtime was given %q, want no end of the input in it", raw)
+	}
+}
+
+// TestExec_TheSecondCommandDoesNotWaitForTheFirst is the box that carries
+// many sessions.
+//
+// A box is a machine that people work in at the same time. The second
+// command must not wait for the first one: the lock the machine keeps
+// for the box's own state — waking the box up, asking it about its
+// users — is not a lock on the sessions.
+func TestExec_TheSecondCommandDoesNotWaitForTheFirst(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
+	// The stand-in for the runtime: the slow command takes its time,
+	// and the quick one does not.
+	manager.binary = runtimeThatRunsTheScript(t, t.TempDir(),
+		"case \"$last\" in *slow*) sleep 5;; esac\n")
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := manager.Exec(context.Background(), "web",
+			ExecSpec{Command: "slow"}, nil, io.Discard, io.Discard)
+		first <- err
+	}()
+
+	// The first command has the box now.
+	time.Sleep(200 * time.Millisecond)
+
+	started := time.Now()
+	if _, err := manager.Exec(context.Background(), "web",
+		ExecSpec{Command: "quick"}, nil, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Exec failed: %v", err)
+	}
+	if took := time.Since(started); took > 2*time.Second {
+		t.Errorf("the second command waited %s for the first one", took)
+	}
+
+	// The first one is still running: it takes five seconds.
+	select {
+	case err := <-first:
+		t.Fatalf("the first command ended early: %v", err)
+	default:
+	}
+}
+
+// TestExec_EachCommandHasItsOwnExitCode is the exit code of a command.
+//
+// Two commands can run in the same box at the same time, and each of
+// them says how it ended on its own: one command's ending is not
+// another's.
+func TestExec_EachCommandHasItsOwnExitCode(t *testing.T) {
+	fake := &fakePodman{}
+	manager := newFakeManager(t, fake)
+
+	manager.binary = runtimeThatRunsTheScript(t, t.TempDir(), "")
+
+	type ended struct {
+		code int
+		err  error
+	}
+	results := make(chan ended, 2)
+	for _, command := range []string{"sleep 1; exit 42", "sleep 1; exit 7"} {
+		go func(command string) {
+			code, err := manager.Exec(context.Background(), "web",
+				ExecSpec{Command: command}, nil, io.Discard, io.Discard)
+			results <- ended{code: code, err: err}
+		}(command)
+	}
+
+	seen := map[int]bool{}
+	for i := 0; i < 2; i++ {
+		got := <-results
+		if got.err != nil {
+			t.Fatalf("Exec failed: %v", got.err)
+		}
+		if got.code != 42 && got.code != 7 {
+			t.Errorf("a command left with the code %d, want 42 or 7", got.code)
+			continue
+		}
+		seen[got.code] = true
+	}
+	for _, code := range []int{42, 7} {
+		if !seen[code] {
+			t.Errorf("the code %d was never seen", code)
+		}
 	}
 }
 

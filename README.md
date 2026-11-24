@@ -1627,11 +1627,21 @@ $ tnt box ssh --print-config          # the ssh configuration to use
 The exit code is the command's own, so a script that runs something in a box
 can see how it ended.
 
-**The runtime is given an input of its own.** `podman exec` waits for *its*
-input to end before it says the command is done, and the session's input
-does not end when the command does. So the machine holds the pipe, and the
-command says how it ended by leaving its exit code in the box, in
-`/var/lib/tnt/exit`. The machine reads it there and tells the client.
+**The runtime's exit code is the command's exit code.** The command runs in
+the box's container, and the runtime is what runs it — so the runtime says
+how the command ended, and the machine says it back to the client. There is
+nothing for the command to write down.
+
+**The runtime is given an input of its own.** The session's input does not end
+when the command does — the person at the keyboard is still there — so the
+machine holds the pipe and the runtime reads from that. The command's own
+input still comes from the session; only the runtime's copy of it is the
+machine's.
+
+**A box carries many sessions at once.** The machine keeps a lock for the
+box's own state — waking the box up, asking it about its users — and the
+command runs outside it. Two people can work in the same box at the same time,
+and neither of them waits for the other.
 
 **A session with a terminal ends when its input ends.** A session with a
 terminal is a person at a keyboard, and when that keyboard is gone — the

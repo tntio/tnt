@@ -598,9 +598,16 @@ func (m *Manager) run(ctx context.Context, b *box, remove bool) (string, error) 
 
 	out, err := m.podman(ctx, argv...)
 	if err != nil {
-		// The name may still be held by a container the runtime is
-		// taking away: it is cleared, and the box is tried again.
+		// The name is taken. It may be a container that is up: the
+		// box was started by somebody else, and it is the box we
+		// want. Or it may be one that is not: the runtime is taking
+		// it away, and the name will be free.
 		if nameTaken(out) {
+			running, ip, found := m.inspect(ctx, b)
+			if found && running && ip != "" {
+				// Somebody else started the box, and it is up.
+				return ip, nil
+			}
 			if err := m.removeContainer(ctx, b.name); err != nil {
 				return "", err
 			}

@@ -130,6 +130,43 @@ func TestPodman_EveryBoxGetsANetworkOfItsOwn(t *testing.T) {
 	}
 }
 
+// TestPodman_TheNameIsTakenByABoxThatIsUp is the box somebody else
+// started.
+//
+// The machine looks at the runtime before it makes a box, and the box is
+// not there. Then it tries to make it, and the runtime says the name is
+// taken: somebody else started the box in between.
+//
+// The box that is up is the box the machine wanted. It does not make
+// another one, and it does not take the running one away.
+func TestPodman_TheNameIsTakenByABoxThatIsUp(t *testing.T) {
+	fake := &fakePodman{taken: true}
+	manager := newFakeManager(t, fake)
+
+	if err := manager.Start(context.Background(), "web"); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+
+	// The box is the one that is up, and it has an address.
+	address, err := manager.Ensure(context.Background(), "web", 22)
+	if err != nil {
+		t.Fatalf("Ensure failed: %v", err)
+	}
+	if address == "" {
+		t.Errorf("the box has no address")
+	}
+
+	// The machine tried once, and the running container is still there.
+	if len(fake.starts) != 1 {
+		t.Errorf("the machine ran the container %d times, want 1", len(fake.starts))
+	}
+	for name, up := range fake.containers {
+		if !up {
+			t.Errorf("the container %s was taken away", name)
+		}
+	}
+}
+
 // TestPodman_TheNetworkGoesWithTheBox is the machine keeping nothing.
 //
 // A box that is deleted is not a box, and the network it was on goes
@@ -220,6 +257,9 @@ type fakePodman struct {
 	// with --rm is taken away with it, and one that was run without is
 	// there, stopped, with the reason in it.
 	dies bool
+	// taken says the runtime refuses to make the container: the name is
+	// held by one that is already up. It is what a race looks like.
+	taken bool
 	// containers holds the containers the runtime has, by name: true
 	// when the container is running, false when it is there but has
 	// fallen over.
@@ -290,6 +330,13 @@ func (f *fakePodman) run(ctx context.Context, args ...string) ([]byte, error) {
 		}
 		f.networksOf[name] = flagArg(args, "--network")
 		f.boxesOf[name] = flagArg(args, "--label")
+		if f.taken {
+			// Somebody else started the box while the machine was
+			// looking: the name is taken, and the container is up.
+			f.containers[name] = true
+			return []byte("Error: creating container storage: name is already in use"),
+				errors.New("exit status 125")
+		}
 		switch {
 		case !f.dies:
 			f.containers[name] = true

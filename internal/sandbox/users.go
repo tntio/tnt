@@ -215,7 +215,7 @@ func (m *Manager) capture(ctx context.Context, b *box, argv ...string) (string, 
 	if run == nil {
 		// The machine is asking the box a question: there is no
 		// terminal and no session, so the question has no input.
-		run = m.runCommandFor(b, ExecSpec{})
+		run = m.runCommandFor(ExecSpec{})
 	}
 
 	var out bytes.Buffer
