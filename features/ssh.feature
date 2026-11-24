@@ -127,6 +127,13 @@
     那么 退出码应该是 0
     并且 输出应该包含 as alice
 
+  # sftp 服务是箱子自己的程序。发行版不把它放在 PATH 上：Ubuntu 在
+  # /usr/lib/openssh，Fedora 在 /usr/libexec/openssh —— 箱子自己的 sshd
+  # 也是照配置里的绝对路径跑它的，从来没要求过它在 PATH 上。所以找它的
+  # 时候，PATH 之外也要看发行版放程序的地方。
+  #
+  # 箱子里没有它的时候，客户端要听到原因：scp 只说一句 Connection closed，
+  # 人会以为是网络断了。
   场景: sftp 走的是箱子里的 sftp 服务
     假如 我有一个 project
     并且 我有权限使用机群 pool
@@ -141,6 +148,22 @@
     当 我执行 "tnt box ssh mybox --sftp"
     那么 退出码应该是 0
     并且 输出应该包含 sftp-server
+
+  场景: 箱子里没有 sftp server 时，客户端听到原因
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 我把机器接入机群 pool
+    并且 我启动真网关
+    并且 网关已经报出自己的地址
+    并且 我启动 "tnt fleet node --sandbox stub"
+    并且 节点已经连上平台
+    并且 箱子里没有 sftp server
+    当 我清空输出
+    并且 我执行 "tnt box create mybox"
+    那么 退出码应该是 0
+    当 我执行 "tnt box ssh mybox --sftp"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 this box has no sftp server
 
   场景: agent 转发把客户端的 agent 送进箱子
     假如 我有一个 project
