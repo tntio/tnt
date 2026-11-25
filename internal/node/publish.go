@@ -74,6 +74,11 @@ type Publisher struct {
 	Logf func(format string, args ...any)
 
 	mu sync.Mutex
+	// registerMu serialises registrations: the platform may ask for the
+	// same publish twice — once because the box came up, once because
+	// the box is already running — and the second one should not open a
+	// second control connection.
+	registerMu sync.Mutex
 	// gateway is where the gateway listens, e.g. "127.0.0.1:8443". The
 	// platform says so when the machine connects.
 	gateway string
@@ -178,10 +183,20 @@ func (p *Publisher) machineID() string {
 // The local endpoint is not a fixed string but a dialer: the box can move —
 // the box was restarted — and the machine is asked again when that happens.
 func (p *Publisher) Publish(ctx context.Context, id, box string, port int, local LocalDialer) error {
+	p.registerMu.Lock()
+	defer p.registerMu.Unlock()
+
 	p.mu.Lock()
+	_, already := p.controls[id]
 	p.published[id] = publishedPort{port: port, box: box, local: local}
 	p.mu.Unlock()
 
+	// The platform may say the same thing twice: a box that came up is
+	// registered, and the platform tells the machine again when it
+	// reconciles. One control connection is enough.
+	if already {
+		return nil
+	}
 	return p.register(ctx, id, port)
 }
 
@@ -236,7 +251,10 @@ func (p *Publisher) register(ctx context.Context, id string, port int) error {
 	p.controls[id] = control
 	p.mu.Unlock()
 
-	go p.serve(ctx, control, id)
+	// The control connection outlives the call that made it: a caller's
+	// context is a request, and the publish is not. `Unpublish` or
+	// `Close` is what takes it down.
+	go p.serve(context.Background(), control, id)
 	return nil
 }
 
@@ -248,6 +266,34 @@ func (p *Publisher) Unpublish(id string) {
 	delete(p.published, id)
 	p.mu.Unlock()
 	if ok {
+		control.conn.Close()
+	}
+}
+
+// UnpublishBox stops publishing every port of a box.
+//
+// It is what happens when a box goes to sleep or goes away: the box is
+// not running, so its names must stop working. The publish records stay —
+// only the control connections go.
+func (p *Publisher) UnpublishBox(box string) {
+	p.registerMu.Lock()
+	defer p.registerMu.Unlock()
+
+	p.mu.Lock()
+	controls := []*controlConn{}
+	for id, entry := range p.published {
+		if entry.box != box {
+			continue
+		}
+		if control, ok := p.controls[id]; ok {
+			controls = append(controls, control)
+			delete(p.controls, id)
+		}
+		delete(p.published, id)
+	}
+	p.mu.Unlock()
+
+	for _, control := range controls {
 		control.conn.Close()
 	}
 }
@@ -318,31 +364,10 @@ func (p *Publisher) openWork(ctx context.Context, publishID, workID string) {
 		return
 	}
 
-	conn, br, err := p.dial(ctx, addr)
-	if err != nil {
-		return
-	}
-
-	if err := WriteWork(conn, publishID, workID); err != nil {
-		conn.Close()
-		return
-	}
-
-	reply, err := br.ReadString('\n')
-	if err != nil {
-		conn.Close()
-		return
-	}
-	if !strings.Contains(reply, " 200 ") {
-		conn.Close()
-		return
-	}
-
 	p.mu.Lock()
 	entry, wanted := p.published[publishID]
 	p.mu.Unlock()
 	if !wanted {
-		conn.Close()
 		return
 	}
 
@@ -350,6 +375,23 @@ func (p *Publisher) openWork(ctx context.Context, publishID, workID string) {
 	// reaches the machine's SSH endpoint, and the session it carries
 	// runs in the box.
 	if entry.shell {
+		conn, br, err := p.dial(ctx, addr)
+		if err != nil {
+			return
+		}
+		if err := WriteWork(conn, publishID, workID); err != nil {
+			conn.Close()
+			return
+		}
+		reply, err := br.ReadString('\n')
+		if err != nil {
+			conn.Close()
+			return
+		}
+		if !strings.Contains(reply, " 200 ") {
+			conn.Close()
+			return
+		}
 		if p.Shell == nil {
 			p.logf("the publish %s wants a shell, and this machine has none", publishID)
 			conn.Close()
@@ -359,9 +401,40 @@ func (p *Publisher) openWork(ctx context.Context, publishID, workID string) {
 		return
 	}
 
+	// The box is dialled first, and the work connection is only opened
+	// once there is something to carry.
+	//
+	// That is what lets the gateway tell a port that is listening from
+	// one that is not: a work connection that never arrives is a dial
+	// that failed, and the gateway asks again instead of handing the
+	// client a connection into nothing.
 	localConn, err := p.dialLocal(ctx, entry.local)
 	if err != nil {
+		p.logf("nothing answered on %s:%d: %v", entry.box, entry.port, err)
+		return
+	}
+
+	conn, br, err := p.dial(ctx, addr)
+	if err != nil {
+		localConn.Close()
+		return
+	}
+
+	if err := WriteWork(conn, publishID, workID); err != nil {
 		conn.Close()
+		localConn.Close()
+		return
+	}
+
+	reply, err := br.ReadString('\n')
+	if err != nil {
+		conn.Close()
+		localConn.Close()
+		return
+	}
+	if !strings.Contains(reply, " 200 ") {
+		conn.Close()
+		localConn.Close()
 		return
 	}
 

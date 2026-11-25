@@ -127,6 +127,12 @@ func NewServer(store *store.Store) *Server {
 	s.hub = NewNodeHub(store)
 	s.keeper = NewBoxKeeper(store, s.hub)
 	s.reconciler = NewReconciler(store, s.hub)
+
+	// The gateway asks the platform to wake a box, and this is the key
+	// that says the request is the gateway's. It lives in the database
+	// the two processes share, so nothing has to be configured twice.
+	// The wake endpoint answers 503 if the key could not be written.
+	_, _ = store.EnsureInternalKey(internalWakeKey)
 	return s
 }
 
@@ -347,6 +353,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "/healthz":
 		s.health(w, r)
+	case path == "/internal/wake" && r.Method == http.MethodPost:
+		s.wake(w, r)
 	case path == "/projects" && r.Method == http.MethodPost:
 		s.createProject(w, r)
 	case path == "/projects/current" && r.Method == http.MethodGet:

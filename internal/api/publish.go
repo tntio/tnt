@@ -27,6 +27,9 @@ type Publish struct {
 	Port int `json:"port"`
 	// Kind says what the publish opens: "port" or "shell".
 	Kind string `json:"kind"`
+	// Public says the publish is open to anybody: no client certificate
+	// is needed, and the name is the address.
+	Public bool `json:"public"`
 	// Gateway is where the gateway listens. The node publishes there,
 	// so the client goes there too.
 	Gateway string `json:"gateway"`
@@ -76,6 +79,22 @@ func (c *Client) CreatePublish(ctx context.Context, boxID string, port int) (*Pu
 // talks to is the machine's SSH endpoint.
 func (c *Client) CreateShellPublish(ctx context.Context, boxID string) (*Publish, error) {
 	body, err := json.Marshal(map[string]any{"kind": PublishKindShell})
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	return c.createPublish(ctx, boxID, body)
+}
+
+// CreatePublicPublish publishes a port to anybody who knows the name.
+//
+// An empty name asks the platform for a random one. The name is global:
+// there is one DNS, so a name is taken or it is not.
+func (c *Client) CreatePublicPublish(ctx context.Context, boxID string, port int, name string) (*Publish, error) {
+	request := map[string]any{"kind": PublishKindPort, "port": port, "public": true}
+	if name != "" {
+		request["name"] = name
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}

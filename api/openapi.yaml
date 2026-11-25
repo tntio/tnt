@@ -1084,6 +1084,21 @@ paths:
                     The port inside the box. Not needed for a publish of
                     the box itself.
                   example: 22
+                public:
+                  type: boolean
+                  description: |
+                    Open the port to anybody. The client asks for a name,
+                    and the gateway terminates TLS without asking for a
+                    client certificate. Publication does not start the
+                    box: its names are registered while it runs.
+                  example: true
+                name:
+                  type: string
+                  description: |
+                    The public name, when `public` is set. It is one DNS
+                    label under `tnthub.app`, and it is global. Empty
+                    means the platform picks a random one.
+                  example: demo
             example:
               port: 22
       responses:
@@ -1671,6 +1686,13 @@ components:
             box needs no sshd of its own).
           enum: [port, shell]
           example: port
+        public:
+          type: boolean
+          description: |
+            Whether the publish is open to anybody. A public publish
+            terminates TLS at the gateway and asks for no client
+            certificate: the name is the address, not a credential.
+          example: true
         gateway:
           type: string
           description: |

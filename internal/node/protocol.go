@@ -62,6 +62,13 @@ const (
 	TypeWelcome = "welcome"
 	// TypeAssign asks the node to publish a port.
 	TypeAssign = "assign"
+	// TypeRegister asks the node to publish a port it is already
+	// running.
+	//
+	// It is the difference between "make this reachable" and "make the
+	// box run": publish does not start a box. A box that is not running
+	// is left asleep, and the first public connection wakes it.
+	TypeRegister = "register"
 	// TypeStart asks the node to start a box.
 	//
 	// It is what the platform sends when a box is made: a new box is

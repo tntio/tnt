@@ -28,10 +28,13 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxID str
 	noteProject(r, project)
 
 	// The box is in the path; the body says what to open: a port of the
-	// box, or the box itself.
+	// box, or the box itself. A public publish says so too: the name is
+	// the address, and the port is open to anybody.
 	var body struct {
-		Kind string `json:"kind"`
-		Port int    `json:"port"`
+		Kind   string `json:"kind"`
+		Port   int    `json:"port"`
+		Public bool   `json:"public"`
+		Name   string `json:"name"`
 	}
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -78,6 +81,52 @@ func (s *Server) createPublish(w http.ResponseWriter, r *http.Request, boxID str
 			fmt.Sprintf("box %q does not exist", boxID))
 		return
 	}
+
+	// A public publish is a name, not a client's way in: it does not
+	// place the box, it does not boot the box, and it does not need a
+	// machine to be there right now. The record is the whole thing; the
+	// first public connection wakes the box, and the machine registers
+	// the name when it is running.
+	//
+	// A box that is already running is a box the name works for now, so
+	// the machine is told to register it at once.
+	if body.Public {
+		if kind != api.PublishKindPort {
+			writeError(r, w, http.StatusBadRequest, "bad_request",
+				"a public publish opens a port, not the box itself")
+			return
+		}
+
+		backend := store.NewBackend(s.store, project.ID)
+		publish, err := backend.CreatePublicPublish(r.Context(), boxID, body.Port, body.Name)
+		if err != nil {
+			writeFault(r, w, err)
+			return
+		}
+
+		if box.State == api.BoxStateRunning && box.Node != "" && s.hub.Online(box.Node) {
+			if err := s.hub.Register(box.Node, publish.ID, box.ID,
+				box.Name, publish.Port, publish.Kind); err != nil {
+				// The record stands: the machine registers it again
+				// when it reconnects, and the first client wakes the
+				// box if it is asleep by then.
+				s.hub.logf("could not register the public publish %s: %v", publish.ID, err)
+			}
+		}
+
+		writeJSON(w, http.StatusCreated, api.Publish{
+			ID:      publish.ID,
+			Host:    store.PublishName(publish.ID),
+			Box:     box.Name,
+			Port:    publish.Port,
+			Kind:    publish.Kind,
+			Public:  true,
+			Gateway: s.hub.gateway(),
+			State:   api.PublishReady,
+		})
+		return
+	}
+
 	placed, machine, left, err := s.store.PlaceBox(box.ID)
 	if err != nil {
 		writeFault(r, w, err)

@@ -62,6 +62,17 @@ func runGateway(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitError
 	}
 
+	// A public connection to a sleeping box is woken through the
+	// platform: the gateway knows the name, the platform knows the
+	// machines. The platform's address is the one the project already
+	// remembers, so there is nothing else to configure.
+	if g.endpoint != "" {
+		gw.SetPlatform(g.endpoint)
+	}
+	if g.publicTimeoutSet {
+		gw.SetPublicTimeout(g.publicTimeout)
+	}
+
 	// The tunnel log goes to stderr, so stdout stays clean for the banner.
 	if !g.quiet {
 		gw.SetLogger(env.Stderr)

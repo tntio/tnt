@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"text/tabwriter"
 
@@ -23,7 +24,7 @@ const eventCount = 10
 // runBox dispatches the box subcommands.
 func runBox(ctx context.Context, g *globals, args []string, env *Env) int {
 	if len(args) == 0 {
-		fmt.Fprintln(env.Stderr, "tnt box: expected a subcommand (create, list, delete, start, stop, ssh, port-forward, events, connections)")
+		fmt.Fprintln(env.Stderr, "tnt box: expected a subcommand (create, list, delete, start, stop, ssh, port-forward, publish, unpublish, events, connections)")
 		return ExitUsage
 	}
 
@@ -50,6 +51,10 @@ func runBox(ctx context.Context, g *globals, args []string, env *Env) int {
 		return boxSSH(ctx, g, rest, env)
 	case "port-forward":
 		return boxPortForward(ctx, g, rest, env)
+	case "publish":
+		return boxPublish(ctx, g, rest, env)
+	case "unpublish":
+		return boxUnpublish(ctx, g, rest, env)
 	case "events", "history":
 		return boxEvents(ctx, g, rest, env)
 	case "connections":
@@ -533,6 +538,216 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 			"The box is waiting for a machine of fleet %s — connect one with `tnt fleet connect`\n",
 			box.Fleet)
 	}
+	return ExitOK
+}
+
+// boxPublish publishes a port to anybody who knows the name.
+//
+// It is not port-forward: port-forward is a private way in, with a
+// client certificate and a tnt process alive for as long as the tunnel.
+// Publishing hands the port a name of its own. The CLI exits, and the
+// name keeps working for as long as the box runs — or wakes it when
+// somebody connects.
+//
+// The name is the address, not a credential. `tnt box publish` is the
+// moment a person says the port may be reached by anyone.
+func boxPublish(ctx context.Context, g *globals, args []string, env *Env) int {
+	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box publish: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectServerFlags(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box publish: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box publish: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetFlag(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box publish: %v\n", err)
+		return ExitUsage
+	}
+
+	// `tnt box publish list <box>` looks at the publishes; anything else
+	// is a new one.
+	if len(args) > 0 && args[0] == "list" {
+		return boxPublishList(ctx, g, args[1:], env)
+	}
+
+	if len(args) != 2 {
+		fmt.Fprintln(env.Stderr, "tnt box publish: usage: tnt box publish <box> <port> [--name <name>]")
+		return ExitUsage
+	}
+
+	port, err := strconv.Atoi(args[1])
+	if err != nil || port < 1 || port > 65535 {
+		fmt.Fprintf(env.Stderr, "tnt box publish: %q is not a port\n", args[1])
+		return ExitUsage
+	}
+
+	name := ""
+	if g.nameSet {
+		name = strings.TrimSpace(g.name)
+		// The name goes into a host name. A name that is not a DNS
+		// label is a command-line mistake, not a platform error.
+		if err := gateway.ValidateName("publish", name); err != nil {
+			fmt.Fprintf(env.Stderr, "tnt box publish: %v\n", err)
+			return ExitUsage
+		}
+	}
+
+	conn, err := g.connect(ctx, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box publish: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+
+	box, err := resolveBox(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt box publish", err)
+		return ExitError
+	}
+
+	publish, err := conn.client.CreatePublicPublish(ctx, box.ID, port, name)
+	if err != nil {
+		reportAPIError(env, "tnt box publish", err)
+		return ExitError
+	}
+
+	if g.output == "json" {
+		return reportJSON(env, publish)
+	}
+	fmt.Fprintf(env.Stdout, "Published https://%s -> %s:%d\n",
+		publish.Host, box.Name, publish.Port)
+	return ExitOK
+}
+
+// boxPublishList shows the public publishes on a box.
+func boxPublishList(ctx context.Context, g *globals, args []string, env *Env) int {
+	if len(args) != 1 {
+		fmt.Fprintln(env.Stderr, "tnt box publish list: expected exactly one box name")
+		return ExitUsage
+	}
+
+	conn, err := g.connect(ctx, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box publish list: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+
+	box, err := resolveBox(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt box publish list", err)
+		return ExitError
+	}
+
+	publishes, err := conn.client.ListPublishes(ctx, box.ID)
+	if err != nil {
+		reportAPIError(env, "tnt box publish list", err)
+		return ExitError
+	}
+
+	// Port-forwards are publishes too, but they are private: a list of
+	// what the box publishes is a list of what anybody can reach.
+	public := []api.Publish{}
+	for _, publish := range publishes {
+		if publish.Public {
+			public = append(public, publish)
+		}
+	}
+
+	if g.output == "json" {
+		return reportJSON(env, public)
+	}
+	if len(public) == 0 {
+		fmt.Fprintln(env.Stdout, "No publishes found.")
+		return ExitOK
+	}
+
+	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprint(w, "NAME\tPORT\tURL\n")
+	for _, publish := range public {
+		fmt.Fprintf(w, "%s\t%d\thttps://%s\n", publish.ID, publish.Port, publish.Host)
+	}
+	if err := w.Flush(); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box publish list: %v\n", err)
+		return ExitError
+	}
+	return ExitOK
+}
+
+// boxUnpublish takes a name away.
+//
+// The record goes, and so does the registration: the name stops leading
+// into the box. The box itself is untouched.
+func boxUnpublish(ctx context.Context, g *globals, args []string, env *Env) int {
+	if err := rejectUnknown(g.unknown); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box unpublish: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectServerFlags(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box unpublish: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetSettings(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box unpublish: %v\n", err)
+		return ExitUsage
+	}
+	if err := rejectFleetFlag(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box unpublish: %v\n", err)
+		return ExitUsage
+	}
+	if len(args) != 2 {
+		fmt.Fprintln(env.Stderr, "tnt box unpublish: usage: tnt box unpublish <box> <name>")
+		return ExitUsage
+	}
+
+	conn, err := g.connect(ctx, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt box unpublish: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+
+	box, err := resolveBox(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt box unpublish", err)
+		return ExitError
+	}
+
+	publishes, err := conn.client.ListPublishes(ctx, box.ID)
+	if err != nil {
+		reportAPIError(env, "tnt box unpublish", err)
+		return ExitError
+	}
+	name := strings.TrimSpace(args[1])
+	var found *api.Publish
+	for i := range publishes {
+		if !publishes[i].Public {
+			continue
+		}
+		if publishes[i].ID == name || publishes[i].Host == name {
+			found = &publishes[i]
+			break
+		}
+	}
+	if found == nil {
+		fmt.Fprintf(env.Stderr, "tnt box unpublish: no publish named %q on box %q\n", name, box.Name)
+		return ExitError
+	}
+
+	if err := conn.client.DeletePublish(ctx, box.ID, found.ID); err != nil {
+		reportAPIError(env, "tnt box unpublish", err)
+		return ExitError
+	}
+
+	if g.output == "json" {
+		return reportJSON(env, map[string]string{"unpublished": found.ID})
+	}
+	fmt.Fprintf(env.Stdout, "Unpublished https://%s\n", found.Host)
 	return ExitOK
 }
 

@@ -28,6 +28,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"tnthub.com/tnt/internal/gateway"
 	"tnthub.com/tnt/internal/platform"
@@ -127,6 +128,14 @@ type globals struct {
 	// gateway is the gateway address. Empty means the client starts a
 	// gateway in this process.
 	gateway string
+	// name is the public name `tnt box publish` asks for. Empty means
+	// the platform picks one.
+	name    string
+	nameSet bool
+	// publicTimeout is how long the gateway waits for a public
+	// connection's box. It belongs to `tnt gateway`.
+	publicTimeout    time.Duration
+	publicTimeoutSet bool
 	// project names the local project the command speaks for. Empty
 	// means the current one.
 	project string
@@ -266,6 +275,24 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 				return nil, err
 			}
 			g.gateway = v
+		case "--name":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			g.name = v
+			g.nameSet = true
+		case "--public-timeout":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			d, err := time.ParseDuration(v)
+			if err != nil || d <= 0 {
+				return nil, fmt.Errorf("--public-timeout must be a duration, like 60s")
+			}
+			g.publicTimeout = d
+			g.publicTimeoutSet = true
 		case "--project":
 			v, err := needValue()
 			if err != nil {
@@ -565,25 +592,26 @@ func unknownCommand(group string, system bool, env *Env) int {
 // The flags of `tnt box ssh` mean nothing anywhere else, and ignoring
 // them would hide a wrong command line.
 func foreignFlag(g *globals, group string, rest []string) string {
-	if group == "box" && len(rest) > 0 && rest[0] == "ssh" {
-		return ""
-	}
+	ssh := group == "box" && len(rest) > 0 && rest[0] == "ssh"
+	publish := group == "box" && len(rest) > 0 && rest[0] == "publish"
 
 	for _, f := range []struct {
-		given bool
-		name  string
+		given   bool
+		name    string
+		allowed bool
 	}{
-		{g.stdioSet, "--stdio"},
-		{g.printConfig, "--print-config"},
-		{g.forwardSet, "--forward"},
-		{g.agentSet, "--agent"},
-		{g.userSet, "--user"},
-		{g.sftpSet, "--sftp"},
-		{g.remoteForwardSet, "--remote-forward"},
-		{g.ttySet, "--tty"},
-		{g.envSet, "--env"},
+		{g.stdioSet, "--stdio", ssh},
+		{g.printConfig, "--print-config", ssh},
+		{g.forwardSet, "--forward", ssh},
+		{g.agentSet, "--agent", ssh},
+		{g.userSet, "--user", ssh},
+		{g.sftpSet, "--sftp", ssh},
+		{g.remoteForwardSet, "--remote-forward", ssh},
+		{g.ttySet, "--tty", ssh},
+		{g.envSet, "--env", ssh},
+		{g.nameSet, "--name", publish},
 	} {
-		if f.given {
+		if f.given && !f.allowed {
 			return f.name
 		}
 	}
@@ -614,6 +642,9 @@ func rejectServerFlags(g *globals) error {
 	}
 	if g.quietSet {
 		return fmt.Errorf("--quiet belongs to `tnt server` and `tnt gateway`")
+	}
+	if g.publicTimeoutSet {
+		return fmt.Errorf("--public-timeout belongs to `tnt gateway`")
 	}
 	return nil
 }

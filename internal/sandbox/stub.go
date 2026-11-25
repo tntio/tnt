@@ -45,6 +45,10 @@ type Stub struct {
 	networks map[string]bool
 	// missing holds the programs the stand-in's box does not have.
 	missing map[string]bool
+	// refused holds the ports nothing is listening on. A port that is
+	// not there is part of the picture: a published port the box does
+	// not serve has to fail the way a real one would.
+	refused map[int]bool
 }
 
 // NewStub returns a stand-in sandbox.
@@ -56,6 +60,31 @@ func NewStub() *Stub {
 		running:   map[string]bool{},
 		networks:  map[string]bool{},
 		missing:   map[string]bool{},
+		refused:   map[int]bool{},
+	}
+}
+
+// Refuse says nothing is listening on a port of the box.
+//
+// A published port that the box does not serve is not an error at
+// publish time — the name is the record, and the port may come up later.
+// It is an error when a connection arrives, and this is how a scenario
+// makes that happen.
+func (s *Stub) Refuse(port int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.refused == nil {
+		s.refused = map[int]bool{}
+	}
+	s.refused[port] = true
+	if s.loopbacks != nil {
+		for _, ports := range s.loopbacks {
+			if ln, ok := ports[port]; ok {
+				ln.Close()
+				delete(ports, port)
+			}
+		}
 	}
 }
 
@@ -147,6 +176,12 @@ func (s *Stub) Dial(_ context.Context, name string, _ string, port int) (net.Con
 	s.networks[name] = true
 	if s.loopbacks[name] == nil {
 		s.loopbacks[name] = map[int]net.Listener{}
+	}
+
+	// Nothing is listening on this port. The box is running; the port
+	// is not.
+	if s.refused[port] {
+		return nil, fmt.Errorf("nothing is listening on port %d in the box", port)
 	}
 
 	// The service the scenario put on the box's own loopback, if it put

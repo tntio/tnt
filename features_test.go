@@ -45,6 +45,7 @@ import (
 	"tnthub.com/tnt/internal/api"
 	"tnthub.com/tnt/internal/cli"
 	"tnthub.com/tnt/internal/gateway"
+	"tnthub.com/tnt/internal/pki"
 	"tnthub.com/tnt/internal/platform"
 	"tnthub.com/tnt/internal/project"
 	"tnthub.com/tnt/internal/sandbox"
@@ -1029,6 +1030,10 @@ type scenarioState struct {
 	// certSerial is the certificate the last exchange bought, so a
 	// scenario can ask what happened to it afterwards.
 	certSerial string
+	// publicElapsed is how long the last public connection took to be
+	// answered or closed, and publicRefused says it never got in.
+	publicElapsed time.Duration
+	publicRefused bool
 	// terminal is the terminal a scenario gave its command, if it asked
 	// for one. A command at a keyboard behaves differently, and a
 	// scenario can only see that with a terminal of its own.
@@ -1437,7 +1442,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			st.mu.Unlock()
 
 			go func() {
-				runCLI(runCtx, st, "tnt gateway --addr 127.0.0.1:0", apiURL, gw, gwTLS)
+				runCLI(runCtx, st, "tnt gateway --addr 127.0.0.1:0 --public-timeout 4s", apiURL, gw, gwTLS)
 			}()
 
 			deadline := time.Now().Add(3 * time.Second)
@@ -1494,6 +1499,111 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			if addr == "" {
 				return ctx, fmt.Errorf("the gateway did not report its address:\n%s", st.out())
 			}
+			return ctx, nil
+		})
+
+		// 用名字连网关：这才是公网客户端的样子 —— 只有 TLS 和 SNI，没有
+		// 客户端证书。证书是平台 CA 签的 wildcard，所以客户端信任同一
+		// 个 CA 就能验过。
+		sc.Step(`^我用名字 (\S+) 连接网关并发送 (.*)$`, func(ctx context.Context, name, payload string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			st.mu.Lock()
+			addr := st.gatewayAddr
+			st.mu.Unlock()
+			if addr == "" {
+				return ctx, fmt.Errorf("no gateway is running")
+			}
+
+			authority, err := pki.Load(pki.DirForState(st.statePath))
+			if err != nil {
+				return ctx, fmt.Errorf("load the platform's authority: %v", err)
+			}
+
+			started := time.Now()
+			conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second},
+				"tcp", addr, &tls.Config{
+					RootCAs:    authority.Pool(),
+					ServerName: name,
+					MinVersion: tls.VersionTLS12,
+				})
+			if err != nil {
+				st.mu.Lock()
+				st.publicRefused = true
+				st.publicElapsed = time.Since(started)
+				st.echoed = ""
+				st.mu.Unlock()
+				return ctx, nil
+			}
+			defer conn.Close()
+
+			if _, err := conn.Write([]byte(unescapeNewlines(payload))); err != nil {
+				st.mu.Lock()
+				st.publicRefused = true
+				st.publicElapsed = time.Since(started)
+				st.mu.Unlock()
+				return ctx, nil
+			}
+
+			// A public connection is closed at the timeout when nothing
+			// answers, so the read is given longer than that.
+			conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+			raw, _ := io.ReadAll(conn)
+			elapsed := time.Since(started)
+
+			st.mu.Lock()
+			st.echoed = string(raw)
+			st.publicElapsed = elapsed
+			st.publicRefused = len(raw) == 0
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^网关应该不接受这个连接$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			st.mu.Lock()
+			refused := st.publicRefused
+			elapsed := st.publicElapsed
+			st.mu.Unlock()
+			if !refused {
+				return ctx, fmt.Errorf("the gateway accepted a connection for a name that is not published (after %s)", elapsed)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^网关应该等到超时才关掉这个连接$`, func(ctx context.Context) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			st.mu.Lock()
+			elapsed := st.publicElapsed
+			got := st.echoed
+			st.mu.Unlock()
+			if got != "" {
+				return ctx, fmt.Errorf("the connection was answered with %q, want nothing", got)
+			}
+			// The gateway is told to wait four seconds in this harness.
+			// Waiting at least half of it is what "until the timeout"
+			// means here.
+			if elapsed < 2*time.Second {
+				return ctx, fmt.Errorf("the connection was closed after %s, want it to wait for the timeout", elapsed)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^箱子的 (\d+) 端口没有在听$`, func(ctx context.Context, port string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			number, err := strconv.Atoi(port)
+			if err != nil {
+				return ctx, fmt.Errorf("%q is not a port: %v", port, err)
+			}
+
+			st.mu.Lock()
+			stand, ok := st.sandbox.(*sandbox.Stub)
+			st.mu.Unlock()
+			if !ok || stand == nil {
+				return ctx, fmt.Errorf("there is no machine running")
+			}
+			stand.Refuse(number)
 			return ctx, nil
 		})
 
@@ -2360,7 +2470,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			got := st.echoed
 			st.mu.Unlock()
 			if !strings.Contains(got, want) {
-				return ctx, fmt.Errorf("received %q, want it to contain %q", got, want)
+				return ctx, fmt.Errorf("received %q, want it to contain %q\nstderr:\n%s", got, want, st.errOut())
 			}
 			return ctx, nil
 		})

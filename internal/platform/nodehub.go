@@ -243,6 +243,99 @@ func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int, kind st
 	}
 }
 
+// Register asks a machine to publish a port of a box that is already
+// running.
+//
+// It is assign without the start: publishing a port does not boot a box.
+// The box is asleep, and it stays asleep until somebody connects.
+//
+// The caller waits for the machine to say it has, so a name that is
+// handed out is a name that works.
+func (h *NodeHub) Register(nodeID, publishID, boxID, box string, port int, kind string) error {
+	conn, ok := h.connection(nodeID)
+	if !ok {
+		return fmt.Errorf("the machine carrying this box is not connected")
+	}
+
+	ch := make(chan error, 1)
+	h.mu.Lock()
+	h.waiting[publishID] = ch
+	h.mu.Unlock()
+
+	defer func() {
+		h.mu.Lock()
+		delete(h.waiting, publishID)
+		h.mu.Unlock()
+	}()
+
+	raw, err := node.Encode(node.Message{
+		Type:  node.TypeRegister,
+		ID:    publishID,
+		BoxID: boxID,
+		Box:   box,
+		Port:  port,
+		Kind:  kind,
+	})
+	if err != nil {
+		return err
+	}
+	if err := conn.write(raw); err != nil {
+		return fmt.Errorf("tell the machine to publish: %w", err)
+	}
+
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(publishTimeout):
+		return api.NewFault(504, "publish_timeout",
+			"the machine did not answer in time — it may be busy or gone")
+	}
+}
+
+// register tells a machine to register a public publish, and does not
+// wait for the answer.
+//
+// It is the version for the places that must not block — the node's own
+// read loop — and the machine reports what happened on the same
+// connection.
+func (h *NodeHub) register(nodeID, publishID, boxID, box string, port int) {
+	conn, ok := h.connection(nodeID)
+	if !ok {
+		return
+	}
+
+	raw, err := node.Encode(node.Message{
+		Type:  node.TypeRegister,
+		ID:    publishID,
+		BoxID: boxID,
+		Box:   box,
+		Port:  port,
+		Kind:  api.PublishKindPort,
+	})
+	if err != nil {
+		return
+	}
+	if err := conn.write(raw); err != nil {
+		h.logf("could not tell the machine %s to register %s: %v", nodeID, publishID, err)
+	}
+}
+
+// registerPublicPublishes tells a machine about every public publish of
+// a box it runs.
+//
+// The names follow the box: publish writes the record, and the machine
+// registers it whenever the box is up — when it is published, when it
+// starts, and when the machine comes back after a restart.
+func (h *NodeHub) registerPublicPublishes(nodeID, boxID string) {
+	box, ok := h.store.BoxByID(boxID)
+	if !ok || box.Node != nodeID {
+		return
+	}
+	for _, publish := range h.store.PublicPublishes(boxID) {
+		h.register(nodeID, publish.ID, box.ID, box.Name, publish.Port)
+	}
+}
+
 // Start asks a machine to boot a box.
 //
 // It is what the platform does when a box is made: a new box is not
@@ -546,6 +639,12 @@ func (h *NodeHub) serve(conn *websocket.Conn, nc *nodeConn) {
 			if err := h.store.ReportState(nc.id, msg.BoxID, msg.State, msg.Message); err != nil {
 				h.logf("could not record the state of the box %s: %v", msg.BoxID, err)
 			}
+			// A box that just came up has names to register. It is
+			// done on its own: this is the read loop, and the
+			// machine's answer comes back on the same connection.
+			if msg.State == api.BoxStateRunning {
+				go h.registerPublicPublishes(nc.id, msg.BoxID)
+			}
 		case node.TypeRunning:
 			// The machine says what it has running, and that is the
 			// truth: the platform brings its own picture into line.
@@ -611,6 +710,18 @@ func (h *NodeHub) reconcileRunning(nc *nodeConn, reported []string) {
 			continue
 		}
 		h.letGo(nc, id)
+	}
+
+	// The machine's list is also the moment to put its names back.
+	//
+	// A machine that restarted lost its control connections, and a
+	// gateway that restarted forgot them. The records are still there,
+	// and the boxes are running: the machine registers them again.
+	for _, id := range reported {
+		if id == "" {
+			continue
+		}
+		go h.registerPublicPublishes(nc.id, id)
 	}
 }
 

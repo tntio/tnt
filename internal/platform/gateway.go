@@ -2,15 +2,18 @@ package platform
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +26,29 @@ import (
 // workTimeout is how long the gateway waits for a machine to open the
 // connection it asked for.
 const workTimeout = 5 * time.Second
+
+// publicWakeTimeout is how long a public connection may wait for a box to
+// come up.
+//
+// A sleeping box has to be woken: the platform puts it on a machine, the
+// machine boots it, and the machine registers the name with the gateway.
+// Sixty seconds is long enough for a box that is going to come up at all,
+// and short enough that a client is not left hanging forever.
+const publicWakeTimeout = 60 * time.Second
+
+// publicAttemptTimeout is how long one work request waits.
+//
+// The machine only opens a work connection when the port answers. Asking
+// again is cheap, and a port that is not listening fails fast.
+const publicAttemptTimeout = time.Second
+
+// publicPoll is how often the gateway looks for the control connection it
+// is waiting for.
+const publicPoll = 50 * time.Millisecond
+
+// wakeRequestTimeout is how long the platform may take to accept a wake
+// request.
+const wakeRequestTimeout = 5 * time.Second
 
 // connectionHeartbeat is how often the gateway says that it is still
 // there.
@@ -75,6 +101,13 @@ type Gateway struct {
 	// id names this gateway in the connections table.
 	id string
 
+	// platform is the API endpoint the gateway asks to wake a sleeping
+	// box. Empty means the gateway was not told, and a public
+	// connection to a sleeping box cannot wake it.
+	platform string
+	// publicTimeout is how long a public connection waits for a box.
+	publicTimeout time.Duration
+
 	ln   net.Listener
 	addr string
 
@@ -84,6 +117,9 @@ type Gateway struct {
 	controls map[string]*control
 	// pending maps a work id to the connection waiting for it.
 	pending map[string]chan *workConn
+	// waking holds the boxes a public connection is waking, so a
+	// hundred clients arriving at once wake a box once.
+	waking map[string]chan struct{}
 }
 
 // workConn is a connection a machine opened to carry one client's bytes.
@@ -152,6 +188,7 @@ func NewGateway(store *store.Store) (*Gateway, error) {
 		id:       gatewayID(),
 		controls: map[string]*control{},
 		pending:  map[string]chan *workConn{},
+		waking:   map[string]chan struct{}{},
 	}, nil
 }
 
@@ -183,6 +220,29 @@ func (g *Gateway) SetLogger(w io.Writer) {
 		return
 	}
 	g.logger = log.New(w, "", log.LstdFlags|log.Lmicroseconds)
+}
+
+// SetPlatform records where the platform API is.
+//
+// The gateway needs it for one thing: waking a sleeping box when a public
+// client arrives. The platform is the one that knows the machines.
+func (g *Gateway) SetPlatform(endpoint string) {
+	g.platform = strings.TrimRight(strings.TrimSpace(endpoint), "/")
+}
+
+// SetPublicTimeout says how long a public connection waits for a box.
+//
+// Zero means the default: a minute.
+func (g *Gateway) SetPublicTimeout(d time.Duration) {
+	g.publicTimeout = d
+}
+
+// waits returns how long a public connection may wait.
+func (g *Gateway) waits() time.Duration {
+	if g.publicTimeout > 0 {
+		return g.publicTimeout
+	}
+	return publicWakeTimeout
 }
 
 // Listen opens the gateway's listener. An empty address means a loopback
@@ -265,18 +325,22 @@ func (g *Gateway) Close() error {
 func (g *Gateway) handle(raw net.Conn) {
 	defer raw.Close()
 
-	conn := tls.Server(raw, &tls.Config{
-		Certificates: []tls.Certificate{g.cert},
-		// The whole point: a connection without a certificate the
-		// platform signed is not a connection at all.
-		ClientAuth: tls.RequireAndVerifyClientCert,
-		ClientCAs:  g.client,
-	})
+	conn := tls.Server(raw, g.tlsConfig())
 	if err := conn.Handshake(); err != nil {
 		return
 	}
 
 	state := conn.ConnectionState()
+	from := raw.RemoteAddr().String()
+
+	// A public name is the whole way in: TLS terminates here with the
+	// wildcard certificate, no client certificate is asked for, and the
+	// bytes are forwarded. The name is the address, not a credential.
+	if publish, ok := g.publicPublish(state.ServerName); ok {
+		g.public(conn, publish, from)
+		return
+	}
+
 	if len(state.PeerCertificates) == 0 {
 		return
 	}
@@ -299,7 +363,6 @@ func (g *Gateway) handle(raw net.Conn) {
 		return
 	}
 	serverName := state.ServerName
-	from := raw.RemoteAddr().String()
 
 	br := bufio.NewReader(conn)
 	line, err := br.ReadString('\n')
@@ -318,6 +381,55 @@ func (g *Gateway) handle(raw net.Conn) {
 
 	port, kind := parseRequest(line)
 	g.tunnel(conn, br, account, serverName, port, kind, from)
+}
+
+// tlsConfig picks the certificate and the rules from the name in the
+// handshake.
+//
+// One listener serves both kinds of caller. A name that belongs to a
+// public publish gets the public certificate and no client certificate.
+// Everything else is the private side: the platform's server certificate,
+// and a client certificate the platform signed.
+func (g *Gateway) tlsConfig() *tls.Config {
+	internal := &tls.Config{
+		Certificates: []tls.Certificate{g.cert},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    g.client,
+	}
+	public := &tls.Config{
+		Certificates: []tls.Certificate{g.cert},
+		ClientAuth:   tls.NoClientCert,
+	}
+	return &tls.Config{
+		Certificates: []tls.Certificate{g.cert},
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			if _, ok := g.publicPublish(hello.ServerName); ok {
+				return public, nil
+			}
+			return internal, nil
+		},
+	}
+}
+
+// publicPublish resolves a server name to a public publish.
+//
+// The name is the publish's id: one label under tnthub.app, so the
+// gateway knows which port the bytes go to before a byte of application
+// data is exchanged.
+func (g *Gateway) publicPublish(serverName string) (store.Publish, bool) {
+	name := strings.ToLower(strings.TrimSpace(serverName))
+	if !strings.HasSuffix(name, ".tnthub.app") {
+		return store.Publish{}, false
+	}
+	name = strings.TrimSuffix(name, ".tnthub.app")
+	if name == "" || strings.Contains(name, ".") {
+		return store.Publish{}, false
+	}
+	publish, ok := g.store.FindPublish(name)
+	if !ok || !publish.Public {
+		return store.Publish{}, false
+	}
+	return publish, true
 }
 
 // publish takes a machine's control connection.
@@ -523,8 +635,194 @@ func (g *Gateway) tunnel(conn net.Conn, br *bufio.Reader, account, serverName st
 	wg.Wait()
 }
 
-// openConnection records a client that is going into a box.
+// public carries a public client's bytes into the published port.
 //
+// There is no request frame: the client is an ordinary TLS client, and
+// what it sends is the application's own protocol. The name in the
+// handshake said which port, and the gateway does not parse anything
+// after that.
+//
+// A box that is asleep has no control connection, so the gateway asks the
+// platform to wake it and waits. A port that is not listening gets no
+// work connection, and the gateway asks again until the public timeout —
+// then the client's connection is closed. Publishing a port is not a
+// promise that something is on the other end.
+func (g *Gateway) public(conn net.Conn, publish store.Publish, from string) {
+	// The client is on its way into the box. It is written down before
+	// the tunnel is up, because a box somebody is about to use must not
+	// be put to sleep while the client is still on its way.
+	connection := g.openConnection(publish, publish.Project, from)
+	defer g.closeConnection(connection)
+
+	// The certificate is not the client's: a public publish has no
+	// account. The connection belongs to the project that published the
+	// port, which is what the connections table says.
+	control, ok := g.controlFor(publish)
+	if !ok {
+		g.logf("public publish=%s: the box is not reachable", publish.ID)
+		return
+	}
+
+	deadline := time.Now().Add(g.waits())
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			g.logf("public publish=%s: nothing answered on port %d before the timeout",
+				publish.ID, publish.Port)
+			return
+		}
+		attempt := publicAttemptTimeout
+		if remaining < attempt {
+			attempt = remaining
+		}
+
+		workID := workID()
+		ch := make(chan *workConn, 1)
+		g.mu.Lock()
+		g.pending[workID] = ch
+		g.mu.Unlock()
+
+		if err := control.request(workID); err != nil {
+			g.mu.Lock()
+			delete(g.pending, workID)
+			g.mu.Unlock()
+			g.logf("public publish=%s: could not ask for a connection: %v", publish.ID, err)
+			return
+		}
+
+		select {
+		case work := <-ch:
+			g.serveWork(conn, work, workID)
+			return
+		case <-time.After(attempt):
+			g.mu.Lock()
+			delete(g.pending, workID)
+			g.mu.Unlock()
+		}
+	}
+}
+
+// serveWork pipes one client's bytes through a work connection.
+func (g *Gateway) serveWork(conn net.Conn, work *workConn, workID string) {
+	defer func() {
+		g.mu.Lock()
+		delete(g.pending, workID)
+		g.mu.Unlock()
+	}()
+	defer close(work.done)
+	defer work.conn.Close()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		io.Copy(work.conn, conn)
+		closeWrite(work.conn)
+	}()
+	go func() {
+		defer wg.Done()
+		io.Copy(conn, work.conn)
+		closeWrite(conn)
+	}()
+	wg.Wait()
+}
+
+// controlFor returns the machine's control connection for a publish,
+// waking the box if there is none.
+func (g *Gateway) controlFor(publish store.Publish) (*control, bool) {
+	if c := g.control(publish.ID); c != nil {
+		return c, true
+	}
+
+	if err := g.wake(publish); err != nil {
+		g.logf("public publish=%s: could not wake the box: %v", publish.ID, err)
+	}
+
+	deadline := time.Now().Add(g.waits())
+	for {
+		if c := g.control(publish.ID); c != nil {
+			return c, true
+		}
+		if time.Now().After(deadline) {
+			return nil, false
+		}
+		time.Sleep(publicPoll)
+	}
+}
+
+// control returns a publish's control connection, if there is one.
+func (g *Gateway) control(id string) *control {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.controls[id]
+}
+
+// wake asks the platform to bring a box up.
+//
+// A hundred clients arriving at once wake a box once: the first one
+// makes the request and the others wait for it. They all still wait for
+// the control connection, which is the thing that says the box is up.
+func (g *Gateway) wake(publish store.Publish) error {
+	g.mu.Lock()
+	if ch, ok := g.waking[publish.Box]; ok {
+		g.mu.Unlock()
+		select {
+		case <-ch:
+			return nil
+		case <-time.After(wakeRequestTimeout):
+			return fmt.Errorf("the box is already being woken")
+		}
+	}
+	ch := make(chan struct{})
+	g.waking[publish.Box] = ch
+	g.mu.Unlock()
+
+	defer func() {
+		g.mu.Lock()
+		delete(g.waking, publish.Box)
+		close(ch)
+		g.mu.Unlock()
+	}()
+
+	return g.postWake(publish.ID)
+}
+
+// postWake sends the wake request to the platform.
+func (g *Gateway) postWake(publishID string) error {
+	endpoint := g.platform
+	if endpoint == "" {
+		return fmt.Errorf("the platform endpoint is not known")
+	}
+	key, ok := g.store.InternalKey("wake")
+	if !ok || key == "" {
+		return fmt.Errorf("the platform has not written its wake key")
+	}
+
+	body, err := json.Marshal(map[string]string{"publish": publishID})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost,
+		endpoint+"/internal/wake", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(internalKeyHeader, key)
+
+	client := &http.Client{Timeout: wakeRequestTimeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("the platform answered %s", resp.Status)
+	}
+	return nil
+}
+
+// openConnection records a client that is going into a box.
 // The gateway is the one that sees the clients arrive and go, so it is the
 // one that writes them down. The platform reads the table to know which
 // boxes are in use: a box somebody is connected to is a box that stays

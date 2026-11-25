@@ -45,6 +45,12 @@ const removeTimeout = 30 * time.Second
 // this time is a box the machine reports as being in error.
 const startTimeout = 5 * time.Minute
 
+// registerTimeout is how long registering a published port may take.
+//
+// The machine only has to open one connection to the gateway, so this is
+// a network timeout rather than a boot timeout.
+const registerTimeout = 15 * time.Second
+
 // stopTimeout is how long a box that is being put to sleep may take.
 //
 // Stopping a box is a matter of asking the runtime to stop a container: it
@@ -289,6 +295,8 @@ func (c *Client) session(ctx context.Context) error {
 		switch msg.Type {
 		case TypeAssign:
 			c.assign(ctx, conn, msg)
+		case TypeRegister:
+			c.registerBox(conn, msg)
 		case TypeStart:
 			c.start(conn, msg)
 		case TypeSleep:
@@ -351,6 +359,13 @@ func (c *Client) sleep(msg Message) {
 		c.logf("could not put the box %s to sleep: this machine has no sandbox to run boxes in", msg.Box)
 		c.ReportState(msg.BoxID, api.BoxStateError, "this machine has no sandbox to run boxes in")
 		return
+	}
+
+	// A box that is going to sleep is not running, and a name that
+	// points at a box that is not running leads nowhere. The publish
+	// records stay: the box is asleep, not unpublished.
+	if c.Publisher != nil {
+		c.Publisher.UnpublishBox(msg.BoxID)
 	}
 
 	go func() {
@@ -492,6 +507,69 @@ func (c *Client) assignShell(ctx context.Context, conn *websocket.Conn, msg Mess
 	c.reply(conn, Message{Type: TypePublished, ID: msg.ID})
 }
 
+// registerBox publishes a port of a box that is already running.
+//
+// It is publish's half of the data link, and it is deliberately not
+// assign: a public publish does not start anything. The platform says
+// "this name points at this port of this box", and the box has to be up
+// already — a box that is asleep gets no registration, and the first
+// public connection wakes it.
+//
+// The registration runs on its own: it dials the gateway, and the
+// control channel must not be held still while it does.
+func (c *Client) registerBox(conn *websocket.Conn, msg Message) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), registerTimeout)
+		defer cancel()
+
+		if c.Sandbox == nil || c.Publisher == nil {
+			c.reply(conn, Message{Type: TypePublished, ID: msg.ID,
+				Error: "this machine cannot publish ports"})
+			return
+		}
+
+		boxes, err := c.Sandbox.Running(ctx)
+		if err != nil {
+			c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
+			return
+		}
+		if !containsBox(boxes, msg.BoxID) {
+			// The box is not running. Publishing it would be a name
+			// that leads nowhere; the platform wakes the box when
+			// somebody actually connects.
+			c.reply(conn, Message{Type: TypePublished, ID: msg.ID,
+				Error: "the box is not running"})
+			return
+		}
+
+		dialer := func(ctx context.Context, refresh bool) (net.Conn, error) {
+			if refresh {
+				c.Sandbox.Refresh(msg.BoxID)
+			}
+			return c.Sandbox.Dial(ctx, msg.BoxID, "127.0.0.1", msg.Port)
+		}
+
+		if err := c.Publisher.Publish(ctx, msg.ID, msg.BoxID, msg.Port, dialer); err != nil {
+			c.logf("could not register %s:%d: %v", msg.Box, msg.Port, err)
+			c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
+			return
+		}
+
+		c.logf("registered %s:%d as %s", msg.Box, msg.Port, msg.ID)
+		c.reply(conn, Message{Type: TypePublished, ID: msg.ID})
+	}()
+}
+
+// containsBox says whether a running set names a box.
+func containsBox(boxes []string, id string) bool {
+	for _, box := range boxes {
+		if box == id {
+			return true
+		}
+	}
+	return false
+}
+
 // unassign stops publishing a port.
 //
 // The box keeps running: a client that goes away does not take the box
@@ -513,6 +591,10 @@ func (c *Client) unassign(msg Message) {
 func (c *Client) removeBox(msg Message) {
 	if c.Sandbox == nil {
 		return
+	}
+
+	if c.Publisher != nil {
+		c.Publisher.UnpublishBox(msg.BoxID)
 	}
 
 	name := msg.Box
@@ -546,6 +628,10 @@ func (c *Client) removeBox(msg Message) {
 func (c *Client) releaseBox(msg Message) {
 	if c.Sandbox == nil {
 		return
+	}
+
+	if c.Publisher != nil {
+		c.Publisher.UnpublishBox(msg.BoxID)
 	}
 
 	name := msg.Box
