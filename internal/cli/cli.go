@@ -36,12 +36,10 @@ import (
 	"gitea.com/tnthub/tnt/internal/sandbox"
 )
 
-// Version is the tnt version.
-//
-// It is a variable so a release build can set it from the tag:
-//
-//	go build -ldflags "-X gitea.com/tnthub/tnt/internal/cli.Version=1.2.3"
-var Version = "0.1.0"
+// Version is the tnt version, and the version the release workflow builds
+// into the binaries. Bump it with every tag: `go install …@v1.2.3` compiles
+// this file as it is at that tag, so the value here is what it reports.
+var Version = "0.1.2"
 
 // Exit codes.
 const (
