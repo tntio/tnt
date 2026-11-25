@@ -209,3 +209,114 @@
     当 我执行 "tnt box port-forward ghost 18082:80"
     那么 退出码应该是 1
     并且 错误输出应该包含 box_not_found
+
+  # 公开端口和端口转发不是一回事：
+  #
+  #   port-forward  是自己的本地端口，要 tnt 客户端活着，还要客户端证书；
+  #   publish       是给公网的，CLI 退出以后名字还在，连接不需要证书。
+  #
+  # 名字不是凭证。publish 的意思就是“我确认它可以公开访问”；名字只用来
+  # 找 publish，不用来鉴权。
+  #
+  # 发布不启动盒子：node 在跑这个盒子就注册，没在跑就只留名字；第一次
+  # 公网连接才唤醒它。公网那一段在 gateway.feature 里。
+  场景: 发布一个端口
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt box publish web 8080"
+    那么 退出码应该是 0
+    并且 输出应该包含 Published
+    并且 输出应该包含 https://
+    并且 输出应该包含 .tnthub.app
+    并且 输出应该包含 web:8080
+
+  场景: 发布的名字可以自己取
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt box publish web 8080 --name demo"
+    那么 退出码应该是 0
+    并且 输出应该包含 https://demo.tnthub.app
+
+  场景: 发布的名字是全局的
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 我已经创建了沙箱 web
+    并且 我执行 "tnt box publish web 8080 --name demo"
+    并且 我有另一个 project
+    并且 平台把 project other 加进机群 pool
+    并且 另一个 project 创建了沙箱 theirs
+    当 我用另一个 project 执行 "tnt box publish theirs 9090 --name demo"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 already published
+
+  场景: 平台保留的名字不能发布
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt box publish web 8080 --name www"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 reserved
+
+  场景: 发布的名字必须是 DNS 标签
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt box publish web 8080 --name Demo"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 lowercase letters, digits and hyphens
+
+  场景: 列出盒子发布的端口
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    并且 我执行 "tnt box publish web 8080 --name api"
+    并且 我执行 "tnt box publish web 9090 --name metrics"
+    当 我执行 "tnt box publish list web"
+    那么 退出码应该是 0
+    并且 输出应该包含 NAME
+    并且 输出应该包含 PORT
+    并且 输出应该包含 api
+    并且 输出应该包含 8080
+    并且 输出应该包含 https://metrics.tnthub.app
+
+  场景: 没有发布时列表是空的
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    当 我执行 "tnt box publish list web"
+    那么 退出码应该是 0
+    并且 输出应该包含 No publishes found
+
+  场景: 取消发布
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    并且 我执行 "tnt box publish web 8080 --name demo"
+    当 我执行 "tnt box unpublish web demo"
+    那么 退出码应该是 0
+    并且 输出应该包含 Unpublished
+    当 我执行 "tnt box publish list web"
+    那么 输出应该包含 No publishes found
+
+  场景: 发布不启动睡着的盒子
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    并且 我执行 "tnt box stop web"
+    那么 沙箱 web 的状态应该是 suspend
+    当 我执行 "tnt box publish web 8080 --name demo"
+    那么 退出码应该是 0
+    并且 输出应该包含 https://demo.tnthub.app
+    并且 沙箱 web 的状态应该是 suspend
+
+  场景: 停掉盒子发布还在
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    并且 我执行 "tnt box publish web 8080 --name demo"
+    当 我执行 "tnt box stop web"
+    那么 沙箱 web 的状态应该是 suspend
+    并且 我执行 "tnt box publish list web"
+    那么 输出应该包含 demo
+
+  场景: 别人不能取消我的发布
+    假如 我有一个 project
+    并且 我已经创建了沙箱 web
+    并且 我执行 "tnt box publish web 8080 --name demo"
+    并且 我有另一个 project
+    当 我用另一个 project 执行 "tnt box unpublish web demo"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 no box matches
