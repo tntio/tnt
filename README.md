@@ -10,6 +10,25 @@ directory is still `tnt/` on disk, so the paths below are unchanged.
 Module path: `gitea.com/tnthub/tnt` (the repository is at
 `git@gitea.com:tnthub/tnt.git`; there is no `github.com/gamesence/tnt`).
 
+## Install
+
+A tag is a release. Pushing `v0.1.0` (or any later `v*` tag) builds six
+binaries — Linux, macOS and Windows, on x86-64 and arm64 — and attaches them
+to the release at <https://gitea.com/tnthub/tnt/releases>:
+
+```bash
+go install gitea.com/tnthub/tnt@v0.1.0     # from source, any platform
+```
+
+The archives are named `tnt_<version>_<os>_<arch>.tar.gz` and hold the
+binary and this README; on Windows the binary is `tnt.exe`. `SHA256SUMS`
+lists all six. Building by hand is the same thing without a tag:
+
+```bash
+git clone git@gitea.com:tnthub/tnt.git
+cd tnt && go build .
+```
+
 ## It runs offline — no network needed
 
 The platform API does not exist yet: `https://tnthub.com/api/v1/` answers
@@ -2315,6 +2334,9 @@ A spec nobody serves is worse than no spec, so it cannot drift quietly.
 ```
 tnt/
 ├── main.go                  Entry point (signals + Env assembly)
+├── .gitea/
+│   └── workflows/
+│       └── release.yaml     A v* tag is a release: six targets, tar.gz + SHA256SUMS
 ├── api/
 │   └── openapi.yaml         The platform API, written down (OpenAPI 3.0)
 ├── features/

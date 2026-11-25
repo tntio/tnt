@@ -1,0 +1,130 @@
+name: Release
+
+# Push a tag and this builds every platform, then attaches the archives to
+# a release with that tag. Nothing else triggers it: a release is a tag.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  # The go command needs nothing but the module cache here.
+  GOFLAGS: -mod=readonly
+  CGO_ENABLED: "0"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Version
+        run: |
+          set -eu
+          # GITHUB_REF_NAME is the tag; the binary says "0.1.0", not "v0.1.0".
+          version="${GITHUB_REF_NAME#v}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "releasing $version"
+
+      - name: Test
+        run: go test -short ./...
+
+      - name: Build
+        run: |
+          set -eu
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            name="tnt_${VERSION}_${goos}_${goarch}"
+            exe="tnt"
+            if [ "$goos" = windows ]; then
+              exe="tnt.exe"
+            fi
+
+            echo "building $name"
+            mkdir -p "dist/$name"
+            GOOS="$goos" GOARCH="$goarch" go build \
+              -trimpath \
+              -ldflags "-s -w -X gitea.com/tnthub/tnt/internal/cli.Version=${VERSION}" \
+              -o "dist/$name/$exe" .
+            cp README.md "dist/$name/"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+            rm -rf "dist/$name"
+          done
+
+          # One file to check them all against.
+          # sha256sum is Linux; shasum is macOS, for a job that runs on a host.
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum ./*.tar.gz > SHA256SUMS)
+          else
+            (cd dist && shasum -a 256 ./*.tar.gz > SHA256SUMS)
+          fi
+          ls -l dist
+
+      - name: Publish the release
+        env:
+          TOKEN: ${{ secrets.GITEA_TOKEN }}
+        run: |
+          set -eu
+          api="${GITHUB_SERVER_URL}/api/v1/repos/${GITHUB_REPOSITORY}"
+          tag="${GITHUB_REF_NAME}"
+          auth="Authorization: token ${TOKEN}"
+
+          # An annotated tag carries the notes; a lightweight tag has none.
+          notes="$(git tag -l --format='%(contents)' "$tag" || true)"
+          payload="$(TAG="$tag" NOTES="$notes" PRERELEASE="$([ "${tag#*-}" != "$tag" ] && echo true || echo false)" \
+            python3 -c 'import json, os; print(json.dumps({
+              "tag_name": os.environ["TAG"],
+              "name": os.environ["TAG"],
+              "body": os.environ["NOTES"],
+              "draft": False,
+              "prerelease": os.environ["PRERELEASE"] == "true",
+            }))')"
+
+          code="$(curl -sS -o /tmp/release.json -w '%{http_code}' \
+            -X POST "$api/releases" \
+            -H "$auth" -H 'Content-Type: application/json' \
+            -d "$payload")"
+          if [ "$code" = 201 ]; then
+            id="$(python3 -c 'import json; print(json.load(open("/tmp/release.json"))["id"])')"
+            echo "created release $tag (id=$id)"
+          elif [ "$code" = 409 ]; then
+            # A rerun on the same tag reuses the release it made the first time.
+            id="$(curl -sS -H "$auth" "$api/releases/tags/$tag" \
+              | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
+            echo "release $tag already exists (id=$id)"
+          else
+            echo "could not create release $tag: HTTP $code"
+            cat /tmp/release.json
+            exit 1
+          fi
+
+          for file in dist/*.tar.gz dist/SHA256SUMS; do
+            name="$(basename "$file")"
+            code="$(curl -sS -o /tmp/asset.json -w '%{http_code}' \
+              -X POST "$api/releases/$id/assets?name=$name" \
+              -H "$auth" \
+              -F "attachment=@$file")"
+            case "$code" in
+              201) echo "uploaded $name" ;;
+              409) echo "already uploaded: $name" ;;
+              *)
+                echo "could not upload $name: HTTP $code"
+                cat /tmp/asset.json
+                exit 1
+                ;;
+            esac
+          done

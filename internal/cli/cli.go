@@ -37,7 +37,11 @@ import (
 )
 
 // Version is the tnt version.
-const Version = "0.1.0"
+//
+// It is a variable so a release build can set it from the tag:
+//
+//	go build -ldflags "-X gitea.com/tnthub/tnt/internal/cli.Version=1.2.3"
+var Version = "0.1.0"
 
 // Exit codes.
 const (
