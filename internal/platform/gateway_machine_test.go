@@ -7,11 +7,11 @@ import (
 	"net"
 	"testing"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/node"
-	"tnthub.com/tnt/internal/pki"
-	"tnthub.com/tnt/internal/sandbox"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/node"
+	"gitea.com/tnthub/tnt/internal/pki"
+	"gitea.com/tnthub/tnt/internal/sandbox"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // Gherkin scenario: 机器替别的 project 的箱子发布端口 (features/gateway.feature)

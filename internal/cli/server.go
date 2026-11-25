@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"tnthub.com/tnt/internal/platform"
+	"gitea.com/tnthub/tnt/internal/platform"
 )
 
 // DefaultServerAddr is the address the platform API server listens on.

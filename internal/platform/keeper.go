@@ -6,8 +6,8 @@ import (
 	"log"
 	"time"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // keeperTick is how often the boxes are looked at.

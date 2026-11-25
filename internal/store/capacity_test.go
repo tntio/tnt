@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"tnthub.com/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/api"
 )
 
 // newFleet creates a fleet with the settings the test asks for.

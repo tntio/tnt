@@ -17,7 +17,7 @@ import (
 
 	gossh "golang.org/x/crypto/ssh"
 
-	"tnthub.com/tnt/internal/sandbox"
+	"gitea.com/tnthub/tnt/internal/sandbox"
 )
 
 // Gherkin scenario: 进不去别人的箱子 (features/ssh.feature)

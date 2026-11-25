@@ -40,7 +40,7 @@ import (
 	"strings"
 	"time"
 
-	"tnthub.com/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/api"
 
 	_ "modernc.org/sqlite"
 )

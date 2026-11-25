@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"tnthub.com/tnt/internal/sandbox"
+	"gitea.com/tnthub/tnt/internal/sandbox"
 )
 
 // TestServer_ARemoteForwardCarriesTheBoxOut is the reverse forward.

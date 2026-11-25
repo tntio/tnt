@@ -18,7 +18,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/term"
 
-	"tnthub.com/tnt/internal/gateway"
+	"gitea.com/tnthub/tnt/internal/gateway"
 )
 
 // sshTimeout is how long the client waits for the SSH handshake.

@@ -11,9 +11,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"tnthub.com/tnt/internal/node"
-	"tnthub.com/tnt/internal/sign"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/node"
+	"gitea.com/tnthub/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // TestNode_AMachineThatBreaksTheRulesIsRefused is the fleet's rule, from the machine's

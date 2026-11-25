@@ -34,8 +34,8 @@ import (
 	"sync"
 	"time"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/sign"
 )
 
 // Project is what the platform knows about one project.

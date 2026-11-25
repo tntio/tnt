@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"tnthub.com/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/api"
 )
 
 // setupPublish returns a backend with one fleet, one machine and one box.

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"tnthub.com/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/api"
 )
 
 // newDatabase is a store with a database of its own.

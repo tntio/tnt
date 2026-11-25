@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/sign"
 )
 
 func newTestBackend(t *testing.T) (*Store, *Backend) {

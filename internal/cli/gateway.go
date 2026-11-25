@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"tnthub.com/tnt/internal/gateway"
-	"tnthub.com/tnt/internal/platform"
+	"gitea.com/tnthub/tnt/internal/gateway"
+	"gitea.com/tnthub/tnt/internal/platform"
 )
 
 // DefaultGatewayAddr is the address the gateway listens on.

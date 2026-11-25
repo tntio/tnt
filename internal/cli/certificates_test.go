@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/pki"
-	"tnthub.com/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/pki"
+	"gitea.com/tnthub/tnt/internal/sign"
 )
 
 func TestCertificateSource_ReplacesOnlyNearExpiry(t *testing.T) {

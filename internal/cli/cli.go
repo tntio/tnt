@@ -30,10 +30,10 @@ import (
 	"strings"
 	"time"
 
-	"tnthub.com/tnt/internal/gateway"
-	"tnthub.com/tnt/internal/platform"
-	"tnthub.com/tnt/internal/project"
-	"tnthub.com/tnt/internal/sandbox"
+	"gitea.com/tnthub/tnt/internal/gateway"
+	"gitea.com/tnthub/tnt/internal/platform"
+	"gitea.com/tnthub/tnt/internal/project"
+	"gitea.com/tnthub/tnt/internal/sandbox"
 )
 
 // Version is the tnt version.

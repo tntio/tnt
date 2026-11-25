@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/project"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/project"
 )
 
 // The identity of a thing.

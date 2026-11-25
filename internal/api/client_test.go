@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"tnthub.com/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/sign"
 )
 
 func TestCurrentProject_SendsTheSignature(t *testing.T) {

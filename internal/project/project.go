@@ -27,7 +27,7 @@ import (
 	"sort"
 	"strings"
 
-	"tnthub.com/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/sign"
 )
 
 // ErrNotFound is returned when there is no project to be found.

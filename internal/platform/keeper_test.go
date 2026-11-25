@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // startKeeperHub runs a platform whose fleet puts its boxes to sleep after

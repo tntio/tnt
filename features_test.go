@@ -42,15 +42,15 @@ import (
 
 	"github.com/cucumber/godog"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/cli"
-	"tnthub.com/tnt/internal/gateway"
-	"tnthub.com/tnt/internal/pki"
-	"tnthub.com/tnt/internal/platform"
-	"tnthub.com/tnt/internal/project"
-	"tnthub.com/tnt/internal/sandbox"
-	"tnthub.com/tnt/internal/sign"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/cli"
+	"gitea.com/tnthub/tnt/internal/gateway"
+	"gitea.com/tnthub/tnt/internal/pki"
+	"gitea.com/tnthub/tnt/internal/platform"
+	"gitea.com/tnthub/tnt/internal/project"
+	"gitea.com/tnthub/tnt/internal/sandbox"
+	"gitea.com/tnthub/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // ---------------------------------------------------------------- 假平台 API

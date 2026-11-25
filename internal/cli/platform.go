@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"strings"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/gateway"
-	"tnthub.com/tnt/internal/platform"
-	"tnthub.com/tnt/internal/project"
-	"tnthub.com/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/gateway"
+	"gitea.com/tnthub/tnt/internal/platform"
+	"gitea.com/tnthub/tnt/internal/project"
+	"gitea.com/tnthub/tnt/internal/sign"
 )
 
 // The client speaks two protocols, and both of them go to a server:

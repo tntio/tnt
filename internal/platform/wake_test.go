@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/node"
-	"tnthub.com/tnt/internal/sandbox"
-	"tnthub.com/tnt/internal/sign"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/node"
+	"gitea.com/tnthub/tnt/internal/sandbox"
+	"gitea.com/tnthub/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // storeBackend returns a backend on the database.

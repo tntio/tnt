@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"tnthub.com/tnt/internal/service"
+	"gitea.com/tnthub/tnt/internal/service"
 )
 
 // Service names. One per long-running daemon.

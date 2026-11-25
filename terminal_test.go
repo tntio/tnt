@@ -14,7 +14,7 @@ import (
 	"github.com/cucumber/godog"
 	"golang.org/x/term"
 
-	"tnthub.com/tnt/internal/pty"
+	"gitea.com/tnthub/tnt/internal/pty"
 )
 
 // scenarioTerminal is a terminal a scenario gave its command.

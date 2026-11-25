@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"text/tabwriter"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/gateway"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/gateway"
 )
 
 // runFleet dispatches the fleet subcommands.

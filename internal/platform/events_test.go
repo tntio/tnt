@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"testing"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // TestListBoxEvents_NewestFirst is the box's history as a person reads it.

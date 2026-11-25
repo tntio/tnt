@@ -11,8 +11,8 @@ import (
 	"sync"
 	"text/tabwriter"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/gateway"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/gateway"
 )
 
 // eventCount is how many events `tnt box events` shows.

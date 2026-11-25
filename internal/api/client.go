@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	"tnthub.com/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/sign"
 )
 
 // DefaultEndpoint is the platform API base URL.

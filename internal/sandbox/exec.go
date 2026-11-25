@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"tnthub.com/tnt/internal/pty"
+	"gitea.com/tnthub/tnt/internal/pty"
 )
 
 // DefaultShell is the shell a command runs in when the box does not say

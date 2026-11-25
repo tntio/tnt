@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/pki"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/pki"
 )
 
 // certificateSource is a client certificate that keeps itself fresh.

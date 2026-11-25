@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"tnthub.com/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/api"
 )
 
 // reportAPIError prints a platform error the way it should be printed.

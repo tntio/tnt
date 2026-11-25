@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/sign"
 )
 
 // ensureProject makes a project for a test.

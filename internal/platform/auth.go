@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"time"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/sign"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // The platform does not keep a secret for a project: it keeps the public

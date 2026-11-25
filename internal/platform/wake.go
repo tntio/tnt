@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // internalWakeKey is the name of the key the gateway uses to wake a box.

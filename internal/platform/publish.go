@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // createPublish opens a way into a port of a box.

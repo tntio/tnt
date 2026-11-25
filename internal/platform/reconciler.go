@@ -6,7 +6,7 @@ import (
 	"log"
 	"time"
 
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // reconcileTick is how often the platform looks at the fleet.

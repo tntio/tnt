@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"tnthub.com/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/api"
 )
 
 // TestRegisterNode_AFleetHasOneMachine is the fleet's rule about machines.

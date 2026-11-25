@@ -8,9 +8,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/node"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/node"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // send writes one frame on a hand-driven machine.

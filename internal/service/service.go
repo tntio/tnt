@@ -24,7 +24,7 @@ import (
 	"strings"
 	"time"
 
-	"tnthub.com/tnt/internal/project"
+	"gitea.com/tnthub/tnt/internal/project"
 )
 
 // Descriptor describes one long-running daemon.

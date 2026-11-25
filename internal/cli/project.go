@@ -8,8 +8,8 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"tnthub.com/tnt/internal/project"
-	"tnthub.com/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/project"
+	"gitea.com/tnthub/tnt/internal/sign"
 )
 
 // The project commands are the identity of the client.

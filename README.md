@@ -7,7 +7,7 @@ as `tnt/`. It is split out now: the site is a website and this is a
 command line tool, and they have no business sharing a history. The
 directory is still `tnt/` on disk, so the paths below are unchanged.
 
-Module path: `tnthub.com/tnt` (the repository is at
+Module path: `gitea.com/tnthub/tnt` (the repository is at
 `git@gitea.com:tnthub/tnt.git`; there is no `github.com/gamesence/tnt`).
 
 ## It runs offline — no network needed

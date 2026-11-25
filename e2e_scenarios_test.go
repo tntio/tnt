@@ -31,7 +31,7 @@ import (
 	"testing"
 	"time"
 
-	"tnthub.com/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/sign"
 )
 
 // TestEndToEndScenarios walks the scenarios of the feature files.

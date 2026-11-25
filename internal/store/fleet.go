@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"tnthub.com/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/api"
 )
 
 // Fleet is a group of sandboxes.

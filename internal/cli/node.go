@@ -9,10 +9,10 @@ import (
 	"strconv"
 	"strings"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/node"
-	"tnthub.com/tnt/internal/sandbox"
-	"tnthub.com/tnt/internal/sshd"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/node"
+	"gitea.com/tnthub/tnt/internal/sandbox"
+	"gitea.com/tnthub/tnt/internal/sshd"
 )
 
 // fleetConnect joins this machine to a fleet.

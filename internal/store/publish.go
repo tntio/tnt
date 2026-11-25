@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"tnthub.com/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/api"
 )
 
 // Publish is a published endpoint: one box, one way in, one name.

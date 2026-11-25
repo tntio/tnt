@@ -55,10 +55,10 @@ import (
 	"sync"
 	"time"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/pki"
-	"tnthub.com/tnt/internal/project"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/pki"
+	"gitea.com/tnthub/tnt/internal/project"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // APIPrefix is the path prefix the production endpoint lives under.

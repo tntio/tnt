@@ -32,12 +32,12 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/node"
-	"tnthub.com/tnt/internal/pki"
-	"tnthub.com/tnt/internal/platform"
-	"tnthub.com/tnt/internal/sandbox"
-	"tnthub.com/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/node"
+	"gitea.com/tnthub/tnt/internal/pki"
+	"gitea.com/tnthub/tnt/internal/platform"
+	"gitea.com/tnthub/tnt/internal/sandbox"
+	"gitea.com/tnthub/tnt/internal/sign"
 )
 
 // specDoc is the part of the OpenAPI document this test reads.

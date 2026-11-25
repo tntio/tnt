@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"strings"
 
-	"tnthub.com/tnt/internal/sandbox"
+	"gitea.com/tnthub/tnt/internal/sandbox"
 )
 
 // nodeSandbox builds the sandbox a machine runs its boxes in.

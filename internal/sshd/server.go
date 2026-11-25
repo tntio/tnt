@@ -28,7 +28,7 @@ import (
 	"github.com/gliderlabs/ssh"
 	gossh "golang.org/x/crypto/ssh"
 
-	"tnthub.com/tnt/internal/sandbox"
+	"gitea.com/tnthub/tnt/internal/sandbox"
 )
 
 // dialTimeout is how long the machine waits for the box to answer.

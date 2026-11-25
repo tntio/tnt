@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"tnthub.com/tnt/internal/sign"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // testProject is a project a test speaks for: its id and the key that

@@ -11,9 +11,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/node"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/node"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // publishTimeout is how long the platform waits for a machine to say it

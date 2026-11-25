@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"tnthub.com/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/api"
 )
 
 // Gherkin scenario: 新建的沙箱会记下它起来了 (features/node.feature)

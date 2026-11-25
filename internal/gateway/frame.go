@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"tnthub.com/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/api"
 )
 
 // The framing below is provisional.

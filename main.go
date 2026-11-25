@@ -14,7 +14,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"tnthub.com/tnt/internal/cli"
+	"gitea.com/tnthub/tnt/internal/cli"
 )
 
 func main() {

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/sign"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // newTestServer returns a server backed by a temporary database.

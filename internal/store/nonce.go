@@ -16,7 +16,7 @@ import (
 	"fmt"
 	"time"
 
-	"tnthub.com/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/sign"
 )
 
 // ClaimNonce records a nonce and says whether it was new.

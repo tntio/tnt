@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/sandbox"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/sandbox"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // countingSandbox remembers the boxes it was asked to start and to stop.

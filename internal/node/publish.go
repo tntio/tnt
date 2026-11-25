@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"tnthub.com/tnt/internal/sshd"
+	"gitea.com/tnthub/tnt/internal/sshd"
 )
 
 // The data link: a machine publishes a port to the gateway.

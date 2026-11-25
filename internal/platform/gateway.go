@@ -18,9 +18,9 @@ import (
 	"sync"
 	"time"
 
-	"tnthub.com/tnt/internal/node"
-	"tnthub.com/tnt/internal/pki"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/node"
+	"gitea.com/tnthub/tnt/internal/pki"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // workTimeout is how long the gateway waits for a machine to open the

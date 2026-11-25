@@ -14,9 +14,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"tnthub.com/tnt/internal/api"
-	"tnthub.com/tnt/internal/sandbox"
-	"tnthub.com/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/sandbox"
+	"gitea.com/tnthub/tnt/internal/sign"
 )
 
 // reconnectWait is how long the machine waits before dialling again.

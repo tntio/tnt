@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"tnthub.com/tnt/internal/sign"
-	"tnthub.com/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // certificateResponse is the shape of POST /auth/certificates.

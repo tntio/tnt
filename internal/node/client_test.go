@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"tnthub.com/tnt/internal/sandbox"
+	"gitea.com/tnthub/tnt/internal/sandbox"
 )
 
 // Gherkin scenario: 箱子删了机器就把箱子收走 (features/boxfleet.feature)

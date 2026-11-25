@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"tnthub.com/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/api"
 )
 
 // newFleetBackend returns a backend with a fleet of its own.

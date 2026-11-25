@@ -1,4 +1,4 @@
-module tnthub.com/tnt
+module gitea.com/tnthub/tnt
 
 go 1.27.3
 
