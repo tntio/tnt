@@ -200,7 +200,7 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitUsage
 	}
 	if g.endpoint == "" {
-		fmt.Fprintln(env.Stderr, "tnt fleet node: the node needs a platform endpoint — log in with `tnt auth login --endpoint <url>` or set TNT_BASE_URL")
+		fmt.Fprintln(env.Stderr, "tnt fleet node: the node needs a platform endpoint — name the platform with `tnt project create <name> --endpoint <url>` or set TNT_BASE_URL")
 		return ExitUsage
 	}
 

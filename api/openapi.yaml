@@ -110,9 +110,10 @@ tags:
     description: The machines serving a fleet, and the channel they hold open.
   - name: publishes
     description: |
-      Open ways into a box's ports. A publish is a *name* — one client's
-      way in — and the gateway resolves that name back to the box and the
-      port when the traffic arrives.
+      Open ways into a box's ports. A publish is a *name*: a private one is
+      one client's way in and needs a client certificate; a public one may
+      be used by anybody who knows the name. The gateway resolves the name
+      back to the box and the port when the traffic arrives.
   - name: platform
     description: The platform itself.
 
@@ -1831,33 +1832,51 @@ x-tnt-gateway:
     The way in to a sandbox: TLS, with the **publish** named in the server
     name indication (SNI).
 
-    A publish is one client's way into one port of one box: the client
-    asks the platform for it, and the platform answers with a name. So the
-    gateway knows which port is wanted before a byte of application data
-    is exchanged.
+    A publish is a way into a box: a port of it, or the box itself. There
+    are two kinds:
 
-    Who is asking is settled by the client certificate: the client trades
-    its token for one at the platform, and the gateway asks for it during
-    the handshake. The token never reaches the gateway.
+    - A **private** publish belongs to the client that asked for it. The
+      client asks the platform for it, and the platform answers with a
+      name. Who is asking is settled by the client certificate: the client
+      trades its project key for one at the platform, and the gateway asks
+      for it during the handshake. The key itself never reaches the
+      gateway.
+    - A **public** publish belongs to the project that published the port,
+      and to nobody else. The gateway asks for no client certificate: the
+      name in the handshake is the whole routing decision, and after TLS
+      terminates the bytes are the application's own. v1 does not parse
+      them and does not negotiate ALPN.
   transport: tls
   defaultPort: 443
   address: |
     The platform says where the gateway is, in the publish answer
     (`gateway`) and in the machine's welcome frame. `--gateway` overrides
-    it.
-  authentication: client-certificate
+    it. A public client only needs the name: DNS is what leads it to the
+    gateway.
+  authentication: |
+    Private: a client certificate the platform signed. Public: none — the
+    name is the address, not a credential.
   revocation: |
-    The certificate's serial number is checked against the platform's
-    record on every handshake. One that was revoked — or that the platform
-    never issued — is refused before a frame is read. Expiry is TLS's job;
-    the record is what makes a certificate stop working early.
-  serverName: "<publish-id>.tnthub.app"
+    On the private side, the certificate's serial number is checked against
+    the platform's record on every handshake. One that was revoked — or
+    that the platform never issued — is refused before a frame is read.
+    Expiry is TLS's job; the record is what makes a certificate stop
+    working early.
+  serverName: "<publish-name>.tnthub.app"
+  private:
+    clientCertificate: required
+    frames:
+      - direction: client -> gateway
+        frame: "TNT/1 port=22"
+        note: The client reaches a published port.
+      - direction: gateway -> client
+        frame: "TNT/1 200 ok"
+  public:
+    clientCertificate: none
+    description: |
+      The client is an ordinary TLS client. The name in the handshake picks
+      the public publish; there is no request frame.
   frames:
-    - direction: client -> gateway
-      frame: "TNT/1 port=22"
-      note: The client reaches a published port.
-    - direction: gateway -> client
-      frame: "TNT/1 200 ok"
     - direction: machine -> gateway
       frame: "TNT/2 publish id=pub-x node=nod_y port=22"
       note: The machine registers a published port, and holds the connection open.

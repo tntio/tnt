@@ -518,7 +518,7 @@ func Run(ctx context.Context, args []string, env *Env) int {
 		if len(g.rest) > 0 {
 			group = "tnt " + g.rest[0]
 		}
-		fmt.Fprintf(env.Stderr, "%s: --endpoint belongs to `tnt auth login`\n", group)
+		fmt.Fprintf(env.Stderr, "%s: --endpoint belongs to `tnt project create`\n", group)
 		return ExitUsage
 	}
 

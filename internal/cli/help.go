@@ -78,6 +78,8 @@ var helpTopics = map[string]helpKind{
 	"box events":       helpOfLeaf,
 	"box connections":  helpOfLeaf,
 	"box port-forward": helpOfLeaf,
+	"box publish":      helpOfLeaf,
+	"box unpublish":    helpOfLeaf,
 	"box ssh":          helpOfLeaf,
 
 	"fleet create":          helpOfLeaf,
@@ -234,6 +236,27 @@ The last ten events are shown: created, running, suspend, error and moved.`)
   tnt box port-forward mybox 8080:80   # local 8080 -> remote 80
   tnt box port-forward mybox :80       # local port picked automatically
   tnt box port-forward mybox 9000      # local 9000 -> remote 9000`)
+	case "box publish":
+		writeHelp(w, "tnt box publish", "Publish a port to anybody who knows the name.", `  tnt box publish <box> <port> [--name <name>]
+  tnt box publish list <box>
+
+The name is the address, not a credential. A public publish terminates TLS
+at the gateway, asks for no client certificate, and forwards the bytes to
+the port inside the box. Publishing does not start the box: the first public
+connection wakes it.
+
+Without --name the platform picks a random pub-… name. A name somebody else
+holds is refused, and the platform's own names (www, admin, docs, …) are
+reserved.
+
+  tnt box publish mybox 8080
+  tnt box publish mybox 8080 --name demo
+  tnt box publish list mybox`)
+	case "box unpublish":
+		writeHelp(w, "tnt box unpublish", "Take a public name away.", `  tnt box unpublish <box> <name>
+
+The box itself is untouched. The record and the registration go, so the name
+stops leading into the box.`)
 	case "box ssh":
 		writeHelp(w, "tnt box ssh", "Run a command in a box, over SSH.", `  tnt box ssh <box> [--stdio] [-- command]
 
@@ -364,7 +387,8 @@ Usage:
 
 Commands:
   tnt project   Projects: create, list, use, current, rotate, forget, delete
-  tnt box       Sandboxes: create, list, delete, start, stop, events, connections
+  tnt box       Sandboxes: create, list, delete, start, stop, events, connections,
+                port-forward, publish, unpublish, ssh
   tnt server    Serve the platform API locally
   tnt gateway   Serve the box gateway locally
   tnt version   Print the version
@@ -421,6 +445,9 @@ Commands:
   tnt box events <box>                   Show what happened to a sandbox
   tnt box connections <box>              Show who is connected right now
   tnt box port-forward <box> [L:]R       Forward a local port to a port in the box
+  tnt box publish <box> <port> [--name]  Publish a port to anybody who knows the name
+  tnt box publish list <box>             List the public names a box publishes
+  tnt box unpublish <box> <name>         Take a public name away
   tnt box ssh <box> [--stdio] [-- cmd]   Run a command in a box, over SSH
 
 The platform picks the fleet and the machine: a box does not name either.

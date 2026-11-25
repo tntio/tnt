@@ -1243,6 +1243,9 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request, id string) {
 	noteProject(r, project)
 
 	var body struct {
+		// Account is what the client and the API spec send. Project is
+		// the old spelling, kept so an existing script does not break.
+		Account string `json:"account"`
 		Project string `json:"project"`
 	}
 	raw, err := io.ReadAll(r.Body)
@@ -1257,8 +1260,13 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 
+	account := body.Account
+	if account == "" {
+		account = body.Project
+	}
+
 	backend := store.NewBackend(s.store, project.ID)
-	fleet, err := backend.AddMember(r.Context(), id, body.Project)
+	fleet, err := backend.AddMember(r.Context(), id, account)
 	if err != nil {
 		writeFault(r, w, err)
 		return

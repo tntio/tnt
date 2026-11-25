@@ -7,8 +7,8 @@ as `tnt/`. It is split out now: the site is a website and this is a
 command line tool, and they have no business sharing a history. The
 directory is still `tnt/` on disk, so the paths below are unchanged.
 
-Module path: `tnthub.com/tnt` (this repo is local-only; there is no
-`github.com/gamesence/tnt`).
+Module path: `tnthub.com/tnt` (the repository is at
+`git@gitea.com:tnthub/tnt.git`; there is no `github.com/gamesence/tnt`).
 
 ## It runs offline — no network needed
 
@@ -86,18 +86,10 @@ NAME   ID                PLATFORM
 * web  prj_42N2UBNA52E7W  http://127.0.0.1:8080
 ```
 
-**How the current user is found** (`internal/store/currentuser.go`):
-
-| Platform | Source | Result |
-|---|---|---|
-| Windows | `os/user` → the security API, SAM-compatible name | `MACHINENAME\joshua` |
-| Unix | `os/user` → the password database | `joshua` |
-| Unix, no cgo | `os/user` → parses `/etc/passwd` | `joshua` |
-
-`os/user` is the portable answer and it agrees with `whoami` on both
-platforms. It can fail — a static binary in a container often has a uid that
-is not in `/etc/passwd` — so the environment variables are the fallback:
-`USERDOMAIN`+`USERNAME` on Windows, `USER`/`LOGNAME` on Unix.
+**The default SSH login name** (`internal/cli/ssh.go`): `--user` wins;
+otherwise the session runs as the current OS user, and as `tnt` if the OS
+cannot name one. It is the name of a user *inside the box*, not a tnt
+account: a project is still a key pair, and there is no login or password.
 
 ### Talking to another server
 
@@ -122,8 +114,8 @@ NAME   ID                PLATFORM
 * web  prj_42N2UBNA52E7W  http://127.0.0.1:8080
 ```
 
-`$TNT_BASE_URL` names a platform for a command that is not logged in — it
-is the unattended escape hatch, for CI and containers.
+`$TNT_BASE_URL` names a platform for a command that has no project files —
+it is the unattended escape hatch, for CI and containers.
 
 A command may also speak for another project: `--project <name>` picks one
 of the local projects, and `$TNT_PROJECT` does the same from the
@@ -142,7 +134,9 @@ it; the platform keeps the public half and checks every request against
 it. There is no bearer token to lose and no password to remember.
 
 Every request but `POST /projects` and `GET /healthz` carries a signature
-in the `Authorization` header:
+in the `Authorization` header. The platform's internal `POST /internal/wake`
+endpoint is outside that API: the gateway authenticates it with the shared
+key the platform keeps in the database's `internal_keys` table.
 
 ```
 Authorization: Tnt-Sig-V1 Credential=prj_42N2UBNA52E7W, Date=1795341333, Nonce=K4HW8gUC_9hWCMW_, Signature=0__dPQb6Buek_vSK2m6n…
@@ -190,8 +184,8 @@ key, and the frames that follow carry only names and ports.
 
 ## `tnt server` — the platform API, locally
 
-The platform does not exist yet, so there is nothing to log in to.
-`tnt server` serves that API locally, so the CLI can be exercised over
+The platform does not exist yet, so there is no production platform to talk
+to. `tnt server` serves that API locally, so the CLI can be exercised over
 real HTTP instead of against a hand-written fake:
 
 ```bash
@@ -234,7 +228,7 @@ The endpoints it serves:
 | `GET` | `/api/v1/boxes/<id>/events` | What happened to a box, newest first |
 | `GET` | `/api/v1/boxes/<id>/connections` | Who is connected to a box right now |
 | `GET` | `/api/v1/boxes/<id>/publishes` | The open publishes on a box |
-| `POST` | `/api/v1/boxes/<id>/publishes` | Open a way into a port of a box |
+| `POST` | `/api/v1/boxes/<id>/publishes` | Open a private way in, or publish a port publicly with `public: true` |
 | `DELETE` | `/api/v1/boxes/<id>/publishes/<id>` | Close a publish |
 | `GET` | `/api/v1/fleets` | The fleets the account can see |
 | `POST` | `/api/v1/fleets` | Create a fleet |
@@ -306,8 +300,8 @@ and the same id is in the server's log line, so you can go straight from
 the failure to the request that caused it:
 
 ```bash
-tnt box list --endpoint $EP              # 客户端报 request_id
-grep req_db442f39f701c5fc /tmp/tnt-server.log   # 服务端日志里是同一行
+tnt box list                              # the client prints request_id
+grep req_db442f39f701c5fc /tmp/tnt-server.log   # the same line on the server
 ```
 
 The log goes to stderr so stdout stays clean for the banner — and for
@@ -349,6 +343,12 @@ tnt box stop <box>                 Put a sandbox to sleep by hand.
 tnt box events <box>               Show what happened to a sandbox, newest first.
 tnt box connections <box>         Show who is connected to a sandbox right now.
 tnt box port-forward <box> [L:]R   Forward a local port to a port inside the box.
+tnt box publish <box> <port> [--name <n>]
+                                   Publish a port to anybody who knows the
+                                   name. The name is the address, not a
+                                   credential; without --name one is picked.
+tnt box publish list <box>         List the public names a box publishes.
+tnt box unpublish <box> <name>     Take a public name away.
 tnt box ssh <box> [--stdio] [-- c] Run a command in a box, over SSH. The box
                                     needs no sshd of its own. --forward,
                                     --remote-forward, --agent, --user
@@ -557,7 +557,7 @@ A fleet's boxes live in the machine's **fleet directory**:
 
 ```
 <fleet dir>/rootfs            the template every box is made from
-<fleet dir>/boxes/<box>       the boxes' own copies, one each
+<fleet dir>/boxes/<id>-<hash>  the boxes' own copies, one each
 ```
 
 A box that moves from one machine to another keeps its files only when
@@ -695,13 +695,13 @@ other projects put there: those stay theirs, and nobody else may see or
 delete them.
 
 `tnt fleet join <name>` is the self-service half of the member list: it
-POSTs to `/fleets/{name}/members` with the caller's own project. With the
-id in the body it adds somebody else. The list is a collection — there is
-no `/join` verb — and it is managed by the system project, which is what
-may run the fleet commands at all.
+POSTs to `/fleets/{id}/members` with the caller's own project. With an
+account id in the body it adds somebody else. The list is a collection —
+there is no `/join` verb — and it is managed by the system project, which is
+what may run the fleet commands at all.
 
 `public` is a property of the fleet itself, not a membership: it is
-changed with `PATCH /fleets/{name}` and the fleet keeps its member list
+changed with `PATCH /fleets/{id}` and the fleet keeps its member list
 either way.
 
 The `ACCESS` column of `tnt fleet list` says what the account may do
@@ -915,17 +915,40 @@ CREATE TABLE box_events (
   line when a client asks for the box, and one of its own when a client
   could not be served at all.
 
-**The publishes** are a way into a port of a box:
+**The publishes** are a way into a box: a port of it, or the box itself.
+They can be private or public.
 
 ```sql
 CREATE TABLE publishes (
   id         TEXT NOT NULL PRIMARY KEY,
   box_id     TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
-  port       INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+  port       INTEGER,
+  kind       TEXT NOT NULL DEFAULT 'port' CHECK (kind IN ('port', 'shell')),
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  public     INTEGER NOT NULL DEFAULT 0 CHECK (public IN (0, 1)),
+  CHECK (
+    (kind = 'port' AND port BETWEEN 1 AND 65535) OR
+    (kind = 'shell' AND port IS NULL)
+  )
+);
+
+CREATE TABLE internal_keys (
+  name  TEXT NOT NULL PRIMARY KEY,
+  value TEXT NOT NULL
 );
 ```
+
+- `kind` — `port` opens a port of the box; `shell` opens the box itself, and
+  has no port (`port` is empty). The shell publish carries an SSH session.
+- `public: 1` — anybody who knows the name may connect: the gateway terminates
+  TLS, asks for no client certificate, and forwards the bytes. A publish with
+  `public: 0` is private and needs a client certificate.
+- the name is the `id`: the gateway reads it from SNI. A public name is one
+  DNS label; two publishes may not carry the same one.
+- `internal_keys` — the platform's own shared keys. The `wake` key is how the
+  gateway proves to `/internal/wake` that it is the gateway; both processes
+  read it from the database they already share.
 
 A publish does not record a machine: the machine is `boxes.node_id`, so a
 publish follows the box when it moves.
@@ -955,7 +978,7 @@ copied here, so renaming a box does not leave a stale name behind.
 ### Joining
 
 `tnt fleet join <name>` puts **your** project on the fleet's member list:
-`POST /fleets/{name}/members` with an empty project. The system project may
+`POST /fleets/{id}/members` with an empty project. The system project may
 join any fleet — there is no ownership to get in the way — and it has to
 join one to put its own boxes there. Joining a fleet you already joined
 succeeds and changes nothing.
@@ -963,8 +986,8 @@ succeeds and changes nothing.
 To add somebody else, name their project id in the body:
 
 ```
-POST /api/v1/fleets/pool/members   {"account": "prj_6f54e07c"}
-DELETE /api/v1/fleets/pool/members/prj_6f54e07c
+POST /api/v1/fleets/flt_25671f528c0a/members   {"account": "prj_6f54e07c"}
+DELETE /api/v1/fleets/flt_25671f528c0a/members/prj_6f54e07c
 ```
 
 ### Joining a fleet: the machine as a node
@@ -994,6 +1017,7 @@ The record lives next to the project config:
 {
   "node_id": "nod_b2b2cc831d3d",
   "fleet": "pool",
+  "fleet_id": "flt_25671f528c0a",
   "host": "web-01",
   "endpoint": "http://127.0.0.1:8080/api/v1",
   "fleet_dir": "/srv/tnt/fleet"
@@ -1136,7 +1160,7 @@ The fleet directory holds the rootfs every box is made from:
 /srv/tnt/fleet/
 ├── rootfs/            the template — the fleet's rootfs
 └── boxes/
-    └── web/           one box: its own copy of the rootfs
+    └── box_1e0d89508cfb-3f21c0aa/   one box: its own copy of the rootfs
         └── rootfs/
 ```
 
@@ -1407,10 +1431,10 @@ connected fleet=pool host=web-01 node=nod_b2b2cc831d3d
 published web:22 as pub-1a2b3c4d5e6f
 ```
 
-The machine's own side of the port is a stand-in for the box that would
-run there: port 22 echoes, any other port answers with a small HTTP
-response. In a real deployment the box is a container and the machine
-publishes the container's port.
+The machine's side of the port is the box itself: on a real node it is the
+podman container, and with `--sandbox stub` the stand-in answers port 22 and
+a small HTTP response on any other port. The stand-in is a development tool,
+not a box.
 
 **As a service.** The fleet service runs the node daemon:
 
@@ -1423,13 +1447,78 @@ Service tnt-fleet started (pid=88169, log: /root/.config/tnt/services/tnt-fleet.
 ```
 
 The service needs a platform endpoint — it is a separate process, so it
-cannot start a platform inside itself and expect it to stay. Log in to the
-platform first (the endpoint is remembered), or set `$TNT_BASE_URL`:
+cannot start a platform inside itself and expect it to stay. Create a project
+first (the endpoint is remembered with it), or set `$TNT_BASE_URL`:
 
 ```
 $ tnt fleet service install
 tnt fleet service install: the fleet node needs a platform endpoint — name the platform with `tnt project create <name> --endpoint <url>` or set TNT_BASE_URL
 ```
+
+### Publishing a port to the public
+
+`tnt box port-forward` is a private way in: it needs a live tnt client and a
+client certificate, and the name goes away when the command does. `tnt box
+publish` is for the public: the name is written down, the CLI exits, and
+anybody who knows the name may connect — no tnt client and no certificate.
+
+```
+$ tnt box publish web 8080
+Published https://pub-9f0c1d2a3b4e.tnthub.app -> web:8080
+
+$ tnt box publish web 9090 --name metrics
+Published https://metrics.tnthub.app -> web:9090
+
+$ tnt box publish list web
+NAME                   PORT  URL
+pub-9f0c1d2a3b4e       8080  https://pub-9f0c1d2a3b4e.tnthub.app
+metrics                9090  https://metrics.tnthub.app
+
+$ tnt box unpublish web metrics
+Unpublished https://metrics.tnthub.app
+```
+
+**The name is the address, not a credential.** Publishing a port is the
+moment somebody says "anybody may reach this". A client that knows the name
+gets in; the name does not authenticate anybody, and no certificate is asked
+for.
+
+- A name is one DNS label: lowercase letters, digits and hyphens, not
+  starting or ending with a hyphen. It is global — there is one DNS — so a
+  name another publish holds is refused, and the platform's own names (`www`,
+  `admin`, `docs`, …) are reserved. Without `--name`, the platform picks a
+  random `pub-…`.
+- Publishing does **not** start a box. If a machine is already running it,
+  the platform tells that machine to register the name; if the box is asleep,
+  only the record is written.
+- The first public connection wakes a sleeping box: the gateway asks the
+  platform's internal `/internal/wake`, the platform places the box and tells
+  the machine to register the public names, and the gateway waits for the
+  control connection. The wait is 60 seconds by default.
+- The machine dials the box's port before opening a work connection for a
+  client. If the port is not listening, no work connection opens, so "the port
+  is not listening" is not the same failure as "the machine is not here". The
+  gateway asks again once a second until the timeout, then closes the client.
+- `tnt box stop` keeps the publish record. Starting the box, waking it, or a
+  machine reconnecting registers it again. `tnt box unpublish` removes one
+  name; deleting the box removes its publishes.
+- TLS terminates at the gateway. A public connection presents no client
+  certificate, and the box receives plaintext TCP. v1 only forwards bytes
+  after TLS: it does not parse HTTP or WebSocket, and it does not negotiate
+  ALPN.
+- The platform and the gateway share one certificate authority next to the
+  database, and the gateway uses the same wildcard certificate for public and
+  private names. The difference is in the TLS configuration chosen from SNI:
+  a public name gets `NoClientCert`; every other name is the private side and
+  requires a certificate the platform signed.
+- The gateway must know the platform to wake a sleeping box — the platform
+  address from `$TNT_BASE_URL` or the current project's remembered endpoint.
+  A gateway with no platform can still serve a box that is already running,
+  but it cannot wake one.
+
+The public connection is written into the `connections` table against the
+project that published the port, so a public box is a box that stays awake
+while somebody is using it.
 
 ## Services
 
@@ -1492,16 +1581,20 @@ them:
 └── tnt-server.log       its output
 ```
 
-## How a box is reached: a publish, TLS, and a client certificate
+## How a private publish is reached: TLS and a client certificate
 
-The way in is a **publish**: one client's way into one port of one box.
-The client asks the platform for it, and the platform answers with a name.
+The way in is a **publish**. A **private** publish is one client's way into
+one port of one box, with a client certificate; `tnt box port-forward` and
+`tnt box ssh` use it. A **public** publish is a name anybody can use, with
+no certificate — see [Publishing a port to the public](#publishing-a-port-to-the-public).
+This section follows a private publish. The client asks the platform for it,
+and the platform answers with a name.
 
 **First, the name.** `tnt box port-forward` asks the platform before it
 does anything else:
 
 ```
-POST /api/v1/boxes/web/publishes       Authorization: Tnt-Sig-V1 Credential=<project id>, …
+POST /api/v1/boxes/box_1e0d89508cfb/publishes  Authorization: Tnt-Sig-V1 Credential=<project id>, …
 {"port": 80}
 → {"id": "pub-1a2b3c4d5e6f",
    "host": "pub-1a2b3c4d5e6f.tnthub.app",
@@ -1512,8 +1605,9 @@ A publish is a way into a box's port, so it lives under the box. The
 platform picks the machine carrying the box, tells it to publish the port
 to the gateway, and waits for it to say it has. The name is per publish,
 not per box: two clients asking for the same port get two names, and
-closing one does not close the other. The name goes away when the command
-does (`DELETE /api/v1/boxes/web/publishes/<id>`).
+closing one does not close the other. For a private publish the name goes
+away when the command does
+(`DELETE /api/v1/boxes/box_1e0d89508cfb/publishes/<id>`).
 
 **Then, the ticket.** The client asks the platform for a **client
 certificate** and gets one back:
@@ -1557,23 +1651,27 @@ is already up is not cut. And forgetting a project does not revoke the
 itself a new certificate. The key is the project; the certificate is one
 use of it.
 
-**Then, the tunnel.** The client connects to the gateway:
+**Then, the tunnel.** For a private publish, the client connects to the
+gateway:
 
 ```
-SNI = <publish-id>.tnthub.app     ← routing
-client certificate                ← identity
+SNI = <publish name>.tnthub.app     ← routing
+client certificate                  ← identity
 ```
 
 The gateway verifies the certificate against the same authority and reads
-the account out of it. A connection without a certificate the platform
-signed is not a connection at all; one whose serial has been revoked — or
-was never recorded — is refused at the handshake, with a line in the log
-saying which. A valid certificate for somebody who does not own the
-publish gets `404 no such publish`. Then the gateway asks the machine for a
-work connection and pipes the two together.
+the account out of it. On the private side, a connection without a
+certificate the platform signed is not a connection at all; one whose serial
+has been revoked — or was never recorded — is refused at the handshake, with
+a line in the log saying which. A valid certificate for somebody who does not
+own the publish gets `404 no such publish`. Then the gateway asks the machine
+for a work connection and pipes the two together. A public publish has no
+certificate to check: the name in the handshake is the whole routing decision
+(see above).
 
-Because the publish id goes straight into a server name, it is a plain DNS
-label — lowercase letters, digits and hyphens.
+Because the publish name goes straight into a server name, it is a plain DNS
+label — lowercase letters, digits and hyphens. That is true of a random
+`pub-…` name and of a public name somebody chose.
 
 The gateway's address comes from the platform (in the publish answer, and
 in the machine's welcome frame), so `--gateway` is only needed when a
@@ -1586,7 +1684,7 @@ The gateway is its own process, and `tnt gateway` starts it:
 ```
 $ tnt gateway --addr 127.0.0.1:8443
 tnt gateway listening on 127.0.0.1:8443
-publishes: <publish-id>.tnthub.app
+publishes: <name>.tnthub.app
 state database: /home/joshua/.config/tnt/state.db
 ```
 
@@ -1617,8 +1715,10 @@ with a lock file while that happens, so the platform and the gateway can
 start at the same moment without ending up with two authorities that do not
 trust each other.
 
-Every tunnel gets a line in the gateway's log, and the account in it came
-from the certificate:
+Every private tunnel gets a line in the gateway's log, and the account in it
+came from the certificate. A public connection has no account: the gateway
+logs it as a public publish, and the connection belongs to the project that
+published the port.
 
 ```
 2026/11/21 00:07:27 published id=pub-1a2b3c4d5e6f node=nod_b2b2cc831d3d port=80 from=127.0.0.1:51804
@@ -1779,7 +1879,7 @@ variables are the session's: they are set before the command starts.
 port of it to name.
 
 ```
-POST /api/v1/boxes/web/publishes       Authorization: Tnt-Sig-V1 Credential=<project id>, …
+POST /api/v1/boxes/box_1e0d89508cfb/publishes  Authorization: Tnt-Sig-V1 Credential=<project id>, …
 {"kind": "shell"}
 → {"id": "pub-1a2b3c4d5e6f",
    "host": "pub-1a2b3c4d5e6f.tnthub.app",
@@ -1868,6 +1968,18 @@ gateway -> client:  "TNT/1 200 ok\n"        (optional)
 then raw bytes in both directions
 ```
 
+**Public client to gateway** — no line, no certificate:
+
+```
+client -> gateway:  TLS handshake, SNI = <public name>.tnthub.app
+                    (the client presents no certificate)
+gateway -> client:  whatever the box says
+```
+
+The name in the handshake picks the publish. After TLS terminates, the bytes
+are the application's own: v1 does not parse them and does not negotiate
+ALPN.
+
 **Machine to gateway** — a registration, then a connection per client:
 
 ```
@@ -1884,6 +1996,7 @@ then the bytes of that one client
 {"type":"hello","fleet":"pool","host":"web-01","shared_fs":true,…}
 {"type":"welcome","node_id":"nod_x","gateway":"127.0.0.1:8443","box_cpus":2,"box_memory_mib":1024,"idle_seconds":300}
 {"type":"assign","id":"pub-x","box_id":"box_y","box":"web","port":80}
+{"type":"register","id":"pub-x","box_id":"box_y","box":"web","port":80}
 {"type":"start","box_id":"box_y","box":"web"}
 {"type":"published","id":"pub-x"}
 {"type":"unassign","id":"pub-x"}
@@ -1891,6 +2004,8 @@ then the bytes of that one client
 {"type":"release","box_id":"box_y","box":"web"}
 {"type":"sleep","box_id":"box_y","box":"web","idle_seconds":300}
 {"type":"state","box_id":"box_y","state":"suspend","message":"the box fell asleep — nobody used it for 5m0s"}
+{"type":"ping"}
+{"type":"pong"}
 {"type":"running","boxes":["box_y","box_z"]}
 {"type":"error","error":"the fleet \"pool\" already has a machine…"}
 ```
@@ -1914,6 +2029,14 @@ The start frame is the platform saying that a box was made: a new box is
 not asleep, it is a machine that has to be booted. The machine starts it
 and says what happened in the state frame.
 
+The register frame is the other half of publishing: the box is already
+running, and the platform asks the machine to make a name work without
+starting anything. Publishing a port does not boot a box; `start`, a
+connection, or a machine reconnecting is what boots it.
+
+The ping and pong frames keep the control connection honest; a dropped
+connection is what marks the machine lost.
+
 The sleep frame is the platform saying that a box has been idle for too
 long: nobody is connected to it and nothing has happened to it for as long
 as the fleet allows. The machine carries it out — it is the one that has
@@ -1935,7 +2058,8 @@ have: it says why, and the machine stops instead of dialing again.
 was, and that was the wrong shape: the token would sit on every tunnel, in
 every gateway log, for the lifetime of the connection. Identity now travels
 in the handshake as a client certificate, and the frames carry only names
-and ports.
+and ports. A public connection carries no identity at all: the name is the
+address, and the platform recorded who published it.
 
 The platform API paths are provisional for the same reason — see
 `internal/api/client.go`. `GET /boxes` (the list) is one of them, and the
@@ -1968,8 +2092,9 @@ lingua franca.
 | Flag | Meaning |
 |---|---|
 | `--endpoint <url>` | The platform to create the project on (`tnt project create` only; remembered afterwards). Empty: run a platform in this process |
-| `--gateway <addr>` | Gateway address. Empty: run a gateway in this process |
+| `--gateway <addr>` | Gateway address. Empty: use the address the platform names |
 | `--project <name>` | The local project to speak for, instead of the current one |
+| `--name <name>` | The public name `tnt box publish` asks for (one DNS label). Empty: the platform picks a random `pub-…` |
 | `--output <text\|json>` | Output format (default `text`) |
 | `--json` | Shorthand for `--output json` |
 | `--fleet <fleet>` | The fleet this machine joins (`tnt fleet connect`) |
@@ -1995,8 +2120,9 @@ Flags of one command (`tnt box ssh` only):
 | `--env <NAME=VALUE>` | A variable for the session; may be given more than once |
 
 There is no `--local` / `--remote` switch any more: the client always talks
-to a server, and the flags say *which* one. Without them it starts the
-platform and the gateway inside its own process.
+to a server, and the flags say *which* one. Without an endpoint it starts the
+platform inside its own process; the gateway is always the one the platform
+names (or `--gateway`), never an in-process one.
 
 Server flags (`tnt server` and `tnt gateway` only):
 
@@ -2006,6 +2132,7 @@ Server flags (`tnt server` and `tnt gateway` only):
 | `--gateway <addr>` | The gateway's address (for `tnt server`: what it tells the machines and the clients) |
 | `--state <path>` | Database to serve (default the platform's database) |
 | `--quiet` | Do not log the requests |
+| `--public-timeout <duration>` | How long a public connection waits for its box before it is closed (`tnt gateway` only; default `60s`) |
 
 Flags work before or after the command: `tnt --json box create web` and
 `tnt box create web --json` are the same.
@@ -2014,7 +2141,7 @@ Environment:
 
 | Variable | Meaning |
 |---|---|
-| `TNT_CONFIG_DIR` | Directory holding `config.json`, `keys/`, `state.db`, `pki/` and `services/` |
+| `TNT_CONFIG_DIR` | Directory holding `config.json`, `keys/`, `state.db`, `pki/`, `node.json`, `ssh_host_ed25519` and `services/` |
 | `TNT_BASE_URL` | The platform to talk to, instead of the stored one (unattended runs) |
 | `TNT_GATEWAY` | Same as `--gateway` |
 | `TNT_PROJECT` | The local project to speak for, instead of the current one |
@@ -2043,6 +2170,8 @@ $XDG_CONFIG_HOME/tnt/state.db            (or ~/.config/tnt/state.db)
 $XDG_CONFIG_HOME/tnt/pki/ca.crt          the authority's certificate
 $XDG_CONFIG_HOME/tnt/pki/ca.key          its private key (0600)
 $XDG_CONFIG_HOME/tnt/node.json           which fleet this machine serves
+$XDG_CONFIG_HOME/tnt/ssh_host_ed25519    the machine's SSH host key
+$XDG_CONFIG_HOME/tnt/services/           installed service files, pid files and logs
 ```
 
 `config.json` says which projects this machine knows and which one is
@@ -2085,9 +2214,12 @@ and the gateway checks them against it.
 
 The database's `certificates` table is the other half: every certificate
 the platform signs, by serial number, with a `revoked_at` when it stops
-vouching for one. `tnt project rotate` writes that timestamp. Deleting `pki/`
-is the blunt way to invalidate every certificate at once — every chain
-breaks, including the gateway's own.
+vouching for one. Revoking is `DELETE /projects/{id}/certificates` — the
+call `tnt` makes when it stops vouching for a project's certificates.
+`tnt project rotate` does **not** revoke the certificates already issued:
+they keep working until they expire, which is at most fifteen minutes.
+Deleting `pki/` is the blunt way to invalidate every certificate at once —
+every chain breaks, including the gateway's own.
 
 ## Running the tests
 
@@ -2096,25 +2228,26 @@ cd tnt
 go test ./...              # everything
 go test -v ./...           # scenario-by-scenario output
 go test -v -run TestFeatures ./...   # BDD scenarios only
-go test -v -run Test端到端 .          # the whole journey, real processes
-go test -v -run Test端到端场景 .       # the feature scenarios, real processes
-go test -v -run TestOpenAPI .         # the spec against the server
+go test -v -run TestEndToEnd .       # the whole journey, real processes
+go test -v -run TestEndToEndScenarios .  # the feature scenarios, real processes
+go test -v -run TestOpenAPIMatchesTheServer .  # the spec against the server
 ```
 
 BDD uses [godog](https://github.com/cucumber/godog). Scenarios live in
 `features/*.feature`, step definitions in `features_test.go`.
 
-Every scenario gets a **real platform server** over its own database, so
-the CLI makes real HTTP requests over a loopback socket. Nothing is mocked
-on the way out.
+Most scenarios get a **real platform server** over its own database, so the
+CLI makes real HTTP requests over a loopback socket. `features/api.feature`
+is the exception: it uses an `httptest` server that answers exactly what the
+scenario says, to pin down the client's side of the contract.
 
-Two fakes stand in for the network, and neither is a mock:
+Two stand-ins are used, and neither is a mock of the protocol:
 
-- **The platform API** is an `httptest` server. The scenario says what
-  status and body it returns. Used to pin down the client's side of the
-  contract — see `features/api.feature`.
-- **The gateway** is a real TLS server. It completes a real handshake, so
-  the SNI (`<box>.tnthub.app`) and the tunnel bytes are verified end to end.
+- **The platform API** for `api.feature` is that `httptest` server.
+- **The gateway** used by most scenarios is a real TLS server: it completes a
+  real handshake, so the SNI (`<publish name>.tnthub.app`) and the tunnel
+  bytes are verified end to end. `features/gateway.feature` starts the real
+  gateway instead.
 
 ### The end-to-end test
 
@@ -2122,9 +2255,9 @@ Two fakes stand in for the network, and neither is a mock:
 
 It compiles the binary, starts the platform and the gateway as two real
 processes over one local database, and walks the path a person walks —
-log in, create a fleet, join it, hold the control channel open, create a
-sandbox, forward a port through the gateway, proxy SSH through it, delete
-the sandbox, leave the fleet. The bytes really travel: HTTP to the
+create a project, create a fleet, join it, hold the control channel open,
+create a sandbox, forward a port through the gateway, proxy SSH through it,
+delete the sandbox, leave the fleet. The bytes really travel: HTTP to the
 platform, TLS to the gateway, with the certificate the platform issued.
 
 It is slow, so `go test -short` skips it.
@@ -2143,7 +2276,7 @@ signatures (`api.feature`) — so a run says which scenarios really went
 end to end:
 
 ```bash
-go test -v -run Test端到端场景 .
+go test -v -run TestEndToEndScenarios .
 ```
 
 It is slow too, so `go test -short` skips it.
@@ -2186,19 +2319,22 @@ tnt/
 │   └── openapi.yaml         The platform API, written down (OpenAPI 3.0)
 ├── features/
 │   ├── project.feature      Projects: create / list / use / rotate / forget
-│   ├── box.feature          box create / list / port-forward
+│   ├── box.feature          box create / list / publish / port-forward
 │   ├── boxfleet.feature     box and the fleet it lives in
 │   ├── cli.feature          Global conventions
 │   ├── api.feature          The platform API contract (fake API + fake gateway)
-│   ├── gateway.feature      The real gateway: the platform's certificate, the tunnel
+│   ├── gateway.feature      The real gateway: certificates, tunnels, public names
 │   ├── fleet.feature        Fleets: create / list / join / delete / access (system project)
 │   ├── server.feature       tnt server — the platform over real HTTP
 │   ├── machines.feature     The pool: machines, placement, leaving
+│   ├── network.feature      One network per box
 │   ├── node.feature         Joining a fleet: connect and node
+│   ├── sandbox.feature      The podman sandbox's behaviour
 │   ├── ssh.feature          Into a box, over SSH: the box needs no sshd
 │   └── service.feature      The server, gateway and fleet node services
 ├── features_test.go         godog suite + step definitions + the fakes
 ├── e2e_test.go              The whole journey: real binary, real processes
+├── e2e_scenarios_test.go    The feature scenarios with real processes
 ├── openapi_test.go          The spec against the server, both ways
 └── internal/
     ├── api/                 Platform API client (HTTP)
@@ -2207,7 +2343,8 @@ tnt/
     ├── sign/                The signature scheme: Ed25519 over the request
     ├── gateway/             TLS dialer with SNI, client certificate, wire framing
     ├── node/                The control channel, the publisher, the local node file
-    ├── sandbox/             The stand-in for the workload a box runs
+    ├── sandbox/             The podman sandbox and the stand-in
+    ├── pty/                 The machine's own terminal for a box session
     ├── sshd/                The machine's SSH endpoint: the sessions run in the boxes
     ├── pki/                 The certificate authority: client and server certificates
     ├── platform/            The platform: API server + gateway
@@ -2215,16 +2352,19 @@ tnt/
     └── store/               The platform's storage (the SQLite database and its migrations)
 ```
 
-### feature 文件怎么分
+### How the feature files are split
 
-**按用户可见的行为域分（= 命令组），不按 Go 包分，也不全塞一个文件。**
+**By user-visible behaviour (the command groups), not by Go package, and not
+all in one file.**
 
-Gherkin 的最小单位是「功能」不是文件，一个文件放多个功能完全合法。
-`api.feature` 单独一个文件，是因为它测的是另一件事（客户端和平台之间的
-契约），跟命令本身的行为是两种关注点 —— 规格定稿后如果再加命令组，就按组
-加文件。
+Gherkin's unit is the feature, not the file; one file may hold several
+features. `api.feature` is a file of its own because it tests a different
+thing — the contract between the client and the platform. `gateway.feature`,
+`network.feature` and `sandbox.feature` are separate for the same reason:
+they pin the data plane and the runtime, not a command.
 
-godog 用 `fs.WalkDir` 递归扫 `features/`，拆成子目录也行，`Paths` 不用改。
+godog walks `features/` with `fs.WalkDir`, so subdirectories work too and
+`Paths` does not change.
 
 ## Writing new scenarios
 
@@ -2233,18 +2373,18 @@ Add a `.feature` file under `features/`, and add the step implementations to
 
 **Three traps** (all hit while writing this):
 
-1. **步骤正则不能带关键字。** godog 匹配前会把 `假如` / `那么` / `并且` 剥掉，
-   所以正则写 `^输出应该包含 (.*)$`，不是 `^那么 输出应该包含 (.*)$`。
+1. **A step regex does not carry the keyword.** godog strips `假如` / `那么` /
+   `并且` before matching, so write `^输出应该包含 (.*)$`, not
+   `^那么 输出应该包含 (.*)$`.
+2. **A feature file declares its dialect.** Chinese keywords need
+   `# language: zh-CN` at the top and `功能:` / `场景:` / `背景:` (not
+   `Feature:` / `Scenario:`).
+3. **`Strict: true` is required.** godog passes with undefined steps by
+   default, so a missing step implementation would still be green.
 
-2. **feature 文件要声明方言。** 中文关键字得在文件头写 `# language: zh-CN`，
-   并且用 `功能:` / `场景:` / `背景:`（不是 `Feature:` / `Scenario:`）。
+### What an undefined step looks like
 
-3. **`Strict: true` 必须开。** godog 默认有 undefined 步骤也判过，漏写步骤实现时
-   测试照样全绿。
-
-### 没写步骤实现时会看到什么
-
-godog 会把该补的胶水代码直接打出来，粘进 `initializeScenario` 即可：
+godog prints the glue it wants; paste it into `initializeScenario`:
 
 ```
 You can implement step definitions for undefined steps with these snippets:
@@ -2254,7 +2394,8 @@ func StepDefinitioninition1() error {
 }
 ```
 
-（函数名里那个 "inition" 是 godog 上游改名的锅，无害，粘完自己改名。）
+(The `inition` in the function name is an upstream godog rename; it is
+harmless — rename the function after pasting.)
 
 ## Dependencies
 
@@ -2267,6 +2408,7 @@ func StepDefinitioninition1() error {
 | `github.com/gliderlabs/ssh` | the SSH protocol, server side: the machine's SSH endpoint |
 | `golang.org/x/crypto` | the SSH protocol, client side: `tnt box ssh` |
 | `golang.org/x/term` | the local terminal: is there one, and how big is it |
+| `golang.org/x/sys` | the system calls behind the terminal and service code |
 | `modernc.org/sqlite` | the platform's database — the pure Go SQLite, so no cgo |
 
 All of them are pure Go: no cgo, so the binary still cross-compiles like a Go

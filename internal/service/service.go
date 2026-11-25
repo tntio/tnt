@@ -59,16 +59,24 @@ func Server(exe, addr, statePath, gatewayAddr string) Descriptor {
 }
 
 // Gateway returns the descriptor for the box gateway.
-func Gateway(exe, addr, statePath string) Descriptor {
+//
+// The platform endpoint goes in the environment because a public connection
+// to a sleeping box has to ask the platform to wake it. The gateway cannot
+// start a platform inside itself and expect it to stay.
+func Gateway(exe, addr, statePath, endpoint string) Descriptor {
 	exec := []string{exe, "gateway", "--addr", addr}
 	if statePath != "" {
 		exec = append(exec, "--state", statePath)
 	}
-	return Descriptor{
+	d := Descriptor{
 		Name:        "tnt-gateway",
 		Description: "TNT box gateway",
 		Exec:        exec,
 	}
+	if endpoint != "" {
+		d.Environment = []string{"TNT_BASE_URL=" + endpoint}
+	}
+	return d
 }
 
 // Fleet returns the descriptor for the fleet node.

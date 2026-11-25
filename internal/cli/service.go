@@ -230,7 +230,7 @@ func serviceDescriptor(group string, g *globals, env *Env) (service.Descriptor, 
 	case "fleet":
 		if g.endpoint == "" {
 			return service.Descriptor{}, fmt.Errorf(
-				"the fleet node needs a platform endpoint — log in with `tnt auth login --endpoint <url>` or set TNT_BASE_URL")
+				"the fleet node needs a platform endpoint — name the platform with `tnt project create <name> --endpoint <url>` or set TNT_BASE_URL")
 		}
 		return service.Fleet(exe, g.endpoint, g.fleetDir), nil
 	case "gateway":
@@ -238,7 +238,7 @@ func serviceDescriptor(group string, g *globals, env *Env) (service.Descriptor, 
 		if addr == "" {
 			addr = DefaultGatewayAddr
 		}
-		return service.Gateway(exe, addr, g.state), nil
+		return service.Gateway(exe, addr, g.state, g.endpoint), nil
 	default:
 		addr := g.addr
 		if addr == "" {
