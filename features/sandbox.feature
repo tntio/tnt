@@ -12,6 +12,13 @@
     并且 错误输出应该包含 /sbin/init
     并且 错误输出应该包含 PID 1
 
+  场景: 停箱子用箱子 init 认的关机信号
+    假如 我有一个 project
+    当 机器要停一个 init 是 systemd 的箱子
+    那么 它用的信号是 SIGRTMIN+4
+    当 机器要停一个 init 是 busybox 的箱子
+    那么 它用的信号是 SIGTERM
+
   场景: 机群节点只在 Linux 上跑
     假如 我有一个 project
     并且 我准备好了有 init 的 rootfs
