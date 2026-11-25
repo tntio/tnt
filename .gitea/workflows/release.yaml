@@ -83,8 +83,14 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           auth="Authorization: token ${TOKEN}"
 
-          # An annotated tag carries the notes; a lightweight tag has none.
-          notes="$(git tag -l --format='%(contents)' "$tag" || true)"
+          # Checking the tag out turns refs/tags/<tag> into a ref on the commit,
+          # so fetch the tag object back: an annotated tag carries the notes.
+          git fetch --force --no-tags origin "+refs/tags/${tag}:refs/tags/${tag}" || true
+          if [ "$(git cat-file -t "$tag" 2>/dev/null || true)" = tag ]; then
+            notes="$(git tag -l --format='%(contents)' "$tag")"
+          else
+            notes="$(git log -1 --pretty=%B "$tag")"
+          fi
           payload="$(TAG="$tag" NOTES="$notes" PRERELEASE="$([ "${tag#*-}" != "$tag" ] && echo true || echo false)" \
             python3 -c 'import json, os; print(json.dumps({
               "tag_name": os.environ["TAG"],
@@ -102,9 +108,12 @@ jobs:
             id="$(python3 -c 'import json; print(json.load(open("/tmp/release.json"))["id"])')"
             echo "created release $tag (id=$id)"
           elif [ "$code" = 409 ]; then
-            # A rerun on the same tag reuses the release it made the first time.
+            # A rerun on the same tag reuses the release it made the first time,
+            # and brings its notes up to the tag's.
             id="$(curl -sS -H "$auth" "$api/releases/tags/$tag" \
               | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
+            curl -sS -o /dev/null -X PATCH "$api/releases/$id" \
+              -H "$auth" -H 'Content-Type: application/json' -d "$payload"
             echo "release $tag already exists (id=$id)"
           else
             echo "could not create release $tag: HTTP $code"
