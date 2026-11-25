@@ -22,7 +22,11 @@ go install gitea.com/tnthub/tnt@v0.1.2     # from source, any platform
 
 The archives are named `tnt_<version>_<os>_<arch>.tar.gz` and hold the
 binary and this README; on Windows the binary is `tnt.exe`. `SHA256SUMS`
-lists all six. Building by hand is the same thing without a tag:
+lists all six. The job runs on a self-hosted runner with the `ubuntu-latest`
+label — `gitea.com` does not provide one — so a tag only builds where such a
+runner is registered.
+
+Building by hand is the same thing without a tag:
 
 ```bash
 git clone git@gitea.com:tnthub/tnt.git
