@@ -29,6 +29,41 @@ func checkInit(rootfs string) error {
 	return nil
 }
 
+// systemdPoweroff is how a systemd box is told to power off.
+//
+// SIGTERM is not that: systemd treats it as "reexec myself" — it is what
+// `systemctl daemon-reexec` does — so the box never powers off, and the
+// machine kills it once the grace runs out. SIGRTMIN+4 is systemd's own
+// poweroff.
+const systemdPoweroff = "SIGRTMIN+4"
+
+// StopSignal says how the box's init is asked to stop.
+//
+// The signal goes to the box's own first process, so it has to be one
+// that init understands. systemd powers off on SIGRTMIN+4; the inits tnt
+// has otherwise seen — OpenRC, busybox — shut down on SIGTERM.
+func StopSignal(rootfs string) string {
+	if initIsSystemd(rootfs) {
+		return systemdPoweroff
+	}
+	return "SIGTERM"
+}
+
+// initIsSystemd says whether the rootfs boots systemd.
+//
+// What matters is what the box's /sbin/init is, not what this machine
+// runs: the link is resolved inside the rootfs, the way checkInit and
+// rootfsArch look at it.
+func initIsSystemd(rootfs string) bool {
+	init, err := resolveInRootfs(rootfs, initBinary)
+	if err != nil {
+		// A rootfs whose init does not resolve is one a box cannot
+		// boot; there is nothing to be clever about.
+		return false
+	}
+	return filepath.Base(init) == "systemd"
+}
+
 // checkArch refuses a rootfs built for another machine.
 //
 // A rootfs made for another architecture runs under emulation: it works,

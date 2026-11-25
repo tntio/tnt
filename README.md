@@ -1099,9 +1099,12 @@ the operator is told is `Permission denied`. So the machine labels each
 box's files for the runtime when it copies them. Nothing has to be done
 by hand; a machine without SELinux is left alone.
 
-**Stopping a box.** A box is asked to stop before it is killed: the init
-is sent `SIGTERM` and given a moment to shut its services down. A box
-that is deleted leaves no container and no files behind.
+**Stopping a box.** A box is asked to stop before it is killed, and the
+request is the one its init understands: a systemd box gets systemd's
+poweroff (`SIGRTMIN+4`), any other init gets `SIGTERM`. `SIGTERM` is not
+a shutdown to systemd — it reexecs itself and never powers off — so a
+systemd box asked that way waits out the grace and is killed. A box that
+is deleted leaves no container and no files behind.
 
 **The machine keeps no containers.** The container is run with `--rm`, so
 the runtime takes it away when it exits: a box that sleeps — or that

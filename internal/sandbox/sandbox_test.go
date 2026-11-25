@@ -58,6 +58,53 @@ func TestCheckInit_ARootfsWithInitIsFine(t *testing.T) {
 	}
 }
 
+// tempSystemdRootfs makes a rootfs whose init is systemd.
+//
+// Ubuntu and Debian link /sbin/init to /lib/systemd/systemd, the way this
+// one does.
+func tempSystemdRootfs(t *testing.T) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "sbin"), 0o755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "lib", "systemd"), 0o755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "lib", "systemd", "systemd"), []byte{0x7f, 'E', 'L', 'F'}, 0o755); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	if err := os.Symlink("/lib/systemd/systemd", filepath.Join(dir, "sbin", "init")); err != nil {
+		t.Fatalf("Symlink failed: %v", err)
+	}
+	return dir
+}
+
+// Gherkin scenario: 停箱子用箱子 init 认的关机信号 (features/sandbox.feature)
+//
+// systemd treats SIGTERM as "reexec myself", so a systemd box that is
+// asked to stop with SIGTERM never powers off: it waits out the grace and
+// is killed. SIGRTMIN+4 is systemd's own poweroff.
+func TestStopSignal_ASystemdBoxIsToldToPowerOff(t *testing.T) {
+	dir := tempSystemdRootfs(t)
+
+	if got := StopSignal(dir); got != systemdPoweroff {
+		t.Errorf("the box is stopped with %q, want %q", got, systemdPoweroff)
+	}
+}
+
+// Gherkin scenario: 停箱子用箱子 init 认的关机信号 (features/sandbox.feature)
+//
+// The other inits tnt has seen — OpenRC, busybox — shut down on SIGTERM.
+func TestStopSignal_AnyOtherInitIsAskedWithSIGTERM(t *testing.T) {
+	dir := tempRootfs(t, true) // /sbin/init -> /bin/busybox
+
+	if got := StopSignal(dir); got != "SIGTERM" {
+		t.Errorf("the box is stopped with %q, want SIGTERM", got)
+	}
+}
+
 func TestRootfsArch_KnowsTheLinkInTheImage(t *testing.T) {
 	dir := tempRootfs(t, true)
 
@@ -150,7 +197,9 @@ func TestRunArgv_TheFirstProcessIsTheRootfsInit(t *testing.T) {
 	if !strings.Contains(joined, "--network "+NetworkName("box_1234abcd")) {
 		t.Errorf("the box is not on a network of its own: %s", joined)
 	}
-	// A box is a machine: it is asked to stop before it is killed.
+	// A box is a machine: it is asked to stop before it is killed, with
+	// the signal its init understands. There is no systemd in this
+	// rootfs, so the request is SIGTERM.
 	if !strings.Contains(joined, "--stop-signal=SIGTERM") {
 		t.Errorf("the box is not asked to stop: %s", joined)
 	}
@@ -161,6 +210,17 @@ func TestRunArgv_TheFirstProcessIsTheRootfsInit(t *testing.T) {
 	// container away when it exits.
 	if !strings.Contains(joined, "--rm") {
 		t.Errorf("the container would stay behind: %s", joined)
+	}
+}
+
+// Gherkin scenario: 停箱子用箱子 init 认的关机信号 (features/sandbox.feature)
+func TestRunArgv_TheStopSignalIsTheInitsToUnderstand(t *testing.T) {
+	dir := tempSystemdRootfs(t)
+	argv := runArgv("box_1234abcd", "tnt-web-1234abcd", dir, 2, 512)
+
+	joined := strings.Join(argv, " ")
+	if !strings.Contains(joined, "--stop-signal="+systemdPoweroff) {
+		t.Errorf("the systemd box is not told to power off: %s", joined)
 	}
 }
 

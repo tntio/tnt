@@ -1000,6 +1000,10 @@ type scenarioState struct {
 	// inside an interface is not a nil interface, and the machine would
 	// take it for a machine that runs boxes.
 	sandbox sandbox.Sandbox
+	// boxRootfs is the rootfs a scenario asked about, if it asked for
+	// one. How a box is asked to stop is its init's to understand, and
+	// the init is read from the rootfs.
+	boxRootfs string
 	// agentSocket is the ssh agent the scenario made, if it asked for
 	// one. It is closed when the scenario is over.
 	agentSocket net.Listener
@@ -1205,6 +1209,52 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			}
 			if err := os.Symlink("/bin/busybox", filepath.Join(root, "sbin", "init")); err != nil {
 				return ctx, err
+			}
+			return ctx, nil
+		})
+
+		// 停箱子的信号发到箱子的 PID 1，所以得是箱子的 init 认的那个：
+		// systemd 收到 SIGTERM 只会 reexec，它的关机是 SIGRTMIN+4；别的
+		// init 用 SIGTERM。哪一个是哪一个，看的是 rootfs 里的 /sbin/init。
+		sc.Step(`^机器要停一个 init 是 (\w+) 的箱子$`, func(ctx context.Context, init string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			target := "/bin/" + init
+			if init == "systemd" {
+				target = "/lib/systemd/systemd"
+			}
+			root := filepath.Join(st.credDir, "rootfs-"+init)
+			if err := os.MkdirAll(filepath.Join(root, "sbin"), 0o755); err != nil {
+				return ctx, err
+			}
+			// The file behind the link only has to be there: what is
+			// read is the name of the init, not what it does.
+			binary := filepath.Join(root, filepath.FromSlash(target))
+			if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
+				return ctx, err
+			}
+			if err := os.WriteFile(binary, []byte{0x7f, 'E', 'L', 'F'}, 0o755); err != nil {
+				return ctx, err
+			}
+			if err := os.Symlink(target, filepath.Join(root, "sbin", "init")); err != nil {
+				return ctx, err
+			}
+
+			st.mu.Lock()
+			st.boxRootfs = root
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^它用的信号是 (\S+)$`, func(ctx context.Context, want string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+
+			st.mu.Lock()
+			root := st.boxRootfs
+			st.mu.Unlock()
+
+			if got := sandbox.StopSignal(root); got != want {
+				return ctx, fmt.Errorf("the machine stops the box with %s, want %s", got, want)
 			}
 			return ctx, nil
 		})

@@ -34,11 +34,11 @@ const dialTimeout = 5 * time.Second
 // stopGrace is how long a box is given to stop before it is killed.
 //
 // A box is a machine, and a machine is asked to stop before it is
-// killed: the init gets the signal, its services stop, and the machine
-// shuts down. That takes a few seconds — an OpenRC shutdown stops the
-// services one by one — so the grace is generous. A box that does not
-// stop in time is killed: it is going away, and it is not worth holding
-// the machine still for.
+// killed: the init gets the signal it understands, its services stop,
+// and the machine shuts down. That takes a few seconds — an OpenRC
+// shutdown stops the services one by one — so the grace is generous. A
+// box that does not stop in time is killed: it is going away, and it is
+// not worth holding the machine still for.
 const stopGrace = "10"
 
 // settleWait is how long a container is given to stay up before the
@@ -941,10 +941,10 @@ func (b *box) remember(ip string) {
 //     machine means.
 //   - `--rootfs`: the box's own copy of the fleet's rootfs. The box has
 //     no image: the rootfs *is* its filesystem.
-//   - `--stop-signal=SIGTERM`: the box is a machine, and a machine is
-//     asked to stop before it is killed. The init is the one that gets
-//     the signal, and it is the one that can shut the box's services
-//     down.
+//   - `--stop-signal`: the box is a machine, and a machine is asked to
+//     stop before it is killed. The init is the one that gets the signal,
+//     so the signal is the one that init understands (see StopSignal):
+//     systemd's poweroff for a systemd box, SIGTERM for any other.
 //   - `/sbin/init`: the container's first process — always the rootfs's
 //     own init.
 //
@@ -987,7 +987,7 @@ func runArgvWith(id, name, rootfs string, cpus, memoryMiB int, remove bool) []st
 	// what it has running, and the answer has to name the boxes the
 	// way the platform knows them.
 	args = append(args, "--label", boxLabel+"="+id)
-	args = append(args, "--network", NetworkName(id), "--stop-signal=SIGTERM")
+	args = append(args, "--network", NetworkName(id), "--stop-signal="+StopSignal(rootfs))
 	args = append(args, "--rootfs", rootfs)
 	return append(args, initBinary)
 }
