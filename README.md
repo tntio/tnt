@@ -2,10 +2,8 @@
 
 TNTHub platform CLI. Go module, and a repository of its own.
 
-It used to live inside the site repository (`tnthub.com/`, the Hugo site)
-as `tnt/`. It is split out now: the site is a website and this is a
-command line tool, and they have no business sharing a history. The
-directory is still `tnt/` on disk, so the paths below are unchanged.
+This repository is the command line tool, and only that. The TNTHub
+website is a separate project — <https://tnthub.com> is the way to it.
 
 Module path: `gitea.com/tnthub/tnt` (the repository is at
 `git@gitea.com:tnthub/tnt.git`; there is no `github.com/gamesence/tnt`).
@@ -2108,10 +2106,9 @@ the HTTP one as OpenAPI, and the control channel and the gateway as
 extensions, because OpenAPI has no way of describing a WebSocket or a TLS
 tunnel.
 
-> Do not follow `site/content/docs/reference/cli.md` and
-> `site/content/docs/reference/platform-api.md` when implementing. Those are
-> old drafts (they say so themselves: "provisional"), and the live
-> `https://tnthub.com/api/v1/` returns 404 for every path.
+> The website keeps copies of these references, and they can fall behind.
+> When they differ from this repository, this repository wins: the code
+> and `api/openapi.yaml` are the source of truth.
 
 ## Output language
 
