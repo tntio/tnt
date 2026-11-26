@@ -300,11 +300,22 @@ func (m *Manager) Stop(ctx context.Context, name string) error {
 	switch {
 	case err == nil:
 		m.logf("stopped the box %s", b.name)
-	case strings.Contains(string(out), "no such container"):
+	case noSuchContainer(out):
 		// The container is already gone — it was run with --rm, and
 		// it went away by itself. The box is asleep.
 	default:
-		return fmt.Errorf("stop the box %q: %w: %s", name, err, strings.TrimSpace(string(out)))
+		// A box is run with --rm, and its conmon takes the container
+		// away while podman is still waiting to read the exit code:
+		// podman then says "conmon exited prematurely, exit code could
+		// not be retrieved" and exits 125 for a box that did stop.
+		// The exit code is the runtime's bookkeeping. Whether the box
+		// is still up is the machine's question, and the container is
+		// what answers it.
+		if down, known := m.boxIsDown(ctx, b); !known || !down {
+			return fmt.Errorf("stop the box %q: %w: %s", name, err, strings.TrimSpace(string(out)))
+		}
+		m.logf("stopped the box %s — the runtime lost its exit code: %s",
+			b.name, strings.TrimSpace(string(out)))
 	}
 
 	// A sleeping box leaves nothing behind on the machine. The runtime
@@ -717,6 +728,42 @@ func nameTaken(out []byte) bool {
 		strings.Contains(lower, "is being removed")
 }
 
+// noSuchContainer says whether the runtime answered that it does not
+// have the container.
+//
+// The runtime says it in more than one way: `stop` has no such
+// container, `inspect` has no such object, and both mean the same thing.
+func noSuchContainer(out []byte) bool {
+	said := strings.ToLower(string(out))
+	return strings.Contains(said, "no such container") ||
+		strings.Contains(said, "no such object")
+}
+
+// boxIsDown says whether the box's container is no longer running.
+//
+// It is what tells a stop that worked from one that failed, whatever the
+// runtime said about the exit code: a container that is not there, or is
+// there and not running, is a box that is asleep.
+//
+// known is false when the runtime could not be asked at all. The machine
+// then has nothing better than the error it was given, and saying a box
+// is asleep on a guess is worse than saying the stop failed.
+func (m *Manager) boxIsDown(ctx context.Context, b *box) (down, known bool) {
+	out, err := m.podman(ctx, "inspect", b.name, "--format", "{{.State.Running}}")
+	switch {
+	case err == nil:
+		// The answer is the first fact asked for: a template may ask
+		// for more than one, and they are separated by a bar.
+		running := strings.TrimSpace(strings.SplitN(string(out), "|", 2)[0])
+		return running != "true", true
+	case noSuchContainer(out):
+		// The runtime does not have the container at all: it is down.
+		return true, true
+	default:
+		return false, false
+	}
+}
+
 // inspect asks the runtime about the container.
 //
 // found is false when there is no such container, or when the runtime
@@ -760,8 +807,7 @@ func (m *Manager) removeContainer(ctx context.Context, name string) error {
 	// The container may already be gone — from an earlier attempt, or
 	// from a machine that was restarted, or because the runtime took it
 	// away when it exited. That is not a failure.
-	if strings.Contains(string(out), "no such container") ||
-		strings.Contains(string(out), "is being removed") {
+	if noSuchContainer(out) || strings.Contains(string(out), "is being removed") {
 		return nil
 	}
 	return fmt.Errorf("take the container %s away: %w: %s", name, err, strings.TrimSpace(string(out)))

@@ -1153,6 +1153,15 @@ a shutdown to systemd — it reexecs itself and never powers off — so a
 systemd box asked that way waits out the grace and is killed. A box that
 is deleted leaves no container and no files behind.
 
+**A stop that worked is not an error.** The container is run with `--rm`,
+and its conmon takes the container away as the box's init exits. podman
+can lose that race and report `conmon exited prematurely, exit code could
+not be retrieved` with exit 125 — for a box that did stop. The exit code
+is the runtime's bookkeeping; what matters is whether the box is still up,
+and the container is what says so. A stop whose container is down is a
+box asleep, and the machine takes the container — and the box's network —
+away either way.
+
 **The machine keeps no containers.** The container is run with `--rm`, so
 the runtime takes it away when it exits: a box that sleeps — or that
 dies — leaves nothing behind on the machine, and there is no corpse to

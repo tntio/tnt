@@ -95,6 +95,76 @@ func TestPodman_NoContainerIsLeftBehind(t *testing.T) {
 	}
 }
 
+// TestPodman_AStopThatWorkedIsNotAnError is the runtime that lost the
+// exit code.
+//
+// A box is run with --rm, and its conmon takes the container away as the
+// box's init exits. Podman can lose that race: it says "conmon exited
+// prematurely, exit code could not be retrieved" and exits 125 for a box
+// that did stop. The box is what says whether it is asleep, so the
+// machine asks the container instead of believing the exit code.
+func TestPodman_AStopThatWorkedIsNotAnError(t *testing.T) {
+	for _, leftover := range []bool{false, true} {
+		name := "the container is gone"
+		if leftover {
+			name = "the container was left behind"
+		}
+		t.Run(name, func(t *testing.T) {
+			fake := &fakePodman{lossyStop: true, stoppedLeftover: leftover}
+			manager := newFakeManager(t, fake)
+
+			if _, err := manager.Ensure(context.Background(), "web", 22); err != nil {
+				t.Fatalf("Ensure failed: %v", err)
+			}
+
+			if err := manager.Stop(context.Background(), "web"); err != nil {
+				t.Fatalf("Stop failed for a box that is down: %v", err)
+			}
+
+			// The machine keeps nothing of a sleeping box: no container,
+			// no network.
+			if fake.there() {
+				t.Error("the container was left behind")
+			}
+			if removed := fake.removedNetworks(); len(removed) != 1 || removed[0] != NetworkName("web") {
+				t.Errorf("the machine took %v away, want the box's own network", removed)
+			}
+
+			// The box is asleep, not gone: it wakes up again.
+			if _, err := manager.Ensure(context.Background(), "web", 22); err != nil {
+				t.Fatalf("the box did not wake up: %v", err)
+			}
+		})
+	}
+}
+
+// TestPodman_AStopThatFailedIsAnError is the box that is still up.
+//
+// The runtime could not stop it, and it is running: the box is not
+// asleep, and the machine says so instead of pretending it worked.
+func TestPodman_AStopThatFailedIsAnError(t *testing.T) {
+	fake := &fakePodman{stopFails: true}
+	manager := newFakeManager(t, fake)
+
+	if _, err := manager.Ensure(context.Background(), "web", 22); err != nil {
+		t.Fatalf("Ensure failed: %v", err)
+	}
+
+	err := manager.Stop(context.Background(), "web")
+	if err == nil {
+		t.Fatal("the box is still up, but the stop was not an error")
+	}
+	if !strings.Contains(err.Error(), "stop the box") {
+		t.Errorf("the error does not say what failed: %v", err)
+	}
+	if !fake.there() {
+		t.Error("the box is gone, but the stop said it failed")
+	}
+	if removed := fake.removedNetworks(); len(removed) != 0 {
+		t.Errorf("the machine took the network of a box that is still up away: %v", removed)
+	}
+}
+
 // TestPodman_EveryBoxGetsANetworkOfItsOwn is the isolation.
 //
 // The machine carries many boxes, and two boxes on one network would be
@@ -314,6 +384,19 @@ type fakePodman struct {
 	// taken says the runtime refuses to make the container: the name is
 	// held by one that is already up. It is what a race looks like.
 	taken bool
+	// stopFails says the runtime could not stop the box, and the box is
+	// still up.
+	stopFails bool
+	// lossyStop says the runtime lost the container's exit code while
+	// stopping it: the box did stop, and the runtime says it did not.
+	//
+	// It is what --rm looks like: the container's conmon takes the
+	// container away as the box's init exits, and podman cannot read the
+	// exit code it is waiting for.
+	lossyStop bool
+	// stoppedLeftover says the lossy runtime left the container behind,
+	// stopped, instead of taking it away with --rm.
+	stoppedLeftover bool
 	// pids holds the process of each container, by name.
 	pids map[string]int
 	// containers holds the containers the runtime has, by name: true
@@ -473,7 +556,22 @@ func (f *fakePodman) run(ctx context.Context, args ...string) ([]byte, error) {
 		return []byte("the box cannot boot: this init gives up"), nil
 
 	case "stop", "rm":
-		delete(f.containers, args[len(args)-1])
+		name := args[len(args)-1]
+		if args[0] == "stop" && f.stopFails {
+			// The runtime could not stop the box, and the box is up.
+			return []byte("Error: failed to stop the container"), errors.New("exit status 125")
+		}
+		if args[0] == "stop" && f.lossyStop {
+			if f.stoppedLeftover {
+				f.containers[name] = false
+			} else {
+				delete(f.containers, name)
+			}
+			return []byte("Error: container 0123456789ab conmon exited prematurely, " +
+					"exit code could not be retrieved: conmon process killed"),
+				errors.New("exit status 125")
+		}
+		delete(f.containers, name)
 		return nil, nil
 	}
 
