@@ -500,7 +500,7 @@ func (p *Publisher) dial(ctx context.Context, addr string) (net.Conn, *bufio.Rea
 	}
 	if cfg.ServerName == "" {
 		if host, _, err := net.SplitHostPort(addr); err == nil && host != "" {
-			cfg.ServerName = host
+			cfg.ServerName = machineServerName(host)
 		}
 	}
 
@@ -510,6 +510,23 @@ func (p *Publisher) dial(ctx context.Context, addr string) (net.Conn, *bufio.Rea
 		return nil, nil, fmt.Errorf("tls handshake with the gateway %s: %w", addr, err)
 	}
 	return conn, bufio.NewReader(conn), nil
+}
+
+// machineServerName is the server name a machine presents to the gateway.
+//
+// The gateway tells a client from a machine by the server name: a client
+// names its publish, a machine names the gateway. So the name a machine
+// uses must not look like the name of a publish — a gateway that lives at
+// `gw.tnthub.app` would be taken for a client, and the machine could never
+// register.
+//
+// The domain itself is in the certificate as well, and it is not a label
+// under itself.
+func machineServerName(host string) string {
+	if strings.HasSuffix(host, ".tnthub.app") {
+		return "tnthub.app"
+	}
+	return host
 }
 
 // closeWrite half-closes a connection, so the other side sees the end.

@@ -105,7 +105,7 @@ func TestPublishFrame_RejectsWhatIsMissing(t *testing.T) {
 
 func TestParsePublish_NotAPublishFrame(t *testing.T) {
 	for _, line := range []string{
-		"TNT/1 port=22\n",
+		"TNT/1 200 ok\n",
 		"TNT/2 work work=7f3a\n",
 		"garbage\n",
 	} {
@@ -140,7 +140,7 @@ func TestWorkFrame_RoundTrips(t *testing.T) {
 func TestParseWorkFrame_NotAWorkFrame(t *testing.T) {
 	for _, line := range []string{
 		"TNT/2 publish id=pub-x node=nod_y port=22\n",
-		"TNT/1 port=22\n",
+		"TNT/1 200 ok\n",
 		"garbage\n",
 	} {
 		if _, _, ok := ParseWorkFrame(line); ok {

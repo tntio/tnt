@@ -17,8 +17,6 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/term"
-
-	"gitea.com/tnthub/tnt/internal/gateway"
 )
 
 // sshTimeout is how long the client waits for the SSH handshake.
@@ -165,7 +163,7 @@ func boxSSH(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	defer cleanup()
 
-	tunnel, br, err := dialGateway(ctx, dialer, publish.ID, gateway.Request{Kind: gateway.KindShell})
+	tunnel, br, err := dialGateway(ctx, dialer, publish.ID)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box ssh: %v\n", err)
 		return ExitError

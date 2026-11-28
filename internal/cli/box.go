@@ -850,7 +850,7 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 		go func() {
 			defer wg.Done()
 			defer conn.Close()
-			if err := tunnel(ctx, dialer, publish.ID, spec.RemotePort, conn); err != nil {
+			if err := tunnel(ctx, dialer, publish.ID, conn); err != nil {
 				fmt.Fprintf(env.Stderr, "tnt box port-forward: %v\n", err)
 			}
 		}()
@@ -860,20 +860,21 @@ func boxPortForward(ctx context.Context, g *globals, args []string, env *Env) in
 	return ExitOK
 }
 
-// dialGateway opens a tunnel to the box and performs the handshake.
+// dialGateway opens a tunnel to the box and reads the gateway's reply.
 //
-// Who is asking was settled in the TLS handshake — the client certificate —
-// so the request line carries only the port.
+// The client says nothing: the publish it wants is named in the TLS
+// handshake, and the publish record says what that publish opens. So the
+// reply is the only thing to read here — it says whether the tunnel is up.
 //
 // The returned reader must be used for the tunnel: it may already hold bytes
 // that were buffered while reading the reply.
-func dialGateway(ctx context.Context, dialer *gateway.Dialer, publishID string, req gateway.Request) (net.Conn, *bufio.Reader, error) {
+func dialGateway(ctx context.Context, dialer *gateway.Dialer, publishID string) (net.Conn, *bufio.Reader, error) {
 	conn, err := dialer.Dial(ctx, publishID)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	br, reply, err := gateway.Handshake(conn, req)
+	br, reply, err := gateway.Handshake(conn)
 	if err != nil {
 		conn.Close()
 		return nil, nil, err
@@ -886,8 +887,8 @@ func dialGateway(ctx context.Context, dialer *gateway.Dialer, publishID string, 
 }
 
 // tunnel pipes a local connection through the gateway to the box.
-func tunnel(ctx context.Context, dialer *gateway.Dialer, publishID string, remotePort int, local net.Conn) error {
-	conn, br, err := dialGateway(ctx, dialer, publishID, gateway.Request{RemotePort: remotePort})
+func tunnel(ctx context.Context, dialer *gateway.Dialer, publishID string, local net.Conn) error {
+	conn, br, err := dialGateway(ctx, dialer, publishID)
 	if err != nil {
 		return err
 	}

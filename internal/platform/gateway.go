@@ -23,6 +23,13 @@ import (
 	"gitea.com/tnthub/tnt/internal/store"
 )
 
+// publishSuffix is the domain the publishes are named under.
+//
+// A publish is one label under it: `<publish-id>.tnthub.app`. The gateway
+// tells a client from a machine by the server name in the handshake, so this
+// suffix is also what makes a name the name of a publish.
+const publishSuffix = ".tnthub.app"
+
 // workTimeout is how long the gateway waits for a machine to open the
 // connection it asked for.
 const workTimeout = 5 * time.Second
@@ -83,15 +90,20 @@ const connectionHeartbeat = 30 * time.Second
 //	machine -> gateway:  "TNT/2 work id=pub-x work=7f3a\n"
 //	then the bytes of one client, in both directions
 //
-// And a client arrives at a published port:
+// And a client arrives at a published port. It says nothing at all:
 //
-//	client -> gateway:   "TNT/1 port=80"
-//	gateway -> client:   "TNT/1 200 ok"
+//	client -> gateway:   (nothing — the name is in the handshake)
+//	gateway -> client:   "TNT/1 200 ok\n"
 //	then the bytes are the client's
 //
 // The client names the publish in the TLS handshake — SNI is
 // <publish-id>.tnthub.app — so the gateway knows which port it wants
-// before a byte of application data is exchanged.
+// before a byte of application data is exchanged. The publish record says
+// what that publish opens, so there is nothing left for the client to
+// say: a line saying it anyway could only disagree with the record.
+//
+// The name is also how the two kinds of caller are told apart. A client
+// names a publish; a machine names the gateway.
 type Gateway struct {
 	store  *store.Store
 	cert   tls.Certificate
@@ -365,6 +377,16 @@ func (g *Gateway) handle(raw net.Conn) {
 	serverName := state.ServerName
 
 	br := bufio.NewReader(conn)
+
+	// A client names its publish; a machine names the gateway. That is
+	// the whole difference, and it is settled before a byte is read.
+	if label := publishLabel(serverName); label != "" {
+		g.tunnel(conn, br, account, label, from)
+		return
+	}
+
+	// The machine speaks first: it registers the port it publishes, or it
+	// opens the connection that carries one client's bytes.
 	line, err := br.ReadString('\n')
 	if err != nil {
 		return
@@ -379,8 +401,8 @@ func (g *Gateway) handle(raw net.Conn) {
 		return
 	}
 
-	port, kind := parseRequest(line)
-	g.tunnel(conn, br, account, serverName, port, kind, from)
+	g.logf("refused account=%s: the connection said nothing the gateway knows: %q",
+		account, strings.TrimSpace(line))
 }
 
 // tlsConfig picks the certificate and the rules from the name in the
@@ -417,12 +439,8 @@ func (g *Gateway) tlsConfig() *tls.Config {
 // gateway knows which port the bytes go to before a byte of application
 // data is exchanged.
 func (g *Gateway) publicPublish(serverName string) (store.Publish, bool) {
-	name := strings.ToLower(strings.TrimSpace(serverName))
-	if !strings.HasSuffix(name, ".tnthub.app") {
-		return store.Publish{}, false
-	}
-	name = strings.TrimSuffix(name, ".tnthub.app")
-	if name == "" || strings.Contains(name, ".") {
+	name := publishLabel(serverName)
+	if name == "" {
 		return store.Publish{}, false
 	}
 	publish, ok := g.store.FindPublish(name)
@@ -430,6 +448,23 @@ func (g *Gateway) publicPublish(serverName string) (store.Publish, bool) {
 		return store.Publish{}, false
 	}
 	return publish, true
+}
+
+// publishLabel is the publish a server name names.
+//
+// A publish is one label under the domain: `<publish-id>.tnthub.app`. An
+// empty string means the name is not a publish name — the gateway's own
+// name, which is what a machine connects with.
+func publishLabel(serverName string) string {
+	name := strings.ToLower(strings.TrimSpace(serverName))
+	if !strings.HasSuffix(name, publishSuffix) {
+		return ""
+	}
+	label := strings.TrimSuffix(name, publishSuffix)
+	if label == "" || strings.Contains(label, ".") {
+		return ""
+	}
+	return label
 }
 
 // publish takes a machine's control connection.
@@ -536,12 +571,11 @@ func (g *Gateway) work(conn net.Conn, publishID, workID string, from string) {
 
 // tunnel carries a client's bytes into the published port.
 //
-// The client names the publish in the handshake, so the gateway knows
-// which port it wants before a byte of application data is exchanged. The
-// gateway then asks the machine for a connection to carry those bytes.
-func (g *Gateway) tunnel(conn net.Conn, br *bufio.Reader, account, serverName string, port int, kind, from string) {
-	name := strings.TrimSuffix(serverName, ".tnthub.app")
-
+// The client names the publish in the handshake, so the gateway knows which
+// publish it wants before a byte of application data is exchanged. The
+// record says what that publish opens, so the gateway asks the machine for
+// a connection to carry those bytes and nothing more.
+func (g *Gateway) tunnel(conn net.Conn, br *bufio.Reader, account, name string, from string) {
 	publish, ok := g.store.FindPublish(name)
 	if !ok {
 		g.logf("refused account=%s publish=%s: there is no such publish", account, name)
@@ -551,19 +585,6 @@ func (g *Gateway) tunnel(conn net.Conn, br *bufio.Reader, account, serverName st
 	if publish.Project != account {
 		g.logf("refused account=%s publish=%s: it is not this account's", account, name)
 		conn.Write([]byte("TNT/1 404 no such publish\n"))
-		return
-	}
-	// The request says which kind of way in it wants, and it has to be
-	// the kind the publish is: a client that asks for the box of a
-	// publish that opens a port gets nothing.
-	if kind != "" && kind != publish.Kind {
-		g.logf("refused account=%s publish=%s: that is not the published kind", account, name)
-		conn.Write([]byte("TNT/1 404 no such publish\n"))
-		return
-	}
-	if port != 0 && port != publish.Port {
-		g.logf("refused account=%s publish=%s: that is not the published port", account, name)
-		conn.Write([]byte("TNT/1 404 no such port\n"))
 		return
 	}
 
@@ -888,23 +909,4 @@ func (g *Gateway) logf(format string, args ...any) {
 	if g.logger != nil {
 		g.logger.Printf(format, args...)
 	}
-}
-
-// parseRequest pulls the port and the kind out of a request frame.
-//
-// Who is asking is not in the frame — that came from the certificate.
-func parseRequest(line string) (port int, kind string) {
-	for _, field := range strings.Fields(strings.TrimSpace(line)) {
-		name, value, found := strings.Cut(field, "=")
-		if !found {
-			continue
-		}
-		switch name {
-		case "port":
-			fmt.Sscanf(value, "%d", &port)
-		case "kind":
-			kind = value
-		}
-	}
-	return port, kind
 }

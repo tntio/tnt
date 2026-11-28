@@ -195,7 +195,7 @@ func waitNoConnections(t *testing.T, statePath string) {
 //
 // TLS 1.3 lets the client finish its side before the server's alert
 // arrives, so a rejected handshake may only show up on the first read —
-// which is why this writes and reads instead of trusting Dial's result.
+// which is why this reads instead of trusting Dial's result.
 func expectRejected(t *testing.T, addr string, cfg *tls.Config) {
 	t.Helper()
 
@@ -206,7 +206,6 @@ func expectRejected(t *testing.T, addr string, cfg *tls.Config) {
 	defer conn.Close()
 
 	conn.SetDeadline(time.Now().Add(3 * time.Second))
-	fmt.Fprint(conn, "TNT/1 port=22\n")
 	if _, err := bufio.NewReader(conn).ReadString('\n'); err == nil {
 		t.Fatal("the gateway accepted a connection it should have refused")
 	}
@@ -253,9 +252,8 @@ func TestGateway_TheCertificateSaysWhosePortItIs(t *testing.T) {
 	user := loadTestProject(t, e.statePath, "tok_abc")
 	conn := dialPublish(t, e.addr, clientTLS(t, e, user.id), e.publish.ID)
 
-	// The frame carries the port and nothing else: who is asking was
-	// settled by the certificate.
-	fmt.Fprint(conn, "TNT/1 port=22\n")
+	// The client says nothing: the publish is named in the handshake, and
+	// who is asking was settled by the certificate.
 	br := bufio.NewReader(conn)
 	line, err := br.ReadString('\n')
 	if err != nil {
@@ -292,7 +290,6 @@ func TestGateway_TheConnectionIsRecorded(t *testing.T) {
 	user := loadTestProject(t, e.statePath, "tok_abc")
 	conn := dialPublish(t, e.addr, clientTLS(t, e, user.id), e.publish.ID)
 
-	fmt.Fprint(conn, "TNT/1 port=22\n")
 	br := bufio.NewReader(conn)
 	line, err := br.ReadString('\n')
 	if err != nil {
@@ -335,7 +332,6 @@ func TestGateway_SomeoneElsesCertificateGetsNoPort(t *testing.T) {
 	}
 	conn := dialPublish(t, e.addr, clientTLS(t, e, other.ID), e.publish.ID)
 
-	fmt.Fprint(conn, "TNT/1 port=22\n")
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {
 		t.Fatalf("read the reply: %v", err)
@@ -345,15 +341,16 @@ func TestGateway_SomeoneElsesCertificateGetsNoPort(t *testing.T) {
 	}
 }
 
-func TestGateway_AnUnpublishedPortIsRefused(t *testing.T) {
+func TestGateway_APublishThatDoesNotExistIsRefused(t *testing.T) {
 	e := startTestGateway(t)
 
 	user := loadTestProject(t, e.statePath, "tok_abc")
-	conn := dialPublish(t, e.addr, clientTLS(t, e, user.id), e.publish.ID)
 
-	// The publish is for port 22; asking for another port is asking for
-	// something nobody published.
-	fmt.Fprint(conn, "TNT/1 port=80\n")
+	// A name nobody published. The client says nothing else, so the name
+	// in the handshake is all the gateway has to go on — and it is not a
+	// publish.
+	conn := dialPublish(t, e.addr, clientTLS(t, e, user.id), "pub-nosuchthing")
+
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {
 		t.Fatalf("read the reply: %v", err)
@@ -373,7 +370,6 @@ func TestGateway_OnePublishTakesManyClients(t *testing.T) {
 	// every client gets its own connection through it.
 	for i := 0; i < 2; i++ {
 		conn := dialPublish(t, e.addr, cfg, e.publish.ID)
-		fmt.Fprint(conn, "TNT/1 port=22\n")
 
 		br := bufio.NewReader(conn)
 		if line, err := br.ReadString('\n'); err != nil || !strings.Contains(line, "200") {

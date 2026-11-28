@@ -1444,7 +1444,7 @@ holds open. Every client that arrives then gets its own connection — a
 connection:
 
 ```
-client -> gateway:   TNT/1 port=22
+client -> gateway:   (nothing — SNI = <publish-id>.tnthub.app)
 gateway -> machine:  TNT/2 work work=7f3a
 machine -> gateway:  TNT/2 work id=pub-x work=7f3a
 then the bytes of that one client, in both directions
@@ -1989,14 +1989,18 @@ side) has the same limit, and says so too.
 The framings are not final. They are confined to a few files so they can be
 changed in one place when the real protocols land.
 
-**Client to gateway** — one line, then bytes:
+**Client to gateway** — nothing, then bytes:
 
 ```
-client -> gateway:  "TNT/1 port=8080\n"
-client -> gateway:  "TNT/1 kind=shell\n"    (a publish of the box itself)
+client -> gateway:  (nothing — the publish is named in the handshake)
 gateway -> client:  "TNT/1 200 ok\n"        (optional)
 then raw bytes in both directions
 ```
+
+The client says nothing because it has nothing to add: the publish it wants
+is named in the handshake, and the publish record says what that publish
+opens — a port of a box, or the box itself. A line saying it anyway could
+only disagree with the record.
 
 **Public client to gateway** — no line, no certificate:
 

@@ -6,8 +6,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-
-	"gitea.com/tnthub/tnt/internal/api"
 )
 
 // The framing below is provisional.
@@ -18,67 +16,26 @@ import (
 //
 // The shape:
 //
-//	client -> gateway:  "TNT/1 port=8080\n"
-//	client -> gateway:  "TNT/1 kind=shell\n"
 //	gateway -> client:  "TNT/1 200 ok\n"        (optional)
 //	then raw bytes in both directions
 //
-// One line of request, one line of reply, then the tunnel. The raw bytes
-// are whatever the remote port speaks — HTTP, SSH, anything.
+// **The client says nothing.** The publish it wants is named in the TLS
+// handshake, and the publish record says what that publish opens — a port of
+// a box, or the box itself. There is nothing for the client to add, and a
+// line saying it anyway could only disagree with the record.
 //
-// **Who is asking is not on this line.** The identity travels in the TLS
-// handshake as a client certificate, which the client buys from the
+// The machine is the other half: it registers the port it publishes and it
+// opens the connection that carries one client's bytes. Those frames are in
+// the node package, which both ends of that link share.
+//
+// **Who is asking is not on the wire at all.** The identity travels in the
+// TLS handshake as a client certificate, which the client buys from the
 // platform with its project and the gateway checks against the platform's
 // authority. The private key itself never reaches the gateway, and neither does
 // anything else that could be replayed by someone reading the connection.
 
-// ProtocolVersion is the framing version sent on the request line.
+// ProtocolVersion is the framing version of the gateway's replies.
 const ProtocolVersion = "TNT/1"
-
-// The kinds of request.
-//
-// They are the kinds of publish: the request says which kind of way in
-// the client wants.
-const (
-	// KindPort asks for a port inside the box.
-	KindPort = api.PublishKindPort
-	// KindShell asks for the box itself: the session runs in it.
-	KindShell = api.PublishKindShell
-)
-
-// Request is the first thing the client sends after the TLS handshake.
-type Request struct {
-	// RemotePort is the port inside the box to connect to.
-	RemotePort int
-	// Kind says what the client wants: a port of the box, or the box
-	// itself.
-	Kind string
-}
-
-// WriteRequest writes the request frame.
-//
-// A port is asked for the way it always was. A box is asked for by its
-// kind: there is no port of it to name, because the session runs in the
-// box.
-func WriteRequest(w io.Writer, req Request) error {
-	var line string
-	switch req.Kind {
-	case "", KindPort:
-		if req.RemotePort <= 0 || req.RemotePort > 65535 {
-			return fmt.Errorf("invalid remote port %d", req.RemotePort)
-		}
-		line = fmt.Sprintf("%s port=%d\n", ProtocolVersion, req.RemotePort)
-	case KindShell:
-		line = fmt.Sprintf("%s kind=%s\n", ProtocolVersion, KindShell)
-	default:
-		return fmt.Errorf("unknown request kind %q", req.Kind)
-	}
-
-	if _, err := io.WriteString(w, line); err != nil {
-		return fmt.Errorf("write gateway request: %w", err)
-	}
-	return nil
-}
 
 // Reply is the gateway's answer to a request.
 type Reply struct {
@@ -96,7 +53,7 @@ func (r Reply) Err() error {
 	return fmt.Errorf("gateway refused the request: %d %s", r.Status, r.Message)
 }
 
-// Handshake sends the request frame and reads the gateway's reply.
+// Handshake reads the gateway's reply.
 //
 // It returns a reader that the caller must use for the tunnel. The reason it
 // hands a reader back instead of leaving the connection alone is buffering:
@@ -106,11 +63,7 @@ func (r Reply) Err() error {
 //
 // A gateway is allowed to skip the reply and go straight to tunnelling. In
 // that case the reply is empty and the reader is simply at its position.
-func Handshake(conn io.ReadWriter, req Request) (*bufio.Reader, Reply, error) {
-	if err := WriteRequest(conn, req); err != nil {
-		return nil, Reply{}, err
-	}
-
+func Handshake(conn io.Reader) (*bufio.Reader, Reply, error) {
 	br := bufio.NewReader(conn)
 
 	line, err := br.ReadString('\n')

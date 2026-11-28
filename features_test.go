@@ -368,24 +368,27 @@ func (g *fakeGateway) handle(raw net.Conn) {
 	g.mu.Unlock()
 
 	br := bufio.NewReader(conn)
-	line, err := br.ReadString('\n')
-	if err != nil {
-		return
-	}
-	g.mu.Lock()
-	g.request = line
-	g.mu.Unlock()
 
-	// Accept the request.
+	// The gateway answers first: the client says nothing of its own, so
+	// the reply is what says the tunnel is up.
 	if _, err := conn.Write([]byte("TNT/1 200 ok\n")); err != nil {
 		return
 	}
 
-	// Echo the rest of the stream back.
+	// Then the application's own bytes come — whatever the remote port
+	// speaks. The first of them is recorded, so a scenario can look at
+	// what the gateway was given.
 	buf := make([]byte, 32*1024)
+	first := true
 	for {
 		n, err := br.Read(buf)
 		if n > 0 {
+			if first {
+				first = false
+				g.mu.Lock()
+				g.request = string(buf[:n])
+				g.mu.Unlock()
+			}
 			if _, werr := conn.Write(buf[:n]); werr != nil {
 				return
 			}
@@ -1633,7 +1636,6 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			// has looked at the certificate, so the refusal may only
 			// arrive with the first byte.
 			conn.SetDeadline(time.Now().Add(3 * time.Second))
-			conn.Write([]byte("TNT/1 port=22\n"))
 			buf := make([]byte, 1)
 			if _, err := conn.Read(buf); err != nil {
 				return ctx, nil // refused

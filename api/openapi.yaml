@@ -1865,10 +1865,11 @@ x-tnt-gateway:
   serverName: "<publish-name>.tnthub.app"
   private:
     clientCertificate: required
+    description: |
+      The client names its publish in the handshake and says nothing else:
+      the record says what that publish opens, so a frame could only
+      disagree with it.
     frames:
-      - direction: client -> gateway
-        frame: "TNT/1 port=22"
-        note: The client reaches a published port.
       - direction: gateway -> client
         frame: "TNT/1 200 ok"
   public:
