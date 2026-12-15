@@ -42,6 +42,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"path/filepath"
 	"strings"
 )
 
@@ -276,6 +277,15 @@ func NetworkName(box string) string {
 // so two boxes never share a directory.
 func boxDir(box string) string {
 	return sanitize(box) + "-" + shortHash(box)
+}
+
+// BoxRootfsPath returns the path a box's root filesystem lives at.
+//
+// A box whose root is a block has its filesystem mounted there; a box
+// made from a template keeps its own copy there. Both use the same
+// directory, so a box's files are always in one place under boxes/.
+func BoxRootfsPath(boxesDir, box string) string {
+	return filepath.Join(boxesDir, boxDir(box), "rootfs")
 }
 
 // sanitize replaces the characters a container name or a directory name

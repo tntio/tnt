@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -148,20 +149,24 @@ func New(ctx context.Context, opts Options) (*Manager, error) {
 	opts.RootFS = strings.TrimSpace(opts.RootFS)
 	opts.BoxesDir = strings.TrimSpace(opts.BoxesDir)
 
-	if opts.RootFS == "" {
-		return nil, fmt.Errorf("the sandbox needs a rootfs to make boxes from")
-	}
 	if opts.BoxesDir == "" {
 		return nil, fmt.Errorf("the sandbox needs a directory to keep the boxes in")
 	}
-	// The rootfs is checked first: it is the thing the operator
-	// prepared, and what is wrong with it is worth saying even on a
-	// machine that could not run the boxes anyway.
-	if err := checkInit(opts.RootFS); err != nil {
-		return nil, err
-	}
-	if err := checkArch(opts.RootFS); err != nil {
-		return nil, err
+	// A rootfs template is optional: a box's root usually comes from its
+	// root block, mounted at the box's boxes/<id>/rootfs path. When a
+	// template directory is present, validate it here so a broken
+	// template is reported before the machine tries to run a box.
+	if opts.RootFS != "" {
+		if _, err := os.Stat(opts.RootFS); err == nil {
+			if err := checkInit(opts.RootFS); err != nil {
+				return nil, err
+			}
+			if err := checkArch(opts.RootFS); err != nil {
+				return nil, err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("look at the rootfs %s: %w", opts.RootFS, err)
+		}
 	}
 	if runtime.GOOS != "linux" {
 		return nil, fmt.Errorf("a fleet node runs its boxes in podman, and that needs Linux — this is %s", runtime.GOOS)
@@ -220,8 +225,8 @@ func (m *Manager) Start(ctx context.Context, name string) error {
 	return m.startLocked(ctx, b, name)
 }
 
-// StartRootfs runs a box over a root filesystem mounted elsewhere — the
-// block writer's mountpoint for a box whose root is a block.
+// StartRootfs runs a box over the root filesystem mounted for it — the
+// block writer's mountpoint at boxes/<box>/rootfs.
 func (m *Manager) StartRootfs(ctx context.Context, name, rootfs string) error {
 	b := m.boxFor(name)
 

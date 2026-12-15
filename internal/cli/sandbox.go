@@ -27,10 +27,10 @@ import (
 // A sandbox that is handed to the command is used as it is: the tests keep
 // hold of the stand-in that way, so they can ask it what it knows.
 //
-// The fleet directory holds the rootfs every box is made from:
+// The fleet directory holds the boxes and, optionally, a rootfs template:
 //
-//	<dir>/rootfs            the template
-//	<dir>/boxes/<box>       the boxes' own copies
+//	<dir>/boxes/<box>/rootfs   a box's own root filesystem (a block mount)
+//	<dir>/rootfs               optional template for old template boxes
 func nodeSandbox(ctx context.Context, g *globals, dir string, env *Env) (sandbox.Sandbox, error) {
 	if env != nil && env.Sandbox != nil {
 		return env.Sandbox, nil
@@ -46,13 +46,11 @@ func nodeSandbox(ctx context.Context, g *globals, dir string, env *Env) (sandbox
 		return newPodmanSandbox(ctx, g, rootfs, boxes, env)
 	}
 
-	// The automatic choice: a machine with a rootfs runs boxes in
-	// containers, and a machine without one cannot run boxes at all.
+	// The automatic choice: on Linux a machine runs boxes in containers.
+	// A box gets its root filesystem from its root block, so a template
+	// directory is not required.
 	if runtime.GOOS != "linux" {
 		return nil, fmt.Errorf("a fleet node runs its boxes in containers, and that needs Linux — this is %s (--sandbox stub runs the stand-in instead)", runtime.GOOS)
-	}
-	if _, err := os.Stat(rootfs); err != nil {
-		return nil, fmt.Errorf("the fleet directory %s has no rootfs — put the fleet's rootfs at %s, or use --sandbox stub to run the stand-in instead", dir, rootfs)
 	}
 	return newPodmanSandbox(ctx, g, rootfs, boxes, env)
 }

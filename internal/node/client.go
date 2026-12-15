@@ -400,7 +400,7 @@ func (c *Client) mountBlock(ctx context.Context, msg Message) (string, error) {
 		return existing.Rootfs(), nil
 	}
 
-	mountpoint := filepath.Join(c.FleetDir, "blocks", msg.BoxID, "rootfs")
+	mountpoint := sandbox.BoxRootfsPath(filepath.Join(c.FleetDir, "boxes"), msg.BoxID)
 	spec := BlockStart{
 		ID: msg.BlockID, Name: msg.BlockName, FS: msg.BlockFS,
 		Size: msg.BlockSize, Empty: msg.BlockEmpty,
@@ -734,21 +734,27 @@ func (c *Client) removeBox(msg Message) {
 		ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
 		defer cancel()
 
-		if err := c.Sandbox.Remove(ctx, box); err != nil {
+		// Stop the container first; then finish the root block's final
+		// checkpoint and unmount it before taking the box's files away.
+		// The block is mounted at boxes/<box>/rootfs, so removing the
+		// box directory while it is still mounted would delete the
+		// filesystem inside the block.
+		if err := c.Sandbox.Stop(ctx, box); err != nil {
 			c.logf("could not take the box %s away: %v", name, err)
 			c.reportRemoved(box, fmt.Errorf("the box could not be taken away: %w", err))
 			return
 		}
-		// The container is gone; finish the root block's final
-		// checkpoint and release its writer before the platform is
-		// told the box is gone. The platform keeps the lease alive
-		// until it hears this frame.
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Minute)
 		closeErr := c.closeBlock(closeCtx, box)
 		closeCancel()
 		if closeErr != nil {
 			c.logf("could not finish the root block of the box %s: %v", name, closeErr)
 			c.reportRemoved(box, fmt.Errorf("the root block could not be finished: %w", closeErr))
+			return
+		}
+		if err := c.Sandbox.Remove(ctx, box); err != nil {
+			c.logf("could not take the box %s away: %v", name, err)
+			c.reportRemoved(box, fmt.Errorf("the box could not be taken away: %w", err))
 			return
 		}
 		c.logf("removed the box %s", name)
