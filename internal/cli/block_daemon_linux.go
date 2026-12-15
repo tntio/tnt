@@ -79,6 +79,11 @@ func startBlockMountDaemon(ctx context.Context, conn *platformConn, block api.Bl
 	})
 
 	cmd := exec.Command(exe)
+	// Keep the original command line in argv so ps shows
+	// "tnt block mount <block> <mountpoint>" instead of a bare binary
+	// name. The child is still recognized by the environment marker and
+	// runs the daemon before main.
+	cmd.Args = []string{exe, "block", "mount", block.Name, abs}
 	cmd.Env = childEnv
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
