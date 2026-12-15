@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockstore"
 )
 
 type fakeObjectStore struct {
@@ -15,9 +16,20 @@ type fakeObjectStore struct {
 
 func (f *fakeObjectStore) PresignPut(string, time.Duration) (string, error) { return "", nil }
 func (f *fakeObjectStore) PresignGet(string, time.Duration) (string, error) { return "", nil }
-func (f *fakeObjectStore) Head(context.Context, string) (int64, error)      { return 0, nil }
-func (f *fakeObjectStore) Get(context.Context, string) ([]byte, error)      { return nil, nil }
-func (f *fakeObjectStore) Put(context.Context, string, []byte) error        { return nil }
+func (f *fakeObjectStore) PresignUploadPart(string, string, int32, time.Duration) (string, error) {
+	return "", nil
+}
+func (f *fakeObjectStore) CreateMultipartUpload(context.Context, string) (string, error) {
+	return "", nil
+}
+func (f *fakeObjectStore) CompleteMultipartUpload(context.Context, string, string, []blockstore.UploadedPart) error {
+	return nil
+}
+func (f *fakeObjectStore) AbortMultipartUpload(context.Context, string, string) error { return nil }
+func (f *fakeObjectStore) Head(context.Context, string) (int64, error)                { return 0, nil }
+func (f *fakeObjectStore) Get(context.Context, string) ([]byte, error)                { return nil, nil }
+func (f *fakeObjectStore) SHA256(context.Context, string) (int64, string, error)      { return 0, "", nil }
+func (f *fakeObjectStore) Put(context.Context, string, []byte) error                  { return nil }
 func (f *fakeObjectStore) Delete(_ context.Context, key string) error {
 	f.deleted[key] = true
 	delete(f.keys, key)

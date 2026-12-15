@@ -573,9 +573,11 @@ func blockCache(ctx context.Context, g *globals, args []string, env *Env) int {
 		}
 		if g.output == "json" {
 			return reportJSON(env, map[string]any{
-				"block": block.Name,
-				"packs": res.Packs,
-				"bytes": res.Bytes,
+				"block":    block.Name,
+				"packs":    res.Packs,
+				"bytes":    res.Bytes,
+				"extents":  res.Extents,
+				"verified": res.Verified,
 			})
 		}
 		fmt.Fprintf(env.Stdout, "Prewarmed %s (%d packs, %s cached)\n",

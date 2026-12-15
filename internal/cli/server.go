@@ -28,6 +28,9 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 	if len(args) > 0 && args[0] == "service" {
 		return runService(ctx, g, args[1:], env, "server")
 	}
+	if len(args) > 0 && args[0] == "block" {
+		return runServerBlock(ctx, g, args[1:], env)
+	}
 
 	if err := rejectUnknown(g.unknown); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt server: %v\n", err)

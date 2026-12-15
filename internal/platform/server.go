@@ -120,12 +120,6 @@ type Server struct {
 	// no repository is configured.
 	objects    blockstore.ObjectStore
 	repository string
-
-	// gcSeen remembers when an orphaned object was first noticed. Objects
-	// are deleted only after a grace period, so a reader or an in-flight
-	// uploader holding a signed URL is not raced by the sweeper.
-	gcMu   sync.Mutex
-	gcSeen map[string]time.Time
 }
 
 // SetGatewayAddr records where the gateway listens.
@@ -402,11 +396,17 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/boxes/"):
 		s.routeBox(w, r, strings.TrimPrefix(path, "/boxes/"))
 	case path == "/blocks" && r.Method == http.MethodGet:
-		s.listBlocks(w, r)
+		if !s.rejectIfBlocksFenced(w, r) {
+			s.listBlocks(w, r)
+		}
 	case path == "/blocks" && r.Method == http.MethodPost:
-		s.createBlock(w, r)
+		if !s.rejectIfBlocksFenced(w, r) {
+			s.createBlock(w, r)
+		}
 	case strings.HasPrefix(path, "/blocks/"):
-		s.routeBlock(w, r, strings.TrimPrefix(path, "/blocks/"))
+		if !s.rejectIfBlocksFenced(w, r) {
+			s.routeBlock(w, r, strings.TrimPrefix(path, "/blocks/"))
+		}
 	case path == "/fleets" && r.Method == http.MethodGet:
 		s.listFleets(w, r)
 	case path == "/fleets" && r.Method == http.MethodPost:
@@ -890,8 +890,16 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 	// The root block is claimed when the box starts. If somebody else
 	// holds it (a local mount, another writer), the box goes to error
 	// and says why; it is still created and bound to its root.
+	// A box that has no machine waits for capacity: there is nothing to
+	// boot, and the reconciler puts it on a machine as soon as one has
+	// room. Its root block is claimed when it is actually started, so it
+	// stays available for the reconciler to hand to the machine.
+	nodeID := ""
+	if stored, found := s.store.BoxByID(box.ID); found {
+		nodeID = stored.Node
+	}
 	var startBlock *node.BlockStart
-	if rootBlock.ID != "" {
+	if rootBlock.ID != "" && nodeID != "" {
 		claimed, ticket, err := s.blocks.ClaimForBox(r.Context(), box.ID, boxWriter(box.ID))
 		if err != nil {
 			_ = s.store.SetBoxState(box.ID, api.BoxStateError,
@@ -909,14 +917,6 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 
 	// The client does not wait for the boot: the box is on its way up,
 	// and the state says so.
-	//
-	// A box that has no machine waits for capacity: there is nothing to
-	// boot, and the reconciler puts it on a machine as soon as one has
-	// room.
-	nodeID := ""
-	if stored, found := s.store.BoxByID(box.ID); found {
-		nodeID = stored.Node
-	}
 	if nodeID != "" {
 		if err := s.hub.StartWithBlock(nodeID, box.ID, box.Name, startBlock); err != nil {
 			s.hub.logf("could not start the box %s: %v", box.ID, err)

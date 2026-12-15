@@ -437,7 +437,7 @@ func TestReaderPinKeepsManifestAndObjectsAlive(t *testing.T) {
 		t.Fatalf("commit m1: %v", err)
 	}
 
-	reader, err := bs.OpenReader(ctx, b.ID, time.Minute)
+	reader, err := bs.OpenReader(ctx, b.ID, projectID, time.Minute)
 	if err != nil {
 		t.Fatalf("open reader: %v", err)
 	}
@@ -485,7 +485,7 @@ func TestReaderPinKeepsManifestAndObjectsAlive(t *testing.T) {
 	}
 
 	// An expired reader is swept and cannot be refreshed.
-	r2, err := bs.OpenReader(ctx, b.ID, time.Minute)
+	r2, err := bs.OpenReader(ctx, b.ID, projectID, time.Minute)
 	if err != nil {
 		t.Fatalf("open reader 2: %v", err)
 	}

@@ -24,6 +24,15 @@ const (
 	blockPrefix = "blocks/"
 )
 
+// Variables so tests can exercise multipart and GC timing without huge
+// objects or long waits.
+var (
+	blockMultipartThreshold int64 = 64 << 20
+	blockMultipartPartSize  int64 = 16 << 20
+	blockGCListInterval           = 5 * time.Minute
+	blockGCDeleteLimit            = 1000
+)
+
 // SetBlockRepository configures the object store the platform signs URLs
 // for and verifies staged objects against.
 func (s *Server) SetBlockRepository(raw string) error {
@@ -33,7 +42,29 @@ func (s *Server) SetBlockRepository(raw string) error {
 	}
 	s.objects = blockstore.NewS3(cfg)
 	s.repository = raw
+	if s.blocks != nil {
+		if _, err := blockstore.SyncBlockStoreState(context.Background(), s.blocks, s.objects, time.Now()); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func (s *Server) blockStoreFenced(r *http.Request) bool {
+	if s.blocks == nil {
+		return false
+	}
+	state, err := s.blocks.StoreState(r.Context())
+	return err == nil && state.Fenced
+}
+
+func (s *Server) rejectIfBlocksFenced(w http.ResponseWriter, r *http.Request) bool {
+	if !s.blockStoreFenced(r) {
+		return false
+	}
+	writeError(r, w, http.StatusServiceUnavailable, api.CodeBlockFenced,
+		"the block store is fenced for recovery")
+	return true
 }
 
 func (s *Server) blockView(caller store.Project, b blockstore.Block) api.Block {
@@ -85,6 +116,12 @@ func (s *Server) routeBlock(w http.ResponseWriter, r *http.Request, rest string)
 		s.openBlock(w, r, id)
 	case len(parts) == 2 && parts[1] == "stage" && r.Method == http.MethodPost:
 		s.stageBlock(w, r, id)
+	case len(parts) == 2 && parts[1] == "parts" && r.Method == http.MethodPost:
+		s.partURLsBlock(w, r, id)
+	case len(parts) == 2 && parts[1] == "complete" && r.Method == http.MethodPost:
+		s.completeBlockUpload(w, r, id)
+	case len(parts) == 2 && parts[1] == "abort-upload" && r.Method == http.MethodPost:
+		s.abortBlockUpload(w, r, id)
 	case len(parts) == 2 && parts[1] == "commit" && r.Method == http.MethodPost:
 		s.commitBlock(w, r, id)
 	case len(parts) == 2 && parts[1] == "release" && r.Method == http.MethodPost:
@@ -329,7 +366,7 @@ func (s *Server) createBlockReader(w http.ResponseWriter, r *http.Request, id st
 		writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("block %q does not exist", id))
 		return
 	}
-	reader, err := s.blocks.OpenReader(r.Context(), id, blockReaderTTL)
+	reader, err := s.blocks.OpenReader(r.Context(), id, project.ID, blockReaderTTL)
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -343,19 +380,42 @@ func (s *Server) createBlockReader(w http.ResponseWriter, r *http.Request, id st
 	writeJSON(w, http.StatusOK, out)
 }
 
+// authorizeBlockReader checks that the caller may refresh or release a
+// reader pin. A pin outlives the block it was created from, so after the
+// block is deleted the caller's project recorded on the pin is enough.
+func (s *Server) authorizeBlockReader(w http.ResponseWriter, r *http.Request, project store.Project, id, readerID string) (blockstore.Block, bool) {
+	reader, err := s.blocks.Reader(r.Context(), id, readerID)
+	if err != nil {
+		writeFault(r, w, err)
+		return blockstore.Block{}, false
+	}
+	b, err := s.blocks.Get(r.Context(), id)
+	if err == nil {
+		if b.ProjectID != project.ID && !b.Public {
+			writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("block %q does not exist", id))
+			return blockstore.Block{}, false
+		}
+		return b, true
+	}
+	if fault, ok := api.AsFault(err); !ok || fault.Code != api.CodeBlockNotFound {
+		writeFault(r, w, err)
+		return blockstore.Block{}, false
+	}
+	if reader.ProjectID != project.ID {
+		writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("block %q does not exist", id))
+		return blockstore.Block{}, false
+	}
+	return blockstore.Block{ID: id, ProjectID: project.ID}, true
+}
+
 func (s *Server) refreshBlockReader(w http.ResponseWriter, r *http.Request, id, readerID string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
 		return
 	}
 	noteProject(r, project)
-	b, err := s.blocks.Get(r.Context(), id)
-	if err != nil {
-		writeFault(r, w, err)
-		return
-	}
-	if b.ProjectID != project.ID && !b.Public {
-		writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("block %q does not exist", id))
+	b, ok := s.authorizeBlockReader(w, r, project, id, readerID)
+	if !ok {
 		return
 	}
 	reader, err := s.blocks.RefreshReader(r.Context(), id, readerID, blockReaderTTL)
@@ -377,13 +437,7 @@ func (s *Server) releaseBlockReader(w http.ResponseWriter, r *http.Request, id, 
 		return
 	}
 	noteProject(r, project)
-	b, err := s.blocks.Get(r.Context(), id)
-	if err != nil {
-		writeFault(r, w, err)
-		return
-	}
-	if b.ProjectID != project.ID && !b.Public {
-		writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("block %q does not exist", id))
+	if _, ok := s.authorizeBlockReader(w, r, project, id, readerID); !ok {
 		return
 	}
 	if err := s.blocks.ReleaseReader(r.Context(), id, readerID); err != nil {
@@ -709,6 +763,33 @@ func (s *Server) stageBlock(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	out := api.BlockStage{Uploads: make([]api.BlockUpload, 0, len(staged))}
 	for _, o := range staged {
+		if o.Kind == "pack" && o.Size > blockMultipartThreshold {
+			partSize := blockMultipartPartSize
+			if partSize <= 0 {
+				partSize = 16 << 20
+			}
+			if count := (o.Size + partSize - 1) / partSize; count > 10000 {
+				alignment := int64(1 << 20)
+				needed := (o.Size + 10000 - 1) / 10000
+				partSize = ((needed + alignment - 1) / alignment) * alignment
+			}
+			partCount := (o.Size + partSize - 1) / partSize
+			uploadID, err := s.objects.CreateMultipartUpload(r.Context(), o.Key)
+			if err != nil {
+				writeError(r, w, http.StatusBadGateway, "object_store_error",
+					fmt.Sprintf("could not start multipart upload for %q: %v", o.Key, err))
+				return
+			}
+			if err := s.blocks.SetStagedMultipart(r.Context(), id, req.Ticket, o.Key, uploadID, partSize); err != nil {
+				_ = s.objects.AbortMultipartUpload(r.Context(), o.Key, uploadID)
+				writeFault(r, w, err)
+				return
+			}
+			out.Uploads = append(out.Uploads, api.BlockUpload{
+				Key: o.Key, Mode: "multipart", UploadID: uploadID, PartSize: partSize, PartCount: partCount,
+			})
+			continue
+		}
 		u, err := s.objects.PresignPut(o.Key, presignTTL)
 		if err != nil {
 			writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
@@ -717,6 +798,166 @@ func (s *Server) stageBlock(w http.ResponseWriter, r *http.Request, id string) {
 		out.Uploads = append(out.Uploads, api.BlockUpload{Key: o.Key, URL: u})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func stagedObjectByKey(staged []blockstore.StagedObject, key string) (blockstore.StagedObject, bool) {
+	for _, o := range staged {
+		if o.Key == key {
+			return o, true
+		}
+	}
+	return blockstore.StagedObject{}, false
+}
+
+func (s *Server) partURLsBlock(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	if s.objects == nil {
+		writeError(r, w, http.StatusServiceUnavailable, api.CodeBlockRepository,
+			"the block repository is not configured")
+		return
+	}
+	var req api.BlockPartRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket, req.Epoch); fault != nil {
+		writeError(r, w, fault.Status, fault.Code, fault.Message)
+		return
+	}
+	staged, err := s.blocks.Staged(r.Context(), id, req.Ticket)
+	if err != nil {
+		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	o, ok := stagedObjectByKey(staged, req.Key)
+	if !ok {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest,
+			fmt.Sprintf("object %q was not staged", req.Key))
+		return
+	}
+	if o.Mode != "multipart" || o.UploadID == "" || o.PartSize <= 0 ||
+		req.UploadID != o.UploadID || len(req.PartNumbers) == 0 || len(req.PartNumbers) > 10000 {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "invalid multipart part request")
+		return
+	}
+	partCount := (o.Size + o.PartSize - 1) / o.PartSize
+	out := api.BlockParts{Parts: make([]api.BlockPart, 0, len(req.PartNumbers))}
+	seen := map[int32]bool{}
+	for _, number := range req.PartNumbers {
+		if number < 1 || int64(number) > partCount || seen[number] {
+			writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "invalid or duplicate part number")
+			return
+		}
+		seen[number] = true
+		u, err := s.objects.PresignUploadPart(o.Key, o.UploadID, number, presignTTL)
+		if err != nil {
+			writeError(r, w, http.StatusBadGateway, "object_store_error", err.Error())
+			return
+		}
+		out.Parts = append(out.Parts, api.BlockPart{PartNumber: number, URL: u})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) completeBlockUpload(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	if s.objects == nil {
+		writeError(r, w, http.StatusServiceUnavailable, api.CodeBlockRepository,
+			"the block repository is not configured")
+		return
+	}
+	var req api.BlockCompleteRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket, req.Epoch); fault != nil {
+		writeError(r, w, fault.Status, fault.Code, fault.Message)
+		return
+	}
+	staged, err := s.blocks.Staged(r.Context(), id, req.Ticket)
+	if err != nil {
+		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	o, ok := stagedObjectByKey(staged, req.Key)
+	if !ok || o.Mode != "multipart" || o.UploadID == "" || req.UploadID != o.UploadID {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "invalid multipart upload")
+		return
+	}
+	partCount := (o.Size + o.PartSize - 1) / o.PartSize
+	if len(req.Parts) == 0 || int64(len(req.Parts)) != partCount || len(req.Parts) > 10000 {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "multipart upload is missing parts")
+		return
+	}
+	parts := make([]blockstore.UploadedPart, 0, len(req.Parts))
+	seen := map[int32]bool{}
+	for _, p := range req.Parts {
+		if p.PartNumber < 1 || int64(p.PartNumber) > partCount || seen[p.PartNumber] || strings.TrimSpace(p.ETag) == "" {
+			writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "invalid multipart part")
+			return
+		}
+		seen[p.PartNumber] = true
+		parts = append(parts, blockstore.UploadedPart{PartNumber: p.PartNumber, ETag: p.ETag, ChecksumCRC32: p.ChecksumCRC32})
+	}
+	if err := s.objects.CompleteMultipartUpload(r.Context(), o.Key, o.UploadID, parts); err != nil {
+		writeError(r, w, http.StatusBadGateway, "object_store_error",
+			fmt.Sprintf("could not complete multipart upload: %v", err))
+		return
+	}
+	size, err := s.objects.Head(r.Context(), o.Key)
+	if err != nil {
+		writeError(r, w, http.StatusBadGateway, "object_store_error",
+			fmt.Sprintf("could not verify uploaded object %q: %v", o.Key, err))
+		return
+	}
+	if size != o.Size {
+		_ = s.objects.Delete(r.Context(), o.Key)
+		writeError(r, w, http.StatusBadGateway, "object_store_error",
+			fmt.Sprintf("uploaded object %q has size %d, expected %d", o.Key, size, o.Size))
+		return
+	}
+	writeJSON(w, http.StatusOK, api.BlockComplete{Key: o.Key, Size: size})
+}
+
+func (s *Server) abortBlockUpload(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	if s.objects == nil {
+		writeError(r, w, http.StatusServiceUnavailable, api.CodeBlockRepository,
+			"the block repository is not configured")
+		return
+	}
+	var req api.BlockAbortUploadRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket, req.Epoch); fault != nil {
+		writeError(r, w, fault.Status, fault.Code, fault.Message)
+		return
+	}
+	staged, err := s.blocks.Staged(r.Context(), id, req.Ticket)
+	if err != nil {
+		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	if o, ok := stagedObjectByKey(staged, req.Key); ok && o.UploadID == req.UploadID && req.UploadID != "" {
+		_ = s.objects.AbortMultipartUpload(r.Context(), req.Key, req.UploadID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"aborted": true})
 }
 
 func (s *Server) commitBlock(w http.ResponseWriter, r *http.Request, id string) {
@@ -759,12 +1000,17 @@ func (s *Server) commitBlock(w http.ResponseWriter, r *http.Request, id string) 
 			"the manifest size does not match what was staged")
 		return
 	}
-	if manifestStaged.SHA256 != "" && req.ManifestSHA256 != "" && manifestStaged.SHA256 != req.ManifestSHA256 {
+	if manifestStaged.SHA256 == "" || req.ManifestSHA256 == "" || manifestStaged.SHA256 != req.ManifestSHA256 {
 		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest,
 			"the manifest checksum does not match what was staged")
 		return
 	}
 	for _, o := range staged {
+		if o.SHA256 == "" {
+			writeError(r, w, http.StatusBadRequest, api.CodeBadRequest,
+				fmt.Sprintf("staged object %q has no checksum", o.Key))
+			return
+		}
 		size, err := s.objects.Head(r.Context(), o.Key)
 		if err != nil {
 			writeError(r, w, http.StatusBadGateway, "object_store_error",
@@ -775,6 +1021,19 @@ func (s *Server) commitBlock(w http.ResponseWriter, r *http.Request, id string) 
 			writeError(r, w, http.StatusBadGateway, "object_store_error",
 				fmt.Sprintf("staged object %q has size %d, expected %d", o.Key, size, o.Size))
 			return
+		}
+		if o.Kind == "pack" {
+			gotSize, gotSHA, err := s.objects.SHA256(r.Context(), o.Key)
+			if err != nil {
+				writeError(r, w, http.StatusBadGateway, "object_store_error",
+					fmt.Sprintf("could not verify the checksum of staged object %q: %v", o.Key, err))
+				return
+			}
+			if gotSize != o.Size || gotSHA != o.SHA256 {
+				writeError(r, w, http.StatusBadGateway, "object_store_error",
+					fmt.Sprintf("staged object %q failed its checksum verification", o.Key))
+				return
+			}
 		}
 	}
 	manifestJSON, err := s.objects.Get(r.Context(), req.ManifestKey)
@@ -788,14 +1047,10 @@ func (s *Server) commitBlock(w http.ResponseWriter, r *http.Request, id string) 
 			fmt.Sprintf("the manifest has size %d, expected %d", len(manifestJSON), req.ManifestSize))
 		return
 	}
-	if req.ManifestSHA256 != "" {
-		// The checksum is verified again in the writer; the platform
-		// checks the bytes it stores match what was claimed.
-		if got := sha256HexBytes(manifestJSON); got != req.ManifestSHA256 {
-			writeError(r, w, http.StatusBadGateway, "object_store_error",
-				"the manifest checksum does not match")
-			return
-		}
+	if got := sha256HexBytes(manifestJSON); got != req.ManifestSHA256 {
+		writeError(r, w, http.StatusBadGateway, "object_store_error",
+			"the manifest checksum does not match")
+		return
 	}
 	lease, err := s.blocks.Commit(r.Context(), id, req.Writer, req.Ticket,
 		req.ExpectedHead, req.ManifestKey, req.ManifestSize, req.ManifestSHA256,
@@ -815,6 +1070,21 @@ func (s *Server) failBlock(w http.ResponseWriter, r *http.Request, id string) {
 	s.clearBlockLease(w, r, id, true)
 }
 
+func (s *Server) abortStagedMultiparts(ctx context.Context, id, ticket string) {
+	if s.objects == nil || ticket == "" {
+		return
+	}
+	staged, err := s.blocks.Staged(ctx, id, ticket)
+	if err != nil {
+		return
+	}
+	for _, o := range staged {
+		if o.Mode == "multipart" && o.UploadID != "" {
+			_ = s.objects.AbortMultipartUpload(ctx, o.Key, o.UploadID)
+		}
+	}
+}
+
 func (s *Server) clearBlockLease(w http.ResponseWriter, r *http.Request, id string, fail bool) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
@@ -830,6 +1100,7 @@ func (s *Server) clearBlockLease(w http.ResponseWriter, r *http.Request, id stri
 		writeError(r, w, fault.Status, fault.Code, fault.Message)
 		return
 	}
+	s.abortStagedMultiparts(r.Context(), id, req.Ticket)
 	var err error
 	if fail {
 		err = s.blocks.Fail(r.Context(), id, req.Writer, req.Ticket, req.Reason)
@@ -907,6 +1178,7 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 		return
 	}
 	now := time.Now()
+	pendingMultipart, _ := s.blocks.MultipartUploads(ctx)
 	expired, err := s.blocks.SweepExpired(ctx, now)
 	if err != nil {
 		s.hub.logf("could not sweep expired block leases: %v", err)
@@ -923,51 +1195,74 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 	if _, err := s.blocks.PruneManifests(ctx); err != nil {
 		s.hub.logf("could not prune old block manifests: %v", err)
 	}
+	if s.objects != nil {
+		for _, u := range pendingMultipart {
+			staged, err := s.blocks.Staged(ctx, u.BlockID, u.Ticket)
+			if err != nil {
+				continue
+			}
+			if _, ok := stagedObjectByKey(staged, u.Key); !ok {
+				_ = s.objects.AbortMultipartUpload(ctx, u.Key, u.UploadID)
+			}
+		}
+	}
+	live, liveErr := s.blocks.LiveObjectKeys(ctx)
 	if s.objects == nil {
+		if liveErr == nil {
+			if _, err := s.blocks.RefreshRetirements(ctx, live, now); err != nil {
+				s.hub.logf("could not update block retirements: %v", err)
+			}
+		}
 		return
 	}
-	live, err := s.blocks.LiveObjectKeys(ctx)
+	var present map[string]bool
+	lastListRaw, _ := s.blocks.GetMeta(ctx, "gc_last_list_at")
+	lastList, _ := time.Parse(time.RFC3339, lastListRaw)
+	if lastList.IsZero() || now.Sub(lastList) >= blockGCListInterval {
+		if liveErr != nil {
+			s.hub.logf("could not collect live block objects: %v", liveErr)
+		} else if keys, err := s.objects.List(ctx, blockPrefix); err != nil {
+			s.hub.logf("could not list block objects: %v", err)
+		} else {
+			present = make(map[string]bool, len(keys))
+			for _, key := range keys {
+				present[key] = true
+			}
+			if err := s.blocks.RecordGCScan(ctx, present, live, now); err != nil {
+				s.hub.logf("could not record block GC scan: %v", err)
+			} else if err := s.blocks.SetMeta(ctx, "gc_last_list_at", now.UTC().Format(time.RFC3339)); err != nil {
+				s.hub.logf("could not persist block GC scan time: %v", err)
+			}
+		}
+	}
+	if liveErr != nil {
+		return
+	}
+	due, err := s.blocks.ClaimGCDue(ctx, now.Add(-blockObjectGrace), now, blockGCDeleteLimit)
 	if err != nil {
-		s.hub.logf("could not collect live block objects: %v", err)
-		return
-	}
-	keys, err := s.objects.List(ctx, blockPrefix)
-	if err != nil {
-		return
-	}
-	present := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		present[key] = true
-	}
-	s.gcMu.Lock()
-	if s.gcSeen == nil {
-		s.gcSeen = map[string]time.Time{}
-	}
-	for key := range s.gcSeen {
-		if live[key] || !present[key] {
-			delete(s.gcSeen, key)
+		s.hub.logf("could not claim block garbage: %v", err)
+	} else {
+		for _, o := range due {
+			err := s.objects.Delete(ctx, o.Key)
+			if err != nil && blockstore.IsObjectNotFound(err) {
+				err = nil
+			}
+			if err != nil {
+				s.hub.logf("could not delete unreferenced block object %s: %v", o.Key, err)
+				_ = s.blocks.FinishGCDelete(ctx, o.Key, false, now)
+				continue
+			}
+			if err := s.blocks.FinishGCDelete(ctx, o.Key, true, now); err != nil {
+				s.hub.logf("could not settle block object %s: %v", o.Key, err)
+			}
+			delete(present, o.Key)
 		}
 	}
-	for _, key := range keys {
-		if live[key] {
-			delete(s.gcSeen, key)
-			continue
-		}
-		first, seen := s.gcSeen[key]
-		if !seen {
-			s.gcSeen[key] = now
-			continue
-		}
-		if now.Sub(first) < blockObjectGrace {
-			continue
-		}
-		delete(s.gcSeen, key)
-		if err := s.objects.Delete(ctx, key); err != nil {
-			s.gcSeen[key] = first
-			s.hub.logf("could not delete unreferenced block object %s: %v", key, err)
-		}
+	if completed, err := s.blocks.RefreshRetirements(ctx, live, now); err != nil {
+		s.hub.logf("could not update block retirements: %v", err)
+	} else if completed > 0 {
+		s.hub.logf("completed %d block retirement(s)", completed)
 	}
-	s.gcMu.Unlock()
 }
 
 // decodeOptional is io.ReadAll with a sanity cap for handlers that need

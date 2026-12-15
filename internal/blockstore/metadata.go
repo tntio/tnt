@@ -39,13 +39,17 @@ type Block struct {
 
 // StagedObject is an object a writer staged for upload.
 type StagedObject struct {
-	Key    string
-	Size   int64
-	SHA256 string
-	Kind   string
+	Key          string
+	Size         int64
+	SHA256       string
+	Kind         string
+	Mode         string
+	UploadID     string
+	PartSize     int64
+	OwnerBlockID string
 }
 
-// Open is what the writer receives when it opens a block.
+// Opened is what the writer receives when it opens a block.
 type Opened struct {
 	Lease    api.BlockLease
 	Manifest *api.BlockManifest
@@ -82,6 +86,7 @@ type Inspect struct {
 type Reader struct {
 	ID              string
 	BlockID         string
+	ProjectID       string
 	HeadManifestKey string
 	CreatedAt       string
 	ExpiresAt       string
@@ -97,6 +102,52 @@ type RecoverResult struct {
 	Recovered      bool
 	ReleasedWriter string
 	DroppedStaged  int
+}
+
+// GlobalRecoverResult says what a store-wide recovery changed.
+type GlobalRecoverResult struct {
+	FailedWriters  int
+	ClearedReaders int
+	DroppedStaged  int
+	Multipart      []MultipartUpload
+}
+
+// GCObject is one unreferenced object tracked by the persistent GC.
+type GCObject struct {
+	Key                 string
+	FirstUnreferencedAt string
+	LastCheckedAt       string
+	Status              string
+	DeletedAt           string
+}
+
+// Retirement is the deletion record and completion proof of one block.
+type Retirement struct {
+	ID          string
+	BlockID     string
+	BlockName   string
+	ProjectID   string
+	DeletedAt   string
+	Status      string
+	CompletedAt string
+	Objects     []string
+}
+
+// StoreState is the store-wide recovery epoch and fence.
+type StoreState struct {
+	Epoch    string
+	Fenced   bool
+	FencedAt string
+}
+
+// MultipartUpload is one in-flight S3 multipart upload recorded for a
+// staged object.
+type MultipartUpload struct {
+	BlockID  string
+	Ticket   string
+	Key      string
+	UploadID string
+	PartSize int64
 }
 
 // Metadata is the narrow block-metadata contract.
@@ -118,10 +169,13 @@ type Metadata interface {
 	Heartbeat(ctx context.Context, id, writer, ticket string) (api.BlockHeartbeat, error)
 	Stage(ctx context.Context, id, writer, ticket string, objects []api.BlockObject) ([]StagedObject, error)
 	Staged(ctx context.Context, id, ticket string) ([]StagedObject, error)
+	SetStagedMultipart(ctx context.Context, id, ticket, key, uploadID string, partSize int64) error
+	MultipartUploads(ctx context.Context) ([]MultipartUpload, error)
 	Commit(ctx context.Context, id, writer, ticket, expectedHead string, manifestKey string, manifestSize int64, manifestSHA string, manifestJSON []byte, objects []StagedObject) (api.BlockLease, error)
 	Release(ctx context.Context, id, writer, ticket string) error
 	Fail(ctx context.Context, id, writer, ticket, reason string) error
-	OpenReader(ctx context.Context, blockID string, ttl time.Duration) (Reader, error)
+	OpenReader(ctx context.Context, blockID, projectID string, ttl time.Duration) (Reader, error)
+	Reader(ctx context.Context, blockID, readerID string) (Reader, error)
 	RefreshReader(ctx context.Context, blockID, readerID string, ttl time.Duration) (Reader, error)
 	ReleaseReader(ctx context.Context, blockID, readerID string) error
 	SweepExpiredReaders(ctx context.Context, now time.Time) (int, error)
@@ -131,4 +185,19 @@ type Metadata interface {
 	SweepExpired(ctx context.Context, now time.Time) (int, error)
 	LiveObjectKeys(ctx context.Context) (map[string]bool, error)
 	AllBlocks(ctx context.Context) ([]Block, error)
+	PruneManifests(ctx context.Context) (int64, error)
+
+	RecordGCScan(ctx context.Context, present, live map[string]bool, now time.Time) error
+	ClaimGCDue(ctx context.Context, cutoff, now time.Time, limit int) ([]GCObject, error)
+	FinishGCDelete(ctx context.Context, key string, success bool, now time.Time) error
+	RefreshRetirements(ctx context.Context, live map[string]bool, now time.Time) (int, error)
+	ListGCObjects(ctx context.Context) ([]GCObject, error)
+	ListRetirements(ctx context.Context) ([]Retirement, error)
+
+	EnsureStoreState(ctx context.Context) (StoreState, error)
+	StoreState(ctx context.Context) (StoreState, error)
+	SetStoreFence(ctx context.Context, epoch string, fenced bool, fencedAt string) error
+	GetMeta(ctx context.Context, name string) (string, error)
+	SetMeta(ctx context.Context, name, value string) error
+	RecoverStoreState(ctx context.Context, epoch string, now time.Time) (GlobalRecoverResult, error)
 }

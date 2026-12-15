@@ -16,16 +16,28 @@ import (
 	"time"
 )
 
+// UploadedPart is one completed multipart upload part.
+type UploadedPart struct {
+	PartNumber    int32
+	ETag          string
+	ChecksumCRC32 string
+}
+
 // ObjectStore is the object-store side of blocks.
 //
 // The platform is the only holder of long-lived credentials: it signs
 // short-lived URLs for writers and readers, and verifies staged objects
-// itself with HEAD.
+// itself with HEAD and (for non-empty checksums) a streaming SHA256.
 type ObjectStore interface {
 	PresignPut(key string, ttl time.Duration) (string, error)
 	PresignGet(key string, ttl time.Duration) (string, error)
+	PresignUploadPart(key, uploadID string, partNumber int32, ttl time.Duration) (string, error)
+	CreateMultipartUpload(ctx context.Context, key string) (string, error)
+	CompleteMultipartUpload(ctx context.Context, key, uploadID string, parts []UploadedPart) error
+	AbortMultipartUpload(ctx context.Context, key, uploadID string) error
 	Head(ctx context.Context, key string) (int64, error)
 	Get(ctx context.Context, key string) ([]byte, error)
+	SHA256(ctx context.Context, key string) (int64, string, error)
 	Put(ctx context.Context, key string, data []byte) error
 	Delete(ctx context.Context, key string) error
 	List(ctx context.Context, prefix string) ([]string, error)
@@ -174,15 +186,26 @@ func (s *S3) signingKey(day string) []byte {
 
 // PresignGet returns a short-lived GET URL for an object.
 func (s *S3) PresignGet(key string, ttl time.Duration) (string, error) {
-	return s.presign(http.MethodGet, key, ttl)
+	return s.presignQuery(http.MethodGet, key, nil, ttl)
 }
 
 // PresignPut returns a short-lived PUT URL for an object.
 func (s *S3) PresignPut(key string, ttl time.Duration) (string, error) {
-	return s.presign(http.MethodPut, key, ttl)
+	return s.presignQuery(http.MethodPut, key, nil, ttl)
 }
 
-func (s *S3) presign(method, key string, ttl time.Duration) (string, error) {
+// PresignUploadPart returns a short-lived PUT URL for one multipart part.
+func (s *S3) PresignUploadPart(key, uploadID string, partNumber int32, ttl time.Duration) (string, error) {
+	if uploadID == "" || partNumber < 1 {
+		return "", fmt.Errorf("invalid multipart part request")
+	}
+	return s.presignQuery(http.MethodPut, key, url.Values{
+		"uploadId":   {uploadID},
+		"partNumber": {fmt.Sprintf("%d", partNumber)},
+	}, ttl)
+}
+
+func (s *S3) presignQuery(method, key string, extra url.Values, ttl time.Duration) (string, error) {
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
 	}
@@ -192,6 +215,11 @@ func (s *S3) presign(method, key string, ttl time.Duration) (string, error) {
 	_, path, host := s.objectURL(key)
 	scope := fmt.Sprintf("%s/%s/s3/aws4_request", day, s.Region)
 	params := url.Values{}
+	for k, values := range extra {
+		for _, v := range values {
+			params.Add(k, v)
+		}
+	}
 	params.Set("X-Amz-Algorithm", "AWS4-HMAC-SHA256")
 	params.Set("X-Amz-Credential", s.AccessKey+"/"+scope)
 	params.Set("X-Amz-Date", amzDate)
@@ -215,6 +243,79 @@ func (s *S3) presign(method, key string, ttl time.Duration) (string, error) {
 	sig := hex.EncodeToString(hmacSHA256(s.signingKey(day), stringToSign))
 	base := strings.TrimRight(s.Endpoint, "/")
 	return base + path + "?" + canonicalQuery + "&X-Amz-Signature=" + sig, nil
+}
+
+// CreateMultipartUpload starts a multipart upload and returns its upload id.
+func (s *S3) CreateMultipartUpload(ctx context.Context, key string) (string, error) {
+	resp, err := s.request(ctx, http.MethodPost, key, url.Values{"uploads": {""}}, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return "", s3Error(resp, body)
+	}
+	var out struct {
+		UploadID string `xml:"UploadId"`
+	}
+	if err := xml.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", fmt.Errorf("decode multipart initiation: %w", err)
+	}
+	if out.UploadID == "" {
+		return "", fmt.Errorf("object store returned no multipart upload id")
+	}
+	return out.UploadID, nil
+}
+
+// CompleteMultipartUpload finishes a multipart upload.
+func (s *S3) CompleteMultipartUpload(ctx context.Context, key, uploadID string, parts []UploadedPart) error {
+	if uploadID == "" || len(parts) == 0 {
+		return fmt.Errorf("multipart completion requires an upload id and parts")
+	}
+	type xmlPart struct {
+		PartNumber    int32  `xml:"PartNumber"`
+		ETag          string `xml:"ETag"`
+		ChecksumCRC32 string `xml:"ChecksumCRC32,omitempty"`
+	}
+	payload := struct {
+		XMLName xml.Name  `xml:"CompleteMultipartUpload"`
+		Parts   []xmlPart `xml:"Part"`
+	}{XMLName: xml.Name{Local: "CompleteMultipartUpload"}}
+	for _, part := range parts {
+		payload.Parts = append(payload.Parts, xmlPart{PartNumber: part.PartNumber, ETag: part.ETag, ChecksumCRC32: part.ChecksumCRC32})
+	}
+	body, err := xml.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	resp, err := s.request(ctx, http.MethodPost, key, url.Values{"uploadId": {uploadID}}, body, map[string]string{"Content-Type": "application/xml"})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return s3Error(resp, raw)
+	}
+	return nil
+}
+
+// AbortMultipartUpload drops a multipart upload and its parts.
+func (s *S3) AbortMultipartUpload(ctx context.Context, key, uploadID string) error {
+	if uploadID == "" {
+		return nil
+	}
+	resp, err := s.request(ctx, http.MethodDelete, key, url.Values{"uploadId": {uploadID}}, nil, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return s3Error(resp, raw)
+	}
+	return nil
 }
 
 func canonicalQuery(values url.Values) string {
@@ -326,6 +427,36 @@ func (s *S3) Get(ctx context.Context, key string) ([]byte, error) {
 		return nil, s3Error(resp, body)
 	}
 	return io.ReadAll(resp.Body)
+}
+
+// SHA256 streams an object and returns its size and hex SHA256 digest.
+func (s *S3) SHA256(ctx context.Context, key string) (int64, string, error) {
+	resp, err := s.request(ctx, http.MethodGet, key, nil, nil, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return 0, "", s3Error(resp, body)
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, resp.Body)
+	if err != nil {
+		return 0, "", err
+	}
+	return n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// IsObjectNotFound reports whether an object-store error means the key is
+// missing.
+func IsObjectNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "nosuchkey") || strings.Contains(text, "notfound") ||
+		strings.Contains(text, "not found") || strings.Contains(text, "returned 404")
 }
 
 // Put writes an object with the server's own credentials (tests and GC).

@@ -194,7 +194,10 @@ type BlockObject struct {
 	Key    string `json:"key"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256,omitempty"`
-	URL    string `json:"url,omitempty"`
+	// Owner is the block that produced the pack object. Packs inherited
+	// through a fork keep their producer's ID.
+	Owner string `json:"owner,omitempty"`
+	URL   string `json:"url,omitempty"`
 }
 
 // BlockOpen is the answer to opening a block as the writer.
@@ -275,15 +278,72 @@ type BlockStageRequest struct {
 	Objects []BlockObject `json:"objects"`
 }
 
-// BlockUpload is one signed upload URL.
+// BlockUpload is one signed upload URL or multipart upload target.
 type BlockUpload struct {
-	Key string `json:"key"`
-	URL string `json:"url"`
+	Key       string `json:"key"`
+	URL       string `json:"url,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	UploadID  string `json:"upload_id,omitempty"`
+	PartSize  int64  `json:"part_size,omitempty"`
+	PartCount int64  `json:"part_count,omitempty"`
 }
 
 // BlockStage is the answer to staging objects.
 type BlockStage struct {
 	Uploads []BlockUpload `json:"uploads"`
+}
+
+// BlockPartRequest asks for presigned URLs for multipart parts.
+type BlockPartRequest struct {
+	Writer      string  `json:"writer"`
+	Ticket      string  `json:"ticket"`
+	Epoch       int64   `json:"lease_epoch,omitempty"`
+	Key         string  `json:"key"`
+	UploadID    string  `json:"upload_id"`
+	PartNumbers []int32 `json:"part_numbers"`
+}
+
+// BlockPart is one signed multipart part URL.
+type BlockPart struct {
+	PartNumber int32  `json:"part_number"`
+	URL        string `json:"url"`
+}
+
+// BlockParts is the answer to a part URL request.
+type BlockParts struct {
+	Parts []BlockPart `json:"parts"`
+}
+
+// BlockCompletedPart names one uploaded multipart part.
+type BlockCompletedPart struct {
+	PartNumber    int32  `json:"part_number"`
+	ETag          string `json:"etag"`
+	ChecksumCRC32 string `json:"checksum_crc32,omitempty"`
+}
+
+// BlockCompleteRequest asks the server to finish one multipart upload.
+type BlockCompleteRequest struct {
+	Writer   string               `json:"writer"`
+	Ticket   string               `json:"ticket"`
+	Epoch    int64                `json:"lease_epoch,omitempty"`
+	Key      string               `json:"key"`
+	UploadID string               `json:"upload_id"`
+	Parts    []BlockCompletedPart `json:"parts"`
+}
+
+// BlockComplete is the answer to completing a multipart upload.
+type BlockComplete struct {
+	Key  string `json:"key"`
+	Size int64  `json:"size"`
+}
+
+// BlockAbortUploadRequest asks the server to abort one multipart upload.
+type BlockAbortUploadRequest struct {
+	Writer   string `json:"writer"`
+	Ticket   string `json:"ticket"`
+	Epoch    int64  `json:"lease_epoch,omitempty"`
+	Key      string `json:"key"`
+	UploadID string `json:"upload_id"`
 }
 
 // BlockCommitRequest asks the platform to make a staged version the head.
@@ -528,6 +588,41 @@ func (c *Client) RefreshReader(ctx context.Context, id, readerID string) (*Block
 // ReleaseReader drops a reader pin.
 func (c *Client) ReleaseReader(ctx context.Context, id, readerID string) error {
 	return c.do(ctx, http.MethodDelete, fmt.Sprintf(pathBlockReader, url.PathEscape(id), url.PathEscape(readerID)), nil, nil)
+}
+
+// BlockPartURLs returns presigned URLs for multipart parts.
+func (c *Client) BlockPartURLs(ctx context.Context, id, writer, ticket string, epoch int64, key, uploadID string, parts []int32) (*BlockParts, error) {
+	body, err := json.Marshal(BlockPartRequest{Writer: writer, Ticket: ticket, Epoch: epoch, Key: key, UploadID: uploadID, PartNumbers: parts})
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	var out BlockParts
+	if err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathBlockParts, url.PathEscape(id)), body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CompleteBlockUpload completes one multipart upload.
+func (c *Client) CompleteBlockUpload(ctx context.Context, id, writer, ticket string, epoch int64, key, uploadID string, parts []BlockCompletedPart) (*BlockComplete, error) {
+	body, err := json.Marshal(BlockCompleteRequest{Writer: writer, Ticket: ticket, Epoch: epoch, Key: key, UploadID: uploadID, Parts: parts})
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	var out BlockComplete
+	if err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathBlockComplete, url.PathEscape(id)), body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// AbortBlockUpload aborts one multipart upload.
+func (c *Client) AbortBlockUpload(ctx context.Context, id, writer, ticket string, epoch int64, key, uploadID string) error {
+	body, err := json.Marshal(BlockAbortUploadRequest{Writer: writer, Ticket: ticket, Epoch: epoch, Key: key, UploadID: uploadID})
+	if err != nil {
+		return fmt.Errorf("encode request: %w", err)
+	}
+	return c.do(ctx, http.MethodPost, fmt.Sprintf(pathBlockAbort, url.PathEscape(id)), body, nil)
 }
 
 // SortBlocks orders a list deterministically.

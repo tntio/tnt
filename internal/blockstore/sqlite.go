@@ -26,6 +26,12 @@ const blockPragmas = "_pragma=busy_timeout(5000)" +
 	"&_pragma=foreign_keys(1)" +
 	"&_pragma=synchronous(NORMAL)"
 
+// Package variables so tests can exercise the limits with small manifests.
+var (
+	maxManifestExtents = 4 << 20
+	maxManifestBytes   = 256 << 20
+)
+
 // SQLite is the SQLite implementation of Metadata.
 type SQLite struct {
 	db *sql.DB
@@ -238,6 +244,52 @@ func (s *SQLite) Delete(ctx context.Context, projectID string, system bool, id s
 	}
 	if b.State == api.BlockStateAttached || b.WriterID != "" {
 		return api.NewFault(409, api.CodeBlockConflict, "block %q is attached", b.Name)
+	}
+	// Capture every object this block produced before the metadata that
+	// names it is pruned. A shared parent manifest or inherited pack is not
+	// part of this block's retirement proof; it stays owned by its producer.
+	keys := map[string]bool{}
+	collect := func(query string, args ...any) error {
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				return err
+			}
+			if key != "" {
+				keys[key] = true
+			}
+		}
+		return rows.Err()
+	}
+	if err := collect(`SELECT key FROM block_manifests WHERE block_id = ?`, id); err != nil {
+		return err
+	}
+	if err := collect(`SELECT object_key FROM block_manifest_objects WHERE owner_block_id = ?`, id); err != nil {
+		return err
+	}
+	if err := collect(`SELECT object_key FROM block_staged WHERE block_id = ?`, id); err != nil {
+		return err
+	}
+	retirementID, err := randomToken("ret_", 6)
+	if err != nil {
+		return err
+	}
+	now := stamp(time.Now())
+	if _, err := tx.ExecContext(ctx, `INSERT INTO block_retirements
+		(id, block_id, block_name, project_id, deleted_at, status)
+		VALUES (?, ?, ?, ?, ?, 'pending')`, retirementID, b.ID, b.Name, b.ProjectID, now); err != nil {
+		return err
+	}
+	for key := range keys {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO block_retirement_objects
+			(retirement_id, object_key) VALUES (?, ?)`, retirementID, key); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM block_staged WHERE block_id = ?`, id); err != nil {
 		return err
@@ -590,14 +642,14 @@ func (s *SQLite) Open(ctx context.Context, id, writer, ticket string) (Opened, e
 	opened.Raw = []byte(raw)
 	opened.Size = size
 	opened.SHA256 = sha
-	rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256 FROM block_manifest_objects WHERE manifest_key = ? ORDER BY object_key`, b.HeadManifestKey)
+	rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256, owner_block_id FROM block_manifest_objects WHERE manifest_key = ? ORDER BY object_key`, b.HeadManifestKey)
 	if err != nil {
 		return Opened{}, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var o api.BlockObject
-		if err := rows.Scan(&o.Key, &o.Size, &o.SHA256); err != nil {
+		if err := rows.Scan(&o.Key, &o.Size, &o.SHA256, &o.Owner); err != nil {
 			return Opened{}, err
 		}
 		opened.Objects = append(opened.Objects, o)
@@ -679,14 +731,15 @@ func (s *SQLite) Stage(ctx context.Context, id, writer, ticket string, objects [
 			kind = "manifest"
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO block_staged
-			(block_id, ticket, object_key, size, sha256, kind, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
+			(block_id, ticket, object_key, size, sha256, kind, mode, upload_id, part_size, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, 'single', '', 0, ?)
 			ON CONFLICT(block_id, ticket, object_key) DO UPDATE SET
-			size = excluded.size, sha256 = excluded.sha256, kind = excluded.kind, created_at = excluded.created_at`,
+			size = excluded.size, sha256 = excluded.sha256, kind = excluded.kind,
+			mode = 'single', upload_id = '', part_size = 0, created_at = excluded.created_at`,
 			id, ticket, o.Key, o.Size, o.SHA256, kind, stamp(now)); err != nil {
 			return nil, err
 		}
-		out = append(out, StagedObject{Key: o.Key, Size: o.Size, SHA256: o.SHA256, Kind: kind})
+		out = append(out, StagedObject{Key: o.Key, Size: o.Size, SHA256: o.SHA256, Kind: kind, Mode: "single"})
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -695,7 +748,7 @@ func (s *SQLite) Stage(ctx context.Context, id, writer, ticket string, objects [
 }
 
 func (s *SQLite) Staged(ctx context.Context, id, ticket string) ([]StagedObject, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT object_key, size, sha256, kind
+	rows, err := s.db.QueryContext(ctx, `SELECT object_key, size, sha256, kind, mode, upload_id, part_size
 		FROM block_staged WHERE block_id = ? AND ticket = ? ORDER BY object_key`, id, ticket)
 	if err != nil {
 		return nil, err
@@ -705,7 +758,7 @@ func (s *SQLite) Staged(ctx context.Context, id, ticket string) ([]StagedObject,
 }
 
 func stagedTx(ctx context.Context, tx *sql.Tx, id, ticket string) ([]StagedObject, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256, kind
+	rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256, kind, mode, upload_id, part_size
 		FROM block_staged WHERE block_id = ? AND ticket = ? ORDER BY object_key`, id, ticket)
 	if err != nil {
 		return nil, err
@@ -718,10 +771,44 @@ func scanStaged(rows *sql.Rows) ([]StagedObject, error) {
 	out := []StagedObject{}
 	for rows.Next() {
 		var o StagedObject
-		if err := rows.Scan(&o.Key, &o.Size, &o.SHA256, &o.Kind); err != nil {
+		if err := rows.Scan(&o.Key, &o.Size, &o.SHA256, &o.Kind, &o.Mode, &o.UploadID, &o.PartSize); err != nil {
 			return nil, err
 		}
 		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// SetStagedMultipart records the S3 multipart upload assigned to a staged
+// object.
+func (s *SQLite) SetStagedMultipart(ctx context.Context, id, ticket, key, uploadID string, partSize int64) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE block_staged SET mode = 'multipart', upload_id = ?, part_size = ?
+		WHERE block_id = ? AND ticket = ? AND object_key = ?`, uploadID, partSize, id, ticket, key)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return api.NewFault(404, api.CodeBlockNotFound, "the staged object %q no longer exists", key)
+	}
+	return nil
+}
+
+// MultipartUploads lists every in-flight multipart upload recorded in the
+// staging table.
+func (s *SQLite) MultipartUploads(ctx context.Context) ([]MultipartUpload, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT block_id, ticket, object_key, upload_id, part_size
+		FROM block_staged WHERE mode = 'multipart' AND upload_id != '' ORDER BY block_id, ticket, object_key`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MultipartUpload{}
+	for rows.Next() {
+		var u MultipartUpload
+		if err := rows.Scan(&u.BlockID, &u.Ticket, &u.Key, &u.UploadID, &u.PartSize); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
 	}
 	return out, rows.Err()
 }
@@ -781,7 +868,7 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 	// staged objects, not the lineage's whole history.
 	publishedPacks := map[string]StagedObject{}
 	if b.HeadManifestKey != "" {
-		rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256
+		rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256, owner_block_id
 			FROM block_manifest_objects WHERE manifest_key = ?`, b.HeadManifestKey)
 		if err != nil {
 			return api.BlockLease{}, err
@@ -789,7 +876,7 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 		for rows.Next() {
 			var o StagedObject
 			o.Kind = "pack"
-			if err := rows.Scan(&o.Key, &o.Size, &o.SHA256); err != nil {
+			if err := rows.Scan(&o.Key, &o.Size, &o.SHA256, &o.OwnerBlockID); err != nil {
 				rows.Close()
 				return api.BlockLease{}, err
 			}
@@ -811,7 +898,20 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 		return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest, "the manifest checksum does not match what was staged")
 	}
 
-	// Validate the manifest's extents and collect the pack keys it uses.
+	// Validate the manifest's geometry, extent bounds and pack keys before
+	// publishing it.
+	if len(m.Extents) > maxManifestExtents || len(manifestJSON) > maxManifestBytes {
+		return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest,
+			"the manifest is too large: %d extents, %d bytes", len(m.Extents), len(manifestJSON))
+	}
+	if m.Size != b.SizeBytes {
+		return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest,
+			"the manifest size %d does not match the block size %d", m.Size, b.SizeBytes)
+	}
+	if m.FS != b.FS {
+		return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest,
+			"the manifest filesystem %q does not match the block filesystem %q", m.FS, b.FS)
+	}
 	seenPack := map[string]bool{}
 	extents := append([]api.BlockExtent(nil), m.Extents...)
 	sort.SliceStable(extents, func(i, j int) bool { return extents[i].Start < extents[j].Start })
@@ -826,30 +926,40 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 		}
 		prevEnd = e.Start + e.Length
 		if e.Zero {
+			if e.Pack != "" || e.Offset != 0 || e.SHA256 != "" {
+				return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest, "a zero extent must not name a pack")
+			}
 			continue
 		}
 		if e.Pack == "" {
 			return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest, "the manifest has an extent with no pack")
 		}
-		_, isStaged := stagedByKey[e.Pack]
+		if e.Offset < 0 || e.Offset%api.BlockExtentSize != 0 {
+			return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest, "the manifest has an unaligned pack offset")
+		}
+		o, isStaged := stagedByKey[e.Pack]
 		_, isPublished := publishedPacks[e.Pack]
 		if isStaged {
+			if o.Kind != "pack" {
+				return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest, "the manifest refers to a non-pack object %q", e.Pack)
+			}
 			if !validObjectKey(b, ticket, e.Pack) {
 				return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest, "the manifest refers to an object outside the ticket")
 			}
-		} else if !isPublished {
+		} else if isPublished {
+			o = publishedPacks[e.Pack]
+		} else {
 			return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest, "the manifest refers to an object that was not staged or published: %q", e.Pack)
+		}
+		if o.Size <= 0 || e.Offset > o.Size-e.Length {
+			return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest,
+				"the extent at %d leaves pack %q (offset %d, length %d, pack size %d)",
+				e.Start, e.Pack, e.Offset, e.Length, o.Size)
 		}
 		seenPack[e.Pack] = true
 	}
 	m.Size = b.SizeBytes
 	m.FS = b.FS
-	canonical, err := json.Marshal(&m)
-	if err != nil {
-		return api.BlockLease{}, err
-	}
-	// The canonical manifest has the same size and checksum we verified.
-	_ = canonical
 
 	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO block_manifests
 		(key, block_id, json, size, sha256, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -861,12 +971,16 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 	}
 	for key := range seenPack {
 		o, ok := stagedByKey[key]
-		if !ok {
+		owner := ""
+		if ok {
+			owner = b.ID
+		} else {
 			o = publishedPacks[key]
+			owner = o.OwnerBlockID
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO block_manifest_objects
-			(manifest_key, object_key, size, sha256) VALUES (?, ?, ?, ?)`,
-			manifestKey, key, o.Size, o.SHA256); err != nil {
+			(manifest_key, object_key, size, sha256, owner_block_id) VALUES (?, ?, ?, ?, ?)`,
+			manifestKey, key, o.Size, o.SHA256, owner); err != nil {
 			return api.BlockLease{}, err
 		}
 	}
@@ -1021,13 +1135,13 @@ func (s *SQLite) Snapshot(ctx context.Context, id string) (Snapshot, error) {
 	snap.Manifest = &m
 	snap.Size = size
 	snap.SHA256 = sha
-	rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256 FROM block_manifest_objects WHERE manifest_key = ? ORDER BY object_key`, b.HeadManifestKey)
+	rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256, owner_block_id FROM block_manifest_objects WHERE manifest_key = ? ORDER BY object_key`, b.HeadManifestKey)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	for rows.Next() {
 		var o api.BlockObject
-		if err := rows.Scan(&o.Key, &o.Size, &o.SHA256); err != nil {
+		if err := rows.Scan(&o.Key, &o.Size, &o.SHA256, &o.Owner); err != nil {
 			rows.Close()
 			return Snapshot{}, err
 		}
@@ -1156,7 +1270,7 @@ func loadManifestTx(ctx context.Context, tx *sql.Tx, manifestKey string) (*api.B
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		return nil, 0, "", nil, fmt.Errorf("parse manifest %s: %w", manifestKey, err)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256 FROM block_manifest_objects WHERE manifest_key = ? ORDER BY object_key`, manifestKey)
+	rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256, owner_block_id FROM block_manifest_objects WHERE manifest_key = ? ORDER BY object_key`, manifestKey)
 	if err != nil {
 		return nil, 0, "", nil, err
 	}
@@ -1164,7 +1278,7 @@ func loadManifestTx(ctx context.Context, tx *sql.Tx, manifestKey string) (*api.B
 	objects := []api.BlockObject{}
 	for rows.Next() {
 		var o api.BlockObject
-		if err := rows.Scan(&o.Key, &o.Size, &o.SHA256); err != nil {
+		if err := rows.Scan(&o.Key, &o.Size, &o.SHA256, &o.Owner); err != nil {
 			return nil, 0, "", nil, err
 		}
 		objects = append(objects, o)
@@ -1176,7 +1290,7 @@ func loadManifestTx(ctx context.Context, tx *sql.Tx, manifestKey string) (*api.B
 }
 
 // OpenReader creates a read-only pin for the block's current published head.
-func (s *SQLite) OpenReader(ctx context.Context, blockID string, ttl time.Duration) (Reader, error) {
+func (s *SQLite) OpenReader(ctx context.Context, blockID, projectID string, ttl time.Duration) (Reader, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Reader{}, err
@@ -1195,12 +1309,12 @@ func (s *SQLite) OpenReader(ctx context.Context, blockID string, ttl time.Durati
 	}
 	now := time.Now()
 	reader := Reader{
-		ID: id, BlockID: blockID, HeadManifestKey: b.HeadManifestKey,
+		ID: id, BlockID: blockID, ProjectID: projectID, HeadManifestKey: b.HeadManifestKey,
 		CreatedAt: stamp(now), ExpiresAt: stamp(now.Add(ttl)),
 		Objects: []api.BlockObject{},
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO block_readers (id, block_id, head_manifest_key, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?)`, reader.ID, reader.BlockID, reader.HeadManifestKey, reader.CreatedAt, reader.ExpiresAt); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO block_readers (id, block_id, project_id, head_manifest_key, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?)`, reader.ID, reader.BlockID, reader.ProjectID, reader.HeadManifestKey, reader.CreatedAt, reader.ExpiresAt); err != nil {
 		return Reader{}, err
 	}
 	if reader.HeadManifestKey != "" {
@@ -1216,6 +1330,22 @@ func (s *SQLite) OpenReader(ctx context.Context, blockID string, ttl time.Durati
 	return reader, nil
 }
 
+// Reader returns the metadata of one reader pin without extending it.
+func (s *SQLite) Reader(ctx context.Context, blockID, readerID string) (Reader, error) {
+	var reader Reader
+	err := s.db.QueryRowContext(ctx, `SELECT id, block_id, project_id, head_manifest_key, created_at, expires_at
+		FROM block_readers WHERE id = ? AND block_id = ?`, readerID, blockID).
+		Scan(&reader.ID, &reader.BlockID, &reader.ProjectID, &reader.HeadManifestKey, &reader.CreatedAt, &reader.ExpiresAt)
+	if err == sql.ErrNoRows {
+		return Reader{}, api.NewFault(404, "block_reader_not_found",
+			"the block reader %q does not exist or has expired", readerID)
+	}
+	if err != nil {
+		return Reader{}, err
+	}
+	return reader, nil
+}
+
 // RefreshReader extends a reader pin and returns its manifest data again.
 func (s *SQLite) RefreshReader(ctx context.Context, blockID, readerID string, ttl time.Duration) (Reader, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -1224,9 +1354,9 @@ func (s *SQLite) RefreshReader(ctx context.Context, blockID, readerID string, tt
 	}
 	defer tx.Rollback()
 	var reader Reader
-	err = tx.QueryRowContext(ctx, `SELECT id, block_id, head_manifest_key, created_at, expires_at
+	err = tx.QueryRowContext(ctx, `SELECT id, block_id, project_id, head_manifest_key, created_at, expires_at
 		FROM block_readers WHERE id = ? AND block_id = ?`, readerID, blockID).
-		Scan(&reader.ID, &reader.BlockID, &reader.HeadManifestKey, &reader.CreatedAt, &reader.ExpiresAt)
+		Scan(&reader.ID, &reader.BlockID, &reader.ProjectID, &reader.HeadManifestKey, &reader.CreatedAt, &reader.ExpiresAt)
 	if err == sql.ErrNoRows {
 		return Reader{}, api.NewFault(404, "block_reader_not_found",
 			"the block reader %q does not exist or has expired", readerID)

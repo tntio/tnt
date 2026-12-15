@@ -72,6 +72,9 @@ const (
 	pathBlockRecover   = "/blocks/%s/recover"
 	pathBlockReaders   = "/blocks/%s/readers"
 	pathBlockReader    = "/blocks/%s/readers/%s"
+	pathBlockParts     = "/blocks/%s/parts"
+	pathBlockComplete  = "/blocks/%s/complete"
+	pathBlockAbort     = "/blocks/%s/abort-upload"
 
 	pathListFleets   = "/fleets"
 	pathCreateFleet  = "/fleets"

@@ -23,12 +23,14 @@ import (
 type fakeBlockPlatform struct {
 	mu sync.Mutex
 
+	blockID   string
 	size      int64
 	head      string
 	writer    string
 	ticket    string
 	manifests map[string]*api.BlockManifest
 	objects   map[string][]byte
+	owners    map[string]string
 	staged    map[string]bool
 	commits   int
 
@@ -42,9 +44,9 @@ type fakeBlockPlatform struct {
 func newFakeBlockPlatform(t *testing.T, size int64) *fakeBlockPlatform {
 	t.Helper()
 	f := &fakeBlockPlatform{
-		size: size, writer: "w1", ticket: "t1",
+		blockID: "blk_test", size: size, writer: "w1", ticket: "t1",
 		manifests: map[string]*api.BlockManifest{}, objects: map[string][]byte{},
-		staged: map[string]bool{},
+		owners: map[string]string{}, staged: map[string]bool{},
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.server.Close)
@@ -56,8 +58,12 @@ func (f *fakeBlockPlatform) client() *api.Client {
 }
 
 func (f *fakeBlockPlatform) writableLeaseLocked() api.BlockLease {
+	blockID := f.blockID
+	if blockID == "" {
+		blockID = "blk_test"
+	}
 	return api.BlockLease{
-		Block:  api.Block{ID: "blk_test", Name: "data", Size: api.FormatBlockSize(f.size), FS: api.BlockFSExt4, State: api.BlockStateAttached},
+		Block:  api.Block{ID: blockID, Name: "data", Size: api.FormatBlockSize(f.size), FS: api.BlockFSExt4, State: api.BlockStateAttached},
 		Writer: f.writer, Ticket: f.ticket, Head: f.head,
 	}
 }
@@ -72,7 +78,7 @@ func (f *fakeBlockPlatform) handle(w http.ResponseWriter, r *http.Request) {
 			open.ManifestURL = f.server.URL + "/obj?key=" + url.QueryEscape(f.head)
 			for key := range manifestPacks(f.manifests[f.head]) {
 				open.Objects = append(open.Objects, api.BlockObject{
-					Key: key, Size: int64(len(f.objects[key])),
+					Key: key, Size: int64(len(f.objects[key])), Owner: f.owners[key],
 					URL: f.server.URL + "/obj?key=" + url.QueryEscape(key),
 				})
 			}
@@ -145,6 +151,13 @@ func (f *fakeBlockPlatform) handle(w http.ResponseWriter, r *http.Request) {
 			f.head = req.ManifestKey
 			f.commits++
 			for key := range f.staged {
+				if strings.HasSuffix(key, ".pack") {
+					if f.blockID == "" {
+						f.owners[key] = "blk_test"
+					} else {
+						f.owners[key] = f.blockID
+					}
+				}
 				delete(f.staged, key)
 			}
 		}
@@ -167,13 +180,17 @@ func (f *fakeBlockPlatform) handle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeBlockPlatform) snapshotLocked(readerID string) api.BlockSnapshot {
-	block := api.Block{ID: "blk_test", Name: "data", Size: api.FormatBlockSize(f.size), FS: api.BlockFSExt4}
+	blockID := f.blockID
+	if blockID == "" {
+		blockID = "blk_test"
+	}
+	block := api.Block{ID: blockID, Name: "data", Size: api.FormatBlockSize(f.size), FS: api.BlockFSExt4}
 	snap := api.BlockSnapshot{Block: block, Head: f.head, Manifest: f.manifests[f.head], ReaderID: readerID}
 	if f.head != "" {
 		snap.ManifestURL = f.server.URL + "/obj?key=" + url.QueryEscape(f.head)
 		for key := range manifestPacks(f.manifests[f.head]) {
 			snap.Objects = append(snap.Objects, api.BlockObject{
-				Key: key, Size: int64(len(f.objects[key])),
+				Key: key, Size: int64(len(f.objects[key])), Owner: f.owners[key],
 				URL: f.server.URL + "/obj?key=" + url.QueryEscape(key),
 			})
 		}

@@ -33,8 +33,6 @@ const (
 	rangeSize          = int64(1 << 20)
 	rangeCacheSlots    = 64
 	extentChunkSize    = int64(1 << 20)
-	compactMinPacks    = 32
-	compactBudgetBytes = int64(64 << 20)
 	heartbeatFailLimit = 3
 	readerRefreshEvery = 30 * time.Second
 )
@@ -187,10 +185,11 @@ type Writer struct {
 	head        string
 	lease       api.BlockLease
 
-	mu         sync.Mutex
-	manifest   *api.BlockManifest
-	objectURLs map[string]string
-	objectSize map[string]int64
+	mu          sync.Mutex
+	manifest    *api.BlockManifest
+	objectURLs  map[string]string
+	objectSize  map[string]int64
+	objectOwner map[string]string
 	// verified records extent checksums already checked. Packs are immutable,
 	// so one check is good for the rest of the writer's life.
 	verified map[string]bool
@@ -281,7 +280,7 @@ func newReadWriter(ctx context.Context, client *api.Client, block api.Block, loc
 	w := &Writer{
 		client: client, block: block, size: size, fs: block.FS,
 		readOnly: true, localWrites: localWrites, active: active,
-		objectURLs: map[string]string{}, objectSize: map[string]int64{},
+		objectURLs: map[string]string{}, objectSize: map[string]int64{}, objectOwner: map[string]string{},
 		verified: map[string]bool{}, durableCh: make(chan struct{}),
 		stop: make(chan struct{}), wake: make(chan struct{}, 1),
 		rangeCache: newRangeCache(rangeCacheSlots),
@@ -314,7 +313,7 @@ func newWriter(ctx context.Context, client *api.Client, block api.Block, writer,
 	w := &Writer{
 		client: client, block: block, size: size, fs: block.FS,
 		writer: writer, ticket: ticket,
-		objectURLs: map[string]string{}, objectSize: map[string]int64{},
+		objectURLs: map[string]string{}, objectSize: map[string]int64{}, objectOwner: map[string]string{},
 		verified:    map[string]bool{},
 		active:      active,
 		lastPublish: time.Now(),
@@ -361,9 +360,10 @@ func (w *Writer) openState(ctx context.Context) (*api.BlockOpen, error) {
 	return open, nil
 }
 
-func (w *Writer) urlsFromOpen(open *api.BlockOpen) (map[string]string, map[string]int64) {
+func (w *Writer) urlsFromOpen(open *api.BlockOpen) (map[string]string, map[string]int64, map[string]string) {
 	urls := map[string]string{}
 	sizes := map[string]int64{}
+	owners := map[string]string{}
 	if open.Head != "" {
 		if open.ManifestURL != "" {
 			urls[open.Head] = open.ManifestURL
@@ -375,8 +375,11 @@ func (w *Writer) urlsFromOpen(open *api.BlockOpen) (map[string]string, map[strin
 			urls[o.Key] = o.URL
 		}
 		sizes[o.Key] = o.Size
+		if o.Owner != "" {
+			owners[o.Key] = o.Owner
+		}
 	}
-	return urls, sizes
+	return urls, sizes, owners
 }
 
 func mustMarshalManifest(m *api.BlockManifest) []byte {
@@ -387,33 +390,38 @@ func mustMarshalManifest(m *api.BlockManifest) []byte {
 	return raw
 }
 
-func snapshotObjects(snap *api.BlockSnapshot) (map[string]string, map[string]int64) {
+func snapshotObjects(snap *api.BlockSnapshot) (map[string]string, map[string]int64, map[string]string) {
 	urls := map[string]string{}
 	sizes := map[string]int64{}
+	owners := map[string]string{}
 	if snap == nil {
-		return urls, sizes
+		return urls, sizes, owners
 	}
 	for _, o := range snap.Objects {
 		if o.URL != "" {
 			urls[o.Key] = o.URL
 		}
 		sizes[o.Key] = o.Size
+		if o.Owner != "" {
+			owners[o.Key] = o.Owner
+		}
 	}
-	return urls, sizes
+	return urls, sizes, owners
 }
 
 func (w *Writer) applySnapshot(snap *api.BlockSnapshot) {
-	urls, sizes := snapshotObjects(snap)
+	urls, sizes, owners := snapshotObjects(snap)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.head = snap.Head
 	w.manifest = snap.Manifest
 	w.objectURLs = urls
 	w.objectSize = sizes
+	w.objectOwner = owners
 }
 
 func (w *Writer) applyOpen(open *api.BlockOpen) {
-	urls, sizes := w.urlsFromOpen(open)
+	urls, sizes, owners := w.urlsFromOpen(open)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lease = open.BlockLease
@@ -422,6 +430,7 @@ func (w *Writer) applyOpen(open *api.BlockOpen) {
 	w.manifest = open.Manifest
 	w.objectURLs = urls
 	w.objectSize = sizes
+	w.objectOwner = owners
 }
 
 func (w *Writer) setFailedLocked(err error) {
@@ -551,7 +560,7 @@ func (w *Writer) Refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	urls, sizes := w.urlsFromOpen(open)
+	urls, sizes, owners := w.urlsFromOpen(open)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lease = open.BlockLease
@@ -559,6 +568,7 @@ func (w *Writer) Refresh(ctx context.Context) error {
 	w.manifest = open.Manifest
 	w.objectURLs = urls
 	w.objectSize = sizes
+	w.objectOwner = owners
 	return nil
 }
 
@@ -574,13 +584,16 @@ func (w *Writer) refreshURLs(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		urls, sizes := snapshotObjects(snap)
+		urls, sizes, owners := snapshotObjects(snap)
 		w.mu.Lock()
 		for k, v := range urls {
 			w.objectURLs[k] = v
 		}
 		for k, v := range sizes {
 			w.objectSize[k] = v
+		}
+		for k, v := range owners {
+			w.objectOwner[k] = v
 		}
 		w.mu.Unlock()
 		return nil
@@ -589,13 +602,16 @@ func (w *Writer) refreshURLs(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	urls, sizes := w.urlsFromOpen(open)
+	urls, sizes, owners := w.urlsFromOpen(open)
 	w.mu.Lock()
 	for k, v := range urls {
 		w.objectURLs[k] = v
 	}
 	for k, v := range sizes {
 		w.objectSize[k] = v
+	}
+	for k, v := range owners {
+		w.objectOwner[k] = v
 	}
 	w.mu.Unlock()
 	return nil
@@ -793,23 +809,21 @@ func (w *Writer) fetchRange(pack string, index int64) ([]byte, error) {
 			end = size - 1
 		}
 		want := end - start + 1
-		if data, ok := readDiskRange(pack, index, want); ok {
-			return data, nil
-		}
-		data, err := w.httpGetRange(url, start, end, size)
-		if err != nil {
-			// The signed URL may have expired. Re-sign and try once.
-			if err2 := w.refreshURLs(context.Background()); err2 == nil {
-				if url2, _, e := w.packURLAndSize(pack); e == nil && url2 != url {
-					data, err = w.httpGetRange(url2, start, end, size)
+		return fetchSharedRange(pack, index, want, func() ([]byte, error) {
+			data, err := w.httpGetRange(url, start, end, size)
+			if err != nil {
+				// The signed URL may have expired. Re-sign and try once.
+				if err2 := w.refreshURLs(context.Background()); err2 == nil {
+					if url2, _, e := w.packURLAndSize(pack); e == nil && url2 != url {
+						data, err = w.httpGetRange(url2, start, end, size)
+					}
 				}
 			}
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read range %d of pack %s: %w", index, pack, err)
-		}
-		writeDiskRange(pack, index, data)
-		return data, nil
+			if err != nil {
+				return nil, fmt.Errorf("read range %d of pack %s: %w", index, pack, err)
+			}
+			return data, nil
+		})
 	})
 }
 
@@ -1304,21 +1318,17 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 		w.foldFrozen()
 		return err
 	}
-	uploads := map[string]string{}
+	uploads := map[string]api.BlockUpload{}
 	for _, u := range stage.Uploads {
-		uploads[u.Key] = u.URL
+		uploads[u.Key] = u
 	}
 	if packSize > 0 {
-		if _, err := packFile.Seek(0, io.SeekStart); err != nil {
-			w.foldFrozen()
-			return err
-		}
-		if err := httpPutReader(uploads[packKey], packFile, packSize); err != nil {
+		if err := w.uploadStagedFile(ctx, uploads[packKey], packFile, packSize); err != nil {
 			w.foldFrozen()
 			return fmt.Errorf("upload pack: %w", err)
 		}
 	}
-	if err := httpPutBytes(uploads[manifestKey], manifestJSON); err != nil {
+	if err := w.uploadStagedBytes(ctx, uploads[manifestKey], manifestJSON); err != nil {
 		w.foldFrozen()
 		return fmt.Errorf("upload manifest: %w", err)
 	}
@@ -1361,6 +1371,7 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 	w.objectSize[manifestKey] = int64(len(manifestJSON))
 	if packSize > 0 {
 		w.objectSize[packKey] = packSize
+		w.objectOwner[packKey] = w.block.ID
 	}
 	w.lastPublish = time.Now()
 	frozen.close()
@@ -1601,30 +1612,127 @@ func subtractExtents(base, holes []api.BlockExtent) []api.BlockExtent {
 	return out
 }
 
-func httpPutReader(url string, r io.Reader, size int64) error {
+func httpPutReaderETag(url string, r io.Reader, size int64) (string, error) {
 	if url == "" {
-		return fmt.Errorf("no upload URL was signed")
+		return "", fmt.Errorf("no upload URL was signed")
 	}
 	client := &http.Client{Timeout: 2 * time.Minute}
 	req, err := http.NewRequest(http.MethodPut, url, r)
 	if err != nil {
-		return err
+		return "", err
 	}
 	req.ContentLength = size
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("upload answered %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return "", fmt.Errorf("upload answered %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	return nil
+	return resp.Header.Get("ETag"), nil
+}
+
+func httpPutReader(url string, r io.Reader, size int64) error {
+	_, err := httpPutReaderETag(url, r, size)
+	return err
 }
 
 func httpPutBytes(url string, data []byte) error {
 	return httpPutReader(url, bytes.NewReader(data), int64(len(data)))
+}
+
+func (w *Writer) uploadStagedFile(ctx context.Context, target api.BlockUpload, file *os.File, size int64) error {
+	if target.Mode == "multipart" {
+		return w.uploadMultipart(ctx, target, size, func(offset, length int64) ([]byte, error) {
+			buf := make([]byte, length)
+			if _, err := file.ReadAt(buf, offset); err != nil {
+				return nil, err
+			}
+			return buf, nil
+		})
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return httpPutReader(target.URL, file, size)
+}
+
+func (w *Writer) uploadStagedBytes(ctx context.Context, target api.BlockUpload, data []byte) error {
+	if target.Mode == "multipart" {
+		return w.uploadMultipart(ctx, target, int64(len(data)), func(offset, length int64) ([]byte, error) {
+			if offset < 0 || length < 0 || offset > int64(len(data)) || length > int64(len(data))-offset {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return append([]byte(nil), data[offset:offset+length]...), nil
+		})
+	}
+	return httpPutBytes(target.URL, data)
+}
+
+func (w *Writer) uploadMultipart(ctx context.Context, target api.BlockUpload, size int64, readPart func(offset, length int64) ([]byte, error)) error {
+	if target.UploadID == "" || target.PartSize <= 0 || target.PartCount <= 0 {
+		return fmt.Errorf("server returned an invalid multipart target for %s", target.Key)
+	}
+	abort := func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = w.client.AbortBlockUpload(cleanup, w.block.ID, w.writer, w.ticket, w.epoch, target.Key, target.UploadID)
+	}
+	completed := make([]api.BlockCompletedPart, 0, target.PartCount)
+	for first := int64(1); first <= target.PartCount; first += 64 {
+		last := minInt64(first+63, target.PartCount)
+		numbers := make([]int32, 0, last-first+1)
+		for n := first; n <= last; n++ {
+			numbers = append(numbers, int32(n))
+		}
+		resp, err := w.client.BlockPartURLs(ctx, w.block.ID, w.writer, w.ticket, w.epoch, target.Key, target.UploadID, numbers)
+		if err != nil {
+			abort()
+			return err
+		}
+		urls := map[int32]string{}
+		for _, p := range resp.Parts {
+			urls[p.PartNumber] = p.URL
+		}
+		if len(urls) != len(numbers) {
+			abort()
+			return fmt.Errorf("server returned an invalid multipart part list")
+		}
+		for _, number := range numbers {
+			offset := int64(number-1) * target.PartSize
+			if offset < 0 || offset >= size {
+				abort()
+				return fmt.Errorf("multipart part %d is outside the object", number)
+			}
+			length := minInt64(target.PartSize, size-offset)
+			data, err := readPart(offset, length)
+			if err != nil {
+				abort()
+				return err
+			}
+			etag, err := httpPutReaderETag(urls[number], bytes.NewReader(data), length)
+			if err != nil {
+				abort()
+				return err
+			}
+			if strings.TrimSpace(etag) == "" {
+				abort()
+				return fmt.Errorf("object store returned no ETag for part %d", number)
+			}
+			completed = append(completed, api.BlockCompletedPart{PartNumber: number, ETag: etag})
+		}
+	}
+	done, err := w.client.CompleteBlockUpload(ctx, w.block.ID, w.writer, w.ticket, w.epoch, target.Key, target.UploadID, completed)
+	if err != nil {
+		abort()
+		return err
+	}
+	if done.Size != size {
+		return fmt.Errorf("completed multipart upload has size %d, expected %d", done.Size, size)
+	}
+	return nil
 }
 
 // Final publishes the last checkpoint and releases the writer.

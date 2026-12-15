@@ -128,6 +128,8 @@ const (
 	CodeBlockWriter = "block_writer"
 	// CodeBlockRepository means no object store repository is configured.
 	CodeBlockRepository = "block_repository"
+	// CodeBlockFenced means the block store is fenced for recovery.
+	CodeBlockFenced = "block_fenced"
 	// CodeRemoveTimeout means the machine did not finish taking a box
 	// away in time.
 	CodeRemoveTimeout = "remove_timeout"

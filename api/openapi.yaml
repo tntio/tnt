@@ -805,6 +805,103 @@ paths:
         "503":
           description: No block repository is configured.
 
+  /blocks/{id}/parts:
+    post:
+      operationId: blockPartURLs
+      tags: [blocks]
+      summary: Get signed URLs for multipart upload parts
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockPartRequest"
+      responses:
+        "200":
+          description: Signed part URLs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockParts"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+        "502":
+          description: The object store could not sign a part URL.
+
+  /blocks/{id}/complete:
+    post:
+      operationId: completeBlockUpload
+      tags: [blocks]
+      summary: Complete one multipart object upload
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockCompleteRequest"
+      responses:
+        "200":
+          description: The completed object.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockComplete"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+        "502":
+          description: The object store could not complete or verify the upload.
+
+  /blocks/{id}/abort-upload:
+    post:
+      operationId: abortBlockUpload
+      tags: [blocks]
+      summary: Abort one multipart object upload
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockAbortUploadRequest"
+      responses:
+        "200":
+          description: The upload was aborted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [aborted]
+                properties:
+                  aborted:
+                    type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+        "503":
+          description: No block repository is configured.
+
   /blocks/{id}/commit:
     post:
       operationId: commitBlock
@@ -2345,6 +2442,9 @@ components:
           type: integer
         sha256:
           type: string
+        owner:
+          type: string
+          description: The block that produced this pack object.
         url:
           type: string
 
@@ -2430,11 +2530,111 @@ components:
 
     BlockUpload:
       type: object
-      required: [key, url]
+      required: [key]
       properties:
         key:
           type: string
         url:
+          type: string
+        mode:
+          type: string
+          enum: [single, multipart]
+        upload_id:
+          type: string
+        part_size:
+          type: integer
+        part_count:
+          type: integer
+
+    BlockPartRequest:
+      type: object
+      required: [writer, ticket, key, upload_id, part_numbers]
+      properties:
+        writer:
+          type: string
+        ticket:
+          type: string
+        lease_epoch:
+          type: integer
+        key:
+          type: string
+        upload_id:
+          type: string
+        part_numbers:
+          type: array
+          items:
+            type: integer
+
+    BlockPart:
+      type: object
+      required: [part_number, url]
+      properties:
+        part_number:
+          type: integer
+        url:
+          type: string
+
+    BlockParts:
+      type: object
+      required: [parts]
+      properties:
+        parts:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockPart"
+
+    BlockCompletedPart:
+      type: object
+      required: [part_number, etag]
+      properties:
+        part_number:
+          type: integer
+        etag:
+          type: string
+        checksum_crc32:
+          type: string
+
+    BlockCompleteRequest:
+      type: object
+      required: [writer, ticket, key, upload_id, parts]
+      properties:
+        writer:
+          type: string
+        ticket:
+          type: string
+        lease_epoch:
+          type: integer
+        key:
+          type: string
+        upload_id:
+          type: string
+        parts:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockCompletedPart"
+
+    BlockComplete:
+      type: object
+      required: [key, size]
+      properties:
+        key:
+          type: string
+        size:
+          type: integer
+
+    BlockAbortUploadRequest:
+      type: object
+      required: [writer, ticket, key, upload_id]
+      properties:
+        writer:
+          type: string
+        ticket:
+          type: string
+        lease_epoch:
+          type: integer
+        key:
+          type: string
+        upload_id:
           type: string
 
     BlockStage:
