@@ -88,6 +88,18 @@ func (f *fakeBlockPlatform) handle(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(f.snapshotLocked(""))
+	case strings.HasSuffix(r.URL.Path, "/inspect") && r.Method == http.MethodGet:
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(api.BlockInspect{
+			Block:    f.writableLeaseLocked().Block,
+			Head:     f.head,
+			Manifest: f.manifests[f.head],
+		})
+	case strings.HasSuffix(r.URL.Path, "/claim") && r.Method == http.MethodPost:
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(f.writableLeaseLocked())
 	case strings.HasSuffix(r.URL.Path, "/readers") && r.Method == http.MethodPost:
 		f.mu.Lock()
 		defer f.mu.Unlock()

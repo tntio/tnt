@@ -23,7 +23,7 @@ func TestBlockImportCLIHelpAndUsage(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("block import --help exit = %d, stderr=%q", code, errOut)
 	}
-	for _, want := range []string{"tnt block import <block> <file>", "--force", "tar archive"} {
+	for _, want := range []string{"tnt block import <block> <file>", "--force", "raw image", "tnt block export"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("block import help misses %q:\n%s", want, out)
 		}

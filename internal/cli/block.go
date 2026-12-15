@@ -481,10 +481,6 @@ func blockImport(ctx context.Context, g *globals, args []string, env *Env) int {
 		fmt.Fprintln(env.Stderr, "tnt block import: usage: tnt block import <block> <file> [--force]")
 		return ExitUsage
 	}
-	if err := blockwriter.CheckHost(); err != nil {
-		fmt.Fprintf(env.Stderr, "tnt block import: %v\n", err)
-		return ExitError
-	}
 	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt block import: %v\n", err)
@@ -503,14 +499,14 @@ func blockImport(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	if g.output == "json" {
 		return reportJSON(env, map[string]any{
-			"block":         block.Name,
-			"file":          args[1],
-			"size":          res.Size,
-			"archive_bytes": res.ArchiveBytes,
+			"block":   block.Name,
+			"file":    args[1],
+			"size":    res.Size,
+			"written": res.Written,
 		})
 	}
-	fmt.Fprintf(env.Stdout, "Imported %s into %s (%s virtual, %s archive)\n",
-		args[1], block.Name, api.FormatBlockSize(res.Size), formatByteCount(res.ArchiveBytes))
+	fmt.Fprintf(env.Stdout, "Imported %s into %s (%s virtual, %s written)\n",
+		args[1], block.Name, api.FormatBlockSize(res.Size), formatByteCount(res.Written))
 	return ExitOK
 }
 

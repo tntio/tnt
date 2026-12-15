@@ -392,10 +392,10 @@ tnt block export <block> <file> [--force]
                                     Export a block's published head as a raw
                                     sparse image.
 tnt block import <block> <file> [--force]
-                                    Import a tar archive into a block on
-                                    Linux as root. New empty blocks are
-                                    formatted first; --force allows importing
-                                    into a block that already has data.
+                                    Import a raw image produced by
+                                    tnt block export into a block. New empty
+                                    blocks are imported directly; --force
+                                    replaces an existing published filesystem.
 tnt fleet create <name>            Create a fleet. --idle-minutes <n> says
                                     how long its boxes may sit idle;
                                     --cpus and --memory-mib say how big

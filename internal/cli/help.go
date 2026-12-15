@@ -403,16 +403,15 @@ must not exist unless --force is given.
 Flags:
   --force   Overwrite the destination file if it exists`)
 	case "block import":
-		writeHelp(w, "tnt block import", "Import a tar archive into a block's filesystem.", `  tnt block import <block> <file> [--force]
+		writeHelp(w, "tnt block import", "Import a raw image exported by tnt block export.", `  tnt block import <block> <file> [--force]
 
-Import formats a newly created empty block, extracts the tar archive into its
-filesystem, then unmounts it, publishes the final checkpoint and releases the
-writer. It needs Linux and root, and uses the system tar to preserve owners,
-permissions, ACLs and xattrs. A block that already has a published filesystem
-is only imported into with --force; files not in the archive remain.
+Import restores a raw sparse image produced by tnt block export into a block.
+The image must be exactly the block's virtual size and match its filesystem.
+A newly created empty block is imported into directly; an existing block's
+published filesystem is replaced completely only with --force.
 
 Flags:
-  --force   Import into a block that already has a published filesystem`)
+  --force   Replace a block that already has a published filesystem`)
 	case "block compact":
 		writeHelp(w, "tnt block compact", "Compact a detached block's packs.", `  tnt block compact <block>
 
@@ -632,7 +631,7 @@ Commands:
   tnt block umount <mountpoint>             Unmount a block mounted by tnt
   tnt block recover <block> [--force]       Release a stale writer lease
   tnt block export <block> <file> [--force] Export a raw image
-  tnt block import <block> <file> [--force] Import a tar archive into a block
+  tnt block import <block> <file> [--force] Import a raw image into a block
   tnt block compact <block>                 Compact a detached block's packs
   tnt block cache status|clear|prewarm      Manage the shared range cache
 `)
