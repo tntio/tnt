@@ -316,12 +316,6 @@ func TestPruneManifestsDropsOldHeads(t *testing.T) {
 		t.Fatalf("PruneManifests = %d, %v; want 1", n, err)
 	}
 	var rows int
-	if err := bs.DB().QueryRow(`SELECT COUNT(*) FROM block_manifests WHERE key = ?`, m1).Scan(&rows); err != nil {
-		t.Fatalf("count old manifest: %v", err)
-	}
-	if rows != 0 {
-		t.Fatalf("old manifest still present")
-	}
 	if err := bs.DB().QueryRow(`SELECT COUNT(*) FROM block_manifest_objects WHERE manifest_key = ?`, m1).Scan(&rows); err != nil {
 		t.Fatalf("count old manifest objects: %v", err)
 	}

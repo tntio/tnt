@@ -33,23 +33,11 @@ CREATE INDEX blocks_public ON blocks (public);
 CREATE INDEX blocks_box ON blocks (box_id);
 CREATE INDEX blocks_lease ON blocks (lease_expires_at);
 
--- A published manifest. The JSON itself lives in the object store under
--- key; this table keeps its metadata and pack index. Fork shares the
--- parent's manifest, so the row is keyed by the manifest and not by the
--- block. A block's head is the manifest it currently points at.
-CREATE TABLE block_manifests (
-  key        TEXT NOT NULL PRIMARY KEY,
-  block_id   TEXT NOT NULL,
-  size       INTEGER NOT NULL,
-  sha256     TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL
-);
-
-CREATE INDEX block_manifests_block ON block_manifests (block_id);
-
+-- The pack objects each published manifest references. The manifest JSON
+-- itself lives in the object store and is not stored in the database.
 -- The pack objects a manifest references.
 CREATE TABLE block_manifest_objects (
-  manifest_key  TEXT NOT NULL REFERENCES block_manifests (key) ON DELETE CASCADE,
+  manifest_key  TEXT NOT NULL,
   object_key    TEXT NOT NULL,
   size          INTEGER NOT NULL,
   sha256        TEXT NOT NULL DEFAULT '',

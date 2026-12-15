@@ -926,11 +926,6 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 	m.Size = b.SizeBytes
 	m.FS = b.FS
 
-	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO block_manifests
-		(key, block_id, size, sha256, created_at) VALUES (?, ?, ?, ?, ?)`,
-		manifestKey, b.ID, manifestSize, manifestSHA, stamp(now)); err != nil {
-		return api.BlockLease{}, err
-	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM block_manifest_objects WHERE manifest_key = ?`, manifestKey); err != nil {
 		return api.BlockLease{}, err
 	}
@@ -1204,16 +1199,6 @@ func (s *SQLite) Inspect(ctx context.Context, id string) (Inspect, error) {
 	if err := stagedRows.Close(); err != nil {
 		return Inspect{}, err
 	}
-	var old int
-	if b.HeadManifestKey != "" {
-		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM block_manifests WHERE block_id = ? AND key != ?`, id, b.HeadManifestKey).Scan(&old)
-	} else {
-		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM block_manifests WHERE block_id = ?`, id).Scan(&old)
-	}
-	if err != nil {
-		return Inspect{}, err
-	}
-	out.OldManifests = old
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM block_readers WHERE block_id = ?`, id).Scan(&out.Readers); err != nil {
 		return Inspect{}, err
 	}
@@ -1223,12 +1208,7 @@ func (s *SQLite) Inspect(ctx context.Context, id string) (Inspect, error) {
 	return out, nil
 }
 
-func (s *SQLite) loadManifestRawTx(ctx context.Context, tx *sql.Tx, manifestKey string) ([]byte, int64, string, error) {
-	var size int64
-	var sha string
-	if err := tx.QueryRowContext(ctx, `SELECT size, sha256 FROM block_manifests WHERE key = ?`, manifestKey).Scan(&size, &sha); err != nil {
-		return nil, 0, "", err
-	}
+func (s *SQLite) loadManifestRawTx(ctx context.Context, _ *sql.Tx, manifestKey string) ([]byte, int64, string, error) {
 	if s.manifests == nil {
 		return nil, 0, "", fmt.Errorf("block repository is not configured")
 	}
@@ -1236,16 +1216,8 @@ func (s *SQLite) loadManifestRawTx(ctx context.Context, tx *sql.Tx, manifestKey 
 	if err != nil {
 		return nil, 0, "", err
 	}
-	if int64(len(raw)) != size {
-		return nil, 0, "", fmt.Errorf("manifest %s has size %d, expected %d", manifestKey, len(raw), size)
-	}
-	if sha != "" {
-		sum := sha256.Sum256(raw)
-		if hex.EncodeToString(sum[:]) != sha {
-			return nil, 0, "", fmt.Errorf("manifest %s failed its checksum verification", manifestKey)
-		}
-	}
-	return raw, size, sha, nil
+	sum := sha256.Sum256(raw)
+	return raw, int64(len(raw)), hex.EncodeToString(sum[:]), nil
 }
 
 func (s *SQLite) loadManifestTx(ctx context.Context, tx *sql.Tx, manifestKey string) (*api.BlockManifest, int64, string, []api.BlockObject, error) {
@@ -1517,13 +1489,18 @@ func boolInt(v bool) int {
 	return 0
 }
 
-// PruneManifests deletes manifest rows no block's current head refers to.
+// PruneManifests deletes pack-index rows no block's current head refers to.
 // Historical manifests are not versions in tnt; the block's head is the only
-// durable version, so after a checkpoint advances, its old manifest row is
-// pure metadata garbage. ON DELETE CASCADE removes its object rows too.
+// durable version, so after a checkpoint advances, its old object rows are
+// pure metadata garbage.
 func (s *SQLite) PruneManifests(ctx context.Context) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM block_manifests
-		WHERE key NOT IN (
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT manifest_key FROM block_manifest_objects
+		WHERE manifest_key NOT IN (
 			SELECT head_manifest_key FROM blocks WHERE head_manifest_key != ''
 			UNION
 			SELECT head_manifest_key FROM block_readers WHERE head_manifest_key != ''
@@ -1531,5 +1508,27 @@ func (s *SQLite) PruneManifests(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("prune block manifests: %w", err)
 	}
-	return res.RowsAffected()
+	var count int64
+	for rows.Next() {
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM block_manifest_objects
+		WHERE manifest_key NOT IN (
+			SELECT head_manifest_key FROM blocks WHERE head_manifest_key != ''
+			UNION
+			SELECT head_manifest_key FROM block_readers WHERE head_manifest_key != ''
+		)`); err != nil {
+		return 0, fmt.Errorf("prune block manifests: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return count, nil
 }
