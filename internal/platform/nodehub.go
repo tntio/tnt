@@ -243,18 +243,20 @@ func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int, kind st
 		Port:  port,
 		Kind:  kind,
 	}
-	if kind != api.PublishKindShell {
-		if blk, ticket, berr := h.ensureBoxBlockClaim(boxID); berr != nil {
-			return berr
-		} else if blk.ID != "" {
-			msg.BlockID = blk.ID
-			msg.BlockName = blk.Name
-			msg.BlockFS = blk.FS
-			msg.BlockSize = blk.SizeBytes
-			msg.BlockEmpty = blk.HeadManifestKey == ""
-			msg.BlockWriter = "box:" + boxID
-			msg.BlockTicket = ticket
-		}
+	// A shell assign may wake a sleeping box just as a port assign does,
+	// so it carries the root block too: without it a node woken through
+	// `tnt box ssh` would boot the old template instead of the box's
+	// disk.
+	if blk, ticket, berr := h.ensureBoxBlockClaim(boxID); berr != nil {
+		return berr
+	} else if blk.ID != "" {
+		msg.BlockID = blk.ID
+		msg.BlockName = blk.Name
+		msg.BlockFS = blk.FS
+		msg.BlockSize = blk.SizeBytes
+		msg.BlockEmpty = blk.HeadManifestKey == ""
+		msg.BlockWriter = "box:" + boxID
+		msg.BlockTicket = ticket
 	}
 	raw, err := node.Encode(msg)
 	if err != nil {

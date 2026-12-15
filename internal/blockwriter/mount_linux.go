@@ -535,6 +535,7 @@ type Handle struct {
 	rootfs string
 	dev    *nbdDevice
 	writer *Writer
+	cancel context.CancelFunc
 	once   sync.Once
 }
 
@@ -551,6 +552,9 @@ func (h *Handle) Close(ctx context.Context) error {
 			firstErr = e
 		}
 		h.dev.close()
+		if h.cancel != nil {
+			h.cancel()
+		}
 		if e := h.writer.Final(ctx); e != nil && firstErr == nil {
 			firstErr = e
 		}
@@ -598,8 +602,12 @@ func MountRoot(ctx context.Context, client *api.Client, mountpoint string, spec 
 		w.Abort(context.Background())
 		return nil, fmt.Errorf("the rootfs has no /sbin/init — a box boots its own init as PID 1")
 	}
-	w.StartMaintenance(ctx)
-	return &Handle{rootfs: mountpoint, dev: dev, writer: w}, nil
+	// The caller's context only covers the mount handshake. The
+	// heartbeat and background checkpoints must keep running for as
+	// long as the box is up, until Close stops the writer.
+	maintCtx, cancelMaint := context.WithCancel(context.Background())
+	w.StartMaintenance(maintCtx)
+	return &Handle{rootfs: mountpoint, dev: dev, writer: w, cancel: cancelMaint}, nil
 }
 
 var _ = errors.New

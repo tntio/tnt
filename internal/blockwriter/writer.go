@@ -43,6 +43,11 @@ type Writer struct {
 	manifest   *api.BlockManifest
 	objectURLs map[string]string
 	cache      map[string][]byte
+	// verified records extents whose checksum has already been checked.
+	// A pack is immutable, so one check is good for the rest of the
+	// writer's life; hashing a large extent on every 4K read would make
+	// the NBD device miss its request timeout.
+	verified map[string]bool
 
 	tmp         *os.File
 	dirty       map[int64]bool
@@ -109,7 +114,8 @@ func newWriter(ctx context.Context, client *api.Client, block api.Block, writer,
 		client: client, block: block, size: size, fs: block.FS,
 		writer: writer, ticket: ticket,
 		objectURLs: map[string]string{}, cache: map[string][]byte{},
-		tmp: tmp, dirty: map[int64]bool{}, stop: make(chan struct{}),
+		verified: map[string]bool{},
+		tmp:      tmp, dirty: map[int64]bool{}, stop: make(chan struct{}),
 	}
 	if err := w.refreshOpenLocked(ctx); err != nil {
 		w.cleanupTemp()
@@ -304,14 +310,29 @@ func (w *Writer) readPageLocked(page int64, out []byte) error {
 			return fmt.Errorf("manifest extent points outside pack %s", e.Pack)
 		}
 		data := pack[packOff : packOff+length]
-		if e.SHA256 != "" && e.Offset >= 0 && e.Offset+e.Length <= int64(len(pack)) {
-			full := pack[e.Offset : e.Offset+e.Length]
-			if sha256Hex(full) != e.SHA256 {
-				return fmt.Errorf("checksum mismatch in pack %s", e.Pack)
-			}
+		if err := w.verifyExtentLocked(e, pack); err != nil {
+			return err
 		}
 		copy(out[from-start:from-start+length], data)
 	}
+	return nil
+}
+
+// verifyExtentLocked checks an extent's checksum once. Packs are
+// immutable and the result is kept in the writer, so a large extent is
+// not hashed again on every page read.
+func (w *Writer) verifyExtentLocked(e api.BlockExtent, pack []byte) error {
+	if e.SHA256 == "" || e.Offset < 0 || e.Offset+e.Length > int64(len(pack)) {
+		return nil
+	}
+	key := fmt.Sprintf("%s:%d:%d:%s", e.Pack, e.Offset, e.Length, e.SHA256)
+	if w.verified[key] {
+		return nil
+	}
+	if sha256Hex(pack[e.Offset:e.Offset+e.Length]) != e.SHA256 {
+		return fmt.Errorf("checksum mismatch in pack %s", e.Pack)
+	}
+	w.verified[key] = true
 	return nil
 }
 
@@ -433,6 +454,9 @@ func (w *Writer) readPageCleanLocked(page int64, out []byte) error {
 		packOff := e.Offset + (from - e.Start)
 		if packOff < 0 || packOff+length > int64(len(pack)) {
 			return fmt.Errorf("manifest extent points outside pack %s", e.Pack)
+		}
+		if err := w.verifyExtentLocked(e, pack); err != nil {
+			return err
 		}
 		copy(out[from-start:from-start+length], pack[packOff:packOff+length])
 	}

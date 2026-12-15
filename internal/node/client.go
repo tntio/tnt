@@ -90,6 +90,7 @@ type Client struct {
 	FleetDir string
 
 	blockMu      sync.Mutex
+	blockMountMu sync.Mutex
 	blockHandles map[string]BlockHandle
 
 	// Fleet and Host say which fleet this machine serves.
@@ -385,6 +386,20 @@ func (c *Client) mountBlock(ctx context.Context, msg Message) (string, error) {
 	if strings.TrimSpace(c.FleetDir) == "" {
 		return "", fmt.Errorf("this machine has no fleet directory for the block")
 	}
+
+	// A box can be woken by a start and by a shell assign at the same
+	// time. Mount the root block once and share the handle; mounting it
+	// twice would race the NBD device and the mountpoint.
+	c.blockMountMu.Lock()
+	defer c.blockMountMu.Unlock()
+
+	c.blockMu.Lock()
+	existing := c.blockHandles[msg.BoxID]
+	c.blockMu.Unlock()
+	if existing != nil {
+		return existing.Rootfs(), nil
+	}
+
 	mountpoint := filepath.Join(c.FleetDir, "blocks", msg.BoxID, "rootfs")
 	spec := BlockStart{
 		ID: msg.BlockID, Name: msg.BlockName, FS: msg.BlockFS,
@@ -398,9 +413,6 @@ func (c *Client) mountBlock(ctx context.Context, msg Message) (string, error) {
 	c.blockMu.Lock()
 	if c.blockHandles == nil {
 		c.blockHandles = map[string]BlockHandle{}
-	}
-	if old := c.blockHandles[msg.BoxID]; old != nil {
-		_ = old.Close(context.Background())
 	}
 	c.blockHandles[msg.BoxID] = h
 	c.blockMu.Unlock()
@@ -421,10 +433,12 @@ func (c *Client) startSandbox(ctx context.Context, boxID, rootfs string) error {
 
 // closeBlock unmounts and releases the box's root block.
 func (c *Client) closeBlock(ctx context.Context, boxID string) error {
+	c.blockMountMu.Lock()
 	c.blockMu.Lock()
 	h := c.blockHandles[boxID]
 	delete(c.blockHandles, boxID)
 	c.blockMu.Unlock()
+	c.blockMountMu.Unlock()
 	if h == nil {
 		return nil
 	}
