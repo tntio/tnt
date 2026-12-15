@@ -58,6 +58,21 @@
 # 文件系统（ext4 或 xfs）挂进目录树。mount 命令起一个后台 daemon（跟
 # juicefs mount 一样），等挂载完成后返回；umount 让 daemon 卸载 + 最后一次
 # 发布 + 释放。
+#
+# 导出和导入（不要求 Linux 或 root）：
+#
+#   export   把块当前已发布的版本写成一个 raw 稀疏镜像，文件大小严格等于块
+#            的虚拟大小，空洞就是全零；它只拿读者 pin，不抢写者租约，也不
+#            改动块。没有已发布文件系统的块不能导出；目标文件已存在时必须
+#            加 --force 才覆盖，导出失败不会留下半截目标文件。
+#
+#   import   只接受 export 产出的 raw 镜像：必须是普通文件、大小等于目标块
+#            的虚拟大小、内容带目标块文件系统的魔数（ext4 的 0xef53 或 xfs
+#            的 XFSB），tar 和其他文件都会被拒绝。新创建的空块可以直接导入；
+#            已有已发布文件系统的块必须加 --force，且 --force 是整盘替换，
+#            镜像里是零（空洞）的地方不会回落到旧内容，旧文件不会残留。导入
+#            直接走 writer 的写层和发布流程，不挂载文件系统；失败不会发布
+#            新版本。块被别的写者挂着（attached）时导入会被拒绝。
 功能: 块
   作为 tnt 的使用者
   我要创建、fork 和管理块，把它挂成沙箱的根目录，也能把它挂到自己的 Linux 电脑上
@@ -628,3 +643,192 @@
     当 我执行 "tnt block umount <dir>/nobody"
     那么 退出码应该是 1
     并且 错误输出应该包含 no block is mounted at
+
+  # ------------------------------------------------------- 导出和导入
+
+  # export 和 import 只处理已发布版本和 raw 稀疏镜像，不需要挂载，也不要求
+  # Linux/root。导入的镜像必须和 export 的产物一一对应：大小和文件系统都
+  # 要对得上；强制导入是整盘替换。
+
+  场景: 导出没有已发布文件系统的块会失败
+    假如 我有一个 project
+    并且 我执行 "tnt block create data --size 1M"
+    当 我清空输出
+    并且 我执行 "tnt block export data <dir>/data.raw"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 has no published filesystem to export
+
+  场景: 导出块为 raw 稀疏镜像
+    假如 我有一个 project
+    并且 我有一个大小为 1M 的 ext4 镜像 "<dir>/source.raw"，写着 "first image"
+    并且 我执行 "tnt block create data --size 1M"
+    并且 我执行 "tnt block import data <dir>/source.raw"
+    当 我清空输出
+    并且 我执行 "tnt block export data <dir>/exported.raw"
+    那么 退出码应该是 0
+    并且 输出应该包含 Exported data to
+    并且 输出应该包含 (1M virtual,
+    并且 文件 "<dir>/exported.raw" 的大小应该是 1048576 字节
+    并且 文件 "<dir>/exported.raw" 和 "<dir>/source.raw" 应该完全相同
+
+  场景: 导出不会覆盖已有文件除非强制
+    假如 我有一个 project
+    并且 我有一个大小为 1M 的 ext4 镜像 "<dir>/source.raw"，写着 "first image"
+    并且 我执行 "tnt block create data --size 1M"
+    并且 我执行 "tnt block import data <dir>/source.raw"
+    并且 我有一个大小为 16B 的文件 "<dir>/exported.raw"，内容是 "keep me"
+    当 我清空输出
+    并且 我执行 "tnt block export data <dir>/exported.raw"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 pass --force to overwrite
+    并且 文件 "<dir>/exported.raw" 的大小应该是 16 字节
+    当 我清空输出
+    并且 我执行 "tnt block export data <dir>/exported.raw --force"
+    那么 退出码应该是 0
+    并且 输出应该包含 Exported data to
+    并且 文件 "<dir>/exported.raw" 和 "<dir>/source.raw" 应该完全相同
+
+  场景: 导入 export 的 raw 镜像到空块
+    假如 我有一个 project
+    并且 我有一个大小为 1M 的 ext4 镜像 "<dir>/source.raw"，写着 "first image"
+    并且 我执行 "tnt block create src --size 1M"
+    并且 我执行 "tnt block import src <dir>/source.raw"
+    并且 我执行 "tnt block export src <dir>/exported.raw"
+    并且 我执行 "tnt block create dst --size 1M"
+    当 我清空输出
+    并且 我执行 "tnt block import dst <dir>/exported.raw"
+    那么 退出码应该是 0
+    并且 输出应该包含 Imported
+    并且 输出应该包含 into dst (1M virtual,
+    当 我清空输出
+    并且 我执行 "tnt block export dst <dir>/roundtrip.raw"
+    那么 退出码应该是 0
+    并且 文件 "<dir>/roundtrip.raw" 和 "<dir>/exported.raw" 应该完全相同
+
+  场景: 导入 xfs 镜像到 xfs 块
+    假如 我有一个 project
+    并且 我有一个大小为 1M 的 xfs 镜像 "<dir>/source.raw"，写着 "xfs image"
+    并且 我执行 "tnt block create data --size 1M --fs xfs"
+    当 我清空输出
+    并且 我执行 "tnt block import data <dir>/source.raw"
+    那么 退出码应该是 0
+    并且 输出应该包含 into data (1M virtual,
+    当 我清空输出
+    并且 我执行 "tnt block export data <dir>/exported.raw"
+    那么 退出码应该是 0
+    并且 文件 "<dir>/exported.raw" 和 "<dir>/source.raw" 应该完全相同
+
+  场景: 导入大小不一致的镜像会被拒绝
+    假如 我有一个 project
+    并且 我有一个大小为 1M 的 ext4 镜像 "<dir>/small.raw"，写着 "small image"
+    并且 我执行 "tnt block create data --size 2M"
+    当 我清空输出
+    并且 我执行 "tnt block import data <dir>/small.raw"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 same size
+    当 我清空输出
+    并且 我执行 "tnt block export data <dir>/exported.raw"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 has no published filesystem to export
+
+  场景: 导入文件系统不一致的镜像会被拒绝
+    假如 我有一个 project
+    并且 我有一个大小为 1M 的 ext4 镜像 "<dir>/ext4.raw"，写着 "ext4 image"
+    并且 我有一个大小为 1M 的 xfs 镜像 "<dir>/xfs.raw"，写着 "xfs image"
+    并且 我执行 "tnt block create ext4blk --size 1M"
+    并且 我执行 "tnt block create xfsblk --size 1M --fs xfs"
+    当 我清空输出
+    并且 我执行 "tnt block import xfsblk <dir>/ext4.raw"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 not an xfs filesystem image
+    当 我清空输出
+    并且 我执行 "tnt block import ext4blk <dir>/xfs.raw"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 not an ext4 filesystem image
+
+  场景: 导入不是 export 产物的文件会被拒绝
+    假如 我有一个 project
+    并且 我有一个大小为 1M 的文件 "<dir>/archive.tar"，内容是 "not a raw image"
+    并且 我有一个大小为 16B 的文件 "<dir>/small.tar"，内容是 "not a raw image"
+    并且 我执行 "tnt block create data --size 1M"
+    当 我清空输出
+    并且 我执行 "tnt block import data <dir>/archive.tar"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 only accepts a raw image exported by tnt block export
+    当 我清空输出
+    并且 我执行 "tnt block import data <dir>/small.tar"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 same size
+    当 我清空输出
+    并且 我执行 "tnt block import data <dir>/missing.raw"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 open the import image
+    当 我清空输出
+    并且 我执行 "tnt block export data <dir>/exported.raw"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 has no published filesystem to export
+
+  场景: 向已有文件系统的块导入需要强制且完整替换
+    假如 我有一个 project
+    并且 我有一个大小为 1M 的 ext4 镜像 "<dir>/one.raw"，写着 "first image"
+    并且 我有一个大小为 1M 的 ext4 镜像 "<dir>/two.raw"，写着 "second image"
+    并且 我执行 "tnt block create data --size 1M"
+    并且 我执行 "tnt block import data <dir>/one.raw"
+    当 我清空输出
+    并且 我执行 "tnt block import data <dir>/two.raw"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 already has a published filesystem
+    并且 错误输出应该包含 --force
+    当 我清空输出
+    并且 我执行 "tnt block export data <dir>/before.raw"
+    那么 退出码应该是 0
+    并且 文件 "<dir>/before.raw" 和 "<dir>/one.raw" 应该完全相同
+    当 我清空输出
+    并且 我执行 "tnt block import data <dir>/two.raw --force"
+    那么 退出码应该是 0
+    并且 输出应该包含 into data (1M virtual,
+    当 我清空输出
+    并且 我执行 "tnt block export data <dir>/after.raw"
+    那么 退出码应该是 0
+    并且 文件 "<dir>/after.raw" 和 "<dir>/two.raw" 应该完全相同
+
+  场景: 导出和导入可以输出 JSON
+    假如 我有一个 project
+    并且 我有一个大小为 1M 的 ext4 镜像 "<dir>/source.raw"，写着 "first image"
+    并且 我执行 "tnt block create data --size 1M"
+    当 我清空输出
+    并且 我执行 "tnt block import data <dir>/source.raw --json"
+    那么 退出码应该是 0
+    并且 输出应该包含 "block": "data"
+    并且 输出应该包含 "size": 1048576
+    当 我清空输出
+    并且 我执行 "tnt block export data <dir>/exported.raw --json"
+    那么 退出码应该是 0
+    并且 输出应该包含 "block": "data"
+    并且 输出应该包含 "size": 1048576
+    并且 输出应该包含 "written":
+
+  场景: 导出和导入需要块和文件参数
+    假如 我有一个 project
+    当 我执行 "tnt block export data"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 usage: tnt block export <block> <file>
+    当 我清空输出
+    并且 我执行 "tnt block import data"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 usage: tnt block import <block> <file> [--force]
+
+  @linux-root
+  场景: 挂着的块不能导入
+    假如 我有一个 project
+    并且 我有一个大小为 1G 的 ext4 镜像 "<dir>/source.raw"，写着 "first image"
+    并且 我执行 "tnt block create data --size 1G"
+    当 我启动 "tnt block mount data <dir>/mnt"
+    并且 输出应该包含 Mounted data at
+    当 我清空输出
+    并且 我执行 "tnt block import data <dir>/source.raw --force"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 is attached
+    当 我执行 "tnt block umount <dir>/mnt"
+    那么 退出码应该是 0
+    当 我停止它

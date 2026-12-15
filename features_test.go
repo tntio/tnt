@@ -1159,6 +1159,16 @@ func ensureState(ctx context.Context, t *testing.T) (context.Context, *scenarioS
 	}
 
 	srv := platform.NewLocalServer(st.statePath)
+	if strings.HasSuffix(feature, "block.feature") && featureBlockStoreRepo != "" {
+		// Every scenario has its own database epoch, so each gets a fresh
+		// object store rather than inheriting the previous epoch marker.
+		if featureBlockStoreInstance != nil {
+			featureBlockStoreInstance.reset()
+		}
+		if err := srv.SetBlockRepository(featureBlockStoreRepo); err != nil {
+			t.Fatalf("configure the scenario's block store: %v", err)
+		}
+	}
 	st.srv = srv
 	ln, err := srv.Listen(platform.LoopbackAddr)
 	if err != nil {
@@ -1218,6 +1228,22 @@ func featureTags() string {
 
 func TestFeatures(t *testing.T) {
 	gw, gwTLS := startFakeGateway(t)
+
+	// Block scenarios use a small in-memory S3 stand-in: the platform signs
+	// URLs for it and the block writer talks to it for real. Credentials
+	// only live in this test process, and the range cache is per run.
+	featureBlockStoreInstance = newFeatureBlockStore()
+	storeSrv := httptest.NewServer(featureBlockStoreInstance)
+	defer storeSrv.Close()
+	featureBlockStoreRepo = storeSrv.URL + "/blocks"
+	defer func() {
+		featureBlockStoreRepo = ""
+		featureBlockStoreInstance = nil
+	}()
+	t.Setenv("AWS_ACCESS_KEY_ID", "feature-access")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "feature-secret")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("TNT_BLOCK_CACHE_DIR", t.TempDir())
 
 	// The fake platform issues client certificates with the same authority
 	// the fake gateway checks against — the mutual check runs for real.
@@ -3092,6 +3118,130 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 				time.Sleep(20 * time.Millisecond)
 			}
 			return ctx, fmt.Errorf("the block %q is %q, want %q", name, last, want)
+		})
+
+		// Export and import scenarios use small raw fixtures instead of a
+		// mounted filesystem. The fixture has the filesystem magic and a
+		// marker page, so an import followed by an export can be compared
+		// byte for byte without being a real ext4/xfs filesystem.
+		sc.Step(`^我有一个大小为 (\S+) 的 (ext4|xfs) 镜像 "(.*)"，写着 "(.*)"$`, func(ctx context.Context, sizeText, fs, path, marker string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			size, err := featureBlockSize(sizeText)
+			if err != nil {
+				return ctx, fmt.Errorf("size %q: %v", sizeText, err)
+			}
+			path = strings.ReplaceAll(path, "<dir>", st.credDir)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				return ctx, err
+			}
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+			if err != nil {
+				return ctx, err
+			}
+			fail := func(err error) (context.Context, error) {
+				f.Close()
+				return ctx, err
+			}
+			if err := f.Truncate(size); err != nil {
+				return fail(err)
+			}
+			switch fs {
+			case "ext4":
+				if _, err := f.WriteAt([]byte{0x53, 0xef}, 1024+0x38); err != nil {
+					return fail(err)
+				}
+			case "xfs":
+				if _, err := f.WriteAt([]byte("XFSB"), 0); err != nil {
+					return fail(err)
+				}
+			default:
+				return fail(fmt.Errorf("unsupported fixture filesystem %q", fs))
+			}
+			if marker != "" {
+				if int64(8192+len(marker)) > size {
+					return fail(fmt.Errorf("fixture marker does not fit in %s", sizeText))
+				}
+				if _, err := f.WriteAt([]byte(marker), 8192); err != nil {
+					return fail(err)
+				}
+			}
+			if err := f.Close(); err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我有一个大小为 (\S+) 的文件 "(.*)"，内容是 "(.*)"$`, func(ctx context.Context, sizeText, path, content string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			size, err := featureFileSize(sizeText)
+			if err != nil {
+				return ctx, fmt.Errorf("size %q: %v", sizeText, err)
+			}
+			if int64(len(content)) > size {
+				return ctx, fmt.Errorf("file content does not fit in %s", sizeText)
+			}
+			path = strings.ReplaceAll(path, "<dir>", st.credDir)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				return ctx, err
+			}
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+			if err != nil {
+				return ctx, err
+			}
+			if err := f.Truncate(size); err != nil {
+				f.Close()
+				return ctx, err
+			}
+			if _, err := f.WriteAt([]byte(content), 0); err != nil {
+				f.Close()
+				return ctx, err
+			}
+			if err := f.Close(); err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^文件 "(.*)" 的大小应该是 (\d+) 字节$`, func(ctx context.Context, path, wantText string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			path = strings.ReplaceAll(path, "<dir>", st.credDir)
+			want, err := strconv.ParseInt(wantText, 10, 64)
+			if err != nil {
+				return ctx, err
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				return ctx, err
+			}
+			if info.Size() != want {
+				return ctx, fmt.Errorf("file %s is %d bytes, want %d", path, info.Size(), want)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^文件 "(.*)" 和 "(.*)" 应该完全相同$`, func(ctx context.Context, left, right string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			left = strings.ReplaceAll(left, "<dir>", st.credDir)
+			right = strings.ReplaceAll(right, "<dir>", st.credDir)
+			a, err := os.ReadFile(left)
+			if err != nil {
+				return ctx, err
+			}
+			b, err := os.ReadFile(right)
+			if err != nil {
+				return ctx, err
+			}
+			if !bytes.Equal(a, b) {
+				if len(a) != len(b) {
+					return ctx, fmt.Errorf("files differ: %s is %d bytes, %s is %d bytes", left, len(a), right, len(b))
+				}
+				for i := range a {
+					if a[i] != b[i] {
+						return ctx, fmt.Errorf("files differ at byte %d: %s has 0x%02x, %s has 0x%02x", i, left, a[i], right, b[i])
+					}
+				}
+			}
+			return ctx, nil
 		})
 
 		sc.Step(`^沙箱 (.*) 不存在$`, func(ctx context.Context, name string) (context.Context, error) {
