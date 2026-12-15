@@ -141,8 +141,11 @@ func seedTestRootfsAt(t *testing.T, statePath, projectID string) {
 	if _, err := bs.DB().Exec(`UPDATE blocks SET head_manifest_key = 'seed:rootfs' WHERE id = ?`, b.ID); err != nil {
 		t.Fatalf("seed rootfs head: %v", err)
 	}
-	if _, err := bs.DB().Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, json, size, sha256, created_at) VALUES ('seed:rootfs', ?, ?, ?, '', ?)`, b.ID, manifest, len(manifest), time.Now().UTC().Format(time.RFC3339)); err != nil {
+	if _, err := bs.DB().Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, size, sha256, created_at) VALUES ('seed:rootfs', ?, ?, '', ?)`, b.ID, len(manifest), time.Now().UTC().Format(time.RFC3339)); err != nil {
 		t.Fatalf("seed rootfs manifest: %v", err)
+	}
+	if _, err := bs.DB().Exec(`INSERT OR IGNORE INTO block_manifest_chunks (manifest_key, chunk_index, data) VALUES ('seed:rootfs', 0, ?)`, []byte(manifest)); err != nil {
+		t.Fatalf("seed rootfs manifest chunk: %v", err)
 	}
 }
 

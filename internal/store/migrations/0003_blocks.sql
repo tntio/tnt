@@ -41,13 +41,21 @@ CREATE INDEX blocks_lease ON blocks (lease_expires_at);
 CREATE TABLE block_manifests (
   key        TEXT NOT NULL PRIMARY KEY,
   block_id   TEXT NOT NULL,
-  json       TEXT NOT NULL,
   size       INTEGER NOT NULL,
   sha256     TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
 
 CREATE INDEX block_manifests_block ON block_manifests (block_id);
+
+-- Manifest JSON split into small chunks so no single database row grows
+-- large with the manifest. Chunks are ordered by chunk_index.
+CREATE TABLE block_manifest_chunks (
+  manifest_key TEXT NOT NULL REFERENCES block_manifests (key) ON DELETE CASCADE,
+  chunk_index  INTEGER NOT NULL,
+  data         BLOB NOT NULL,
+  PRIMARY KEY (manifest_key, chunk_index)
+);
 
 -- The pack objects a manifest references.
 CREATE TABLE block_manifest_objects (
