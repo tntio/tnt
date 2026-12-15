@@ -16,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
 )
@@ -645,5 +646,48 @@ func TestExportAndForcedCompact(t *testing.T) {
 	}
 	if _, err := Export(ctx, f.client(), block, dest, true); err != nil {
 		t.Fatalf("export with --force: %v", err)
+	}
+}
+
+func TestWriteZeroesAboveHardLimitPublishesWithoutDeadlock(t *testing.T) {
+	oldSoft, oldHard := unpublishedSoftLimit, unpublishedHardLimit
+	unpublishedSoftLimit = 8 * pageSize
+	unpublishedHardLimit = 16 * pageSize
+	defer func() {
+		unpublishedSoftLimit = oldSoft
+		unpublishedHardLimit = oldHard
+	}()
+
+	const size = int64(1 << 20)
+	f := newFakeBlockPlatform(t, size)
+	f.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/obj") || strings.HasPrefix(r.URL.Path, "/upload") {
+			f.serveObjects(w, r)
+			return
+		}
+		f.handle(w, r)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := ForBox(ctx, f.client(), api.Block{
+		ID: "blk_test", Name: "data", Size: api.FormatBlockSize(size), FS: api.BlockFSExt4,
+	}, "w1", "t1")
+	if err != nil {
+		t.Fatalf("ForBox: %v", err)
+	}
+	defer w.Abort(context.Background())
+	w.StartMaintenance(ctx)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- w.WriteZeroesAt(0, 64*pageSize)
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("WriteZeroesAt: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("WriteZeroesAt deadlocked while waiting for room")
 	}
 }

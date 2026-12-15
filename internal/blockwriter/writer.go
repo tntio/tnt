@@ -1008,6 +1008,114 @@ func (w *Writer) waitForRoom() error {
 	}
 }
 
+// lockWritePage waits for unpublished room outside writeMu, then takes writeMu
+// and returns with it held for one page-sized write. Waiting while holding
+// writeMu deadlocks with Publish, which needs writeMu to rotate the layer.
+func (w *Writer) lockWritePage(page int64) error {
+	for {
+		w.mu.Lock()
+		if w.failed != nil {
+			err := w.failed
+			w.mu.Unlock()
+			return err
+		}
+		tracked := w.active != nil && (w.active.dirty[page] || w.active.zero[page])
+		full := !tracked && w.unpublished >= unpublishedHardLimit
+		w.mu.Unlock()
+		if full {
+			if err := w.waitForRoom(); err != nil {
+				return err
+			}
+			continue
+		}
+		w.writeMu.Lock()
+		w.mu.Lock()
+		if w.failed != nil {
+			err := w.failed
+			w.mu.Unlock()
+			w.writeMu.Unlock()
+			return err
+		}
+		tracked = w.active != nil && (w.active.dirty[page] || w.active.zero[page])
+		full = !tracked && w.unpublished >= unpublishedHardLimit
+		w.mu.Unlock()
+		if full {
+			w.writeMu.Unlock()
+			if err := w.waitForRoom(); err != nil {
+				return err
+			}
+			continue
+		}
+		return nil
+	}
+}
+
+// writePageLocked writes one page slice while holding writeMu, then releases it.
+func (w *Writer) writePageLocked(data []byte, page, pageOff int64) error {
+	defer w.writeMu.Unlock()
+	chunk := int64(len(data))
+	fullPage := pageOff == 0 && chunk == pageSize
+	var base []byte
+	if !fullPage {
+		base = make([]byte, pageSize)
+		// A page already written in this layer can be read directly.
+		w.mu.Lock()
+		isZero := w.active.zero[page]
+		isDirty := w.active.dirty[page]
+		if isDirty {
+			n, err := w.active.file.ReadAt(base, page*pageSize)
+			if err != nil && err != io.EOF {
+				w.mu.Unlock()
+				return err
+			}
+			for i := n; i < len(base); i++ {
+				base[i] = 0
+			}
+			w.mu.Unlock()
+		} else {
+			w.mu.Unlock()
+			if !isZero {
+				if err := w.readPage(page, base); err != nil {
+					return err
+				}
+			}
+		}
+		copy(base[pageOff:pageOff+chunk], data)
+	}
+	w.mu.Lock()
+	if w.failed != nil {
+		err := w.failed
+		w.mu.Unlock()
+		return err
+	}
+	if !w.active.dirty[page] {
+		if err := reserveFile(w.active.file, page*pageSize, pageSize); err != nil {
+			w.mu.Unlock()
+			return err
+		}
+	}
+	if !fullPage {
+		if _, err := w.active.file.WriteAt(base, page*pageSize); err != nil {
+			w.mu.Unlock()
+			return err
+		}
+	} else {
+		if _, err := w.active.file.WriteAt(data, page*pageSize); err != nil {
+			w.mu.Unlock()
+			return err
+		}
+	}
+	delete(w.active.zero, page)
+	w.active.dirty[page] = true
+	w.recountUnpublishedLocked()
+	unpublished := w.unpublished
+	w.mu.Unlock()
+	if unpublished >= unpublishedHardLimit/2 {
+		w.signalWake()
+	}
+	return nil
+}
+
 // WriteAt writes to the block's virtual disk, into the active write layer.
 func (w *Writer) WriteAt(p []byte, off int64) (int, error) {
 	if w.readOnly && !w.localWrites {
@@ -1022,8 +1130,6 @@ func (w *Writer) WriteAt(p []byte, off int64) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	w.writeMu.Lock()
-	defer w.writeMu.Unlock()
 
 	w.mu.Lock()
 	unpublished := w.unpublished
@@ -1049,78 +1155,90 @@ func (w *Writer) WriteAt(p []byte, off int64) (int, error) {
 		if int64(len(p)) < chunk {
 			chunk = int64(len(p))
 		}
-		w.mu.Lock()
-		tracked := w.active.dirty[page] || w.active.zero[page]
-		w.mu.Unlock()
-		if !tracked {
-			if err := w.waitForRoom(); err != nil {
-				return total, err
-			}
-		}
-		fullPage := pageOff == 0 && chunk == pageSize
-		var base []byte
-		if !fullPage {
-			base = make([]byte, pageSize)
-			// A page already written in this layer can be read directly.
-			w.mu.Lock()
-			isZero := w.active.zero[page]
-			isDirty := w.active.dirty[page]
-			if isDirty {
-				n, err := w.active.file.ReadAt(base, page*pageSize)
-				if err != nil && err != io.EOF {
-					w.mu.Unlock()
-					return total, err
-				}
-				for i := n; i < len(base); i++ {
-					base[i] = 0
-				}
-				w.mu.Unlock()
-			} else {
-				w.mu.Unlock()
-				if !isZero {
-					if err := w.readPage(page, base); err != nil {
-						return total, err
-					}
-				}
-			}
-			copy(base[pageOff:pageOff+chunk], p[:chunk])
-		}
-		w.mu.Lock()
-		if w.failed != nil {
-			err := w.failed
-			w.mu.Unlock()
+		if err := w.lockWritePage(page); err != nil {
 			return total, err
 		}
-		if !w.active.dirty[page] {
-			if err := reserveFile(w.active.file, page*pageSize, pageSize); err != nil {
-				w.mu.Unlock()
-				return total, err
-			}
-		}
-		if !fullPage {
-			if _, err := w.active.file.WriteAt(base, page*pageSize); err != nil {
-				w.mu.Unlock()
-				return total, err
-			}
-		} else {
-			if _, err := w.active.file.WriteAt(p[:chunk], page*pageSize); err != nil {
-				w.mu.Unlock()
-				return total, err
-			}
-		}
-		delete(w.active.zero, page)
-		w.active.dirty[page] = true
-		w.recountUnpublishedLocked()
-		unpublished := w.unpublished
-		w.mu.Unlock()
-		if unpublished >= unpublishedHardLimit/2 {
-			w.signalWake()
+		if err := w.writePageLocked(p[:chunk], page, pageOff); err != nil {
+			return total, err
 		}
 		total += int(chunk)
 		p = p[chunk:]
 		off += chunk
 	}
 	return total, nil
+}
+
+// zeroPageLocked zeroes one page slice while holding writeMu, then releases it.
+func (w *Writer) zeroPageLocked(page, pageOff, chunk int64) error {
+	defer w.writeMu.Unlock()
+	fullPage := pageOff == 0 && chunk == pageSize
+	if fullPage {
+		w.mu.Lock()
+		if w.failed != nil {
+			err := w.failed
+			w.mu.Unlock()
+			return err
+		}
+		delete(w.active.dirty, page)
+		w.active.zero[page] = true
+		w.recountUnpublishedLocked()
+		unpublished := w.unpublished
+		w.mu.Unlock()
+		if unpublished >= unpublishedHardLimit/2 {
+			w.signalWake()
+		}
+		return nil
+	}
+	base := make([]byte, pageSize)
+	w.mu.Lock()
+	isZero := w.active.zero[page]
+	isDirty := w.active.dirty[page]
+	if isDirty {
+		n, err := w.active.file.ReadAt(base, page*pageSize)
+		if err != nil && err != io.EOF {
+			w.mu.Unlock()
+			return err
+		}
+		for i := n; i < len(base); i++ {
+			base[i] = 0
+		}
+		w.mu.Unlock()
+	} else {
+		w.mu.Unlock()
+		if !isZero {
+			if err := w.readPage(page, base); err != nil {
+				return err
+			}
+		}
+	}
+	for i := int(pageOff); i < int(pageOff+chunk); i++ {
+		base[i] = 0
+	}
+	w.mu.Lock()
+	if w.failed != nil {
+		err := w.failed
+		w.mu.Unlock()
+		return err
+	}
+	if !w.active.dirty[page] {
+		if err := reserveFile(w.active.file, page*pageSize, pageSize); err != nil {
+			w.mu.Unlock()
+			return err
+		}
+	}
+	if _, err := w.active.file.WriteAt(base, page*pageSize); err != nil {
+		w.mu.Unlock()
+		return err
+	}
+	delete(w.active.zero, page)
+	w.active.dirty[page] = true
+	w.recountUnpublishedLocked()
+	unpublished := w.unpublished
+	w.mu.Unlock()
+	if unpublished >= unpublishedHardLimit/2 {
+		w.signalWake()
+	}
+	return nil
 }
 
 // WriteZeroesAt marks a range as zero without storing its bytes. Full pages
@@ -1136,9 +1254,6 @@ func (w *Writer) WriteZeroesAt(off, length int64) error {
 	if length == 0 {
 		return nil
 	}
-	w.writeMu.Lock()
-	defer w.writeMu.Unlock()
-	total := length
 	for lenLeft := length; lenLeft > 0; {
 		page := off / pageSize
 		pageOff := off % pageSize
@@ -1146,87 +1261,15 @@ func (w *Writer) WriteZeroesAt(off, length int64) error {
 		if lenLeft < chunk {
 			chunk = lenLeft
 		}
-		fullPage := pageOff == 0 && chunk == pageSize
-		w.mu.Lock()
-		tracked := w.active.dirty[page] || w.active.zero[page]
-		w.mu.Unlock()
-		if !tracked {
-			if err := w.waitForRoom(); err != nil {
-				return err
-			}
-		}
-		if fullPage {
-			w.mu.Lock()
-			if w.failed != nil {
-				err := w.failed
-				w.mu.Unlock()
-				return err
-			}
-			delete(w.active.dirty, page)
-			w.active.zero[page] = true
-			w.recountUnpublishedLocked()
-			unpublished := w.unpublished
-			w.mu.Unlock()
-			if unpublished >= unpublishedHardLimit/2 {
-				w.signalWake()
-			}
-			off += chunk
-			lenLeft -= chunk
-			continue
-		}
-		base := make([]byte, pageSize)
-		w.mu.Lock()
-		isZero := w.active.zero[page]
-		isDirty := w.active.dirty[page]
-		if isDirty {
-			n, err := w.active.file.ReadAt(base, page*pageSize)
-			if err != nil && err != io.EOF {
-				w.mu.Unlock()
-				return err
-			}
-			for i := n; i < len(base); i++ {
-				base[i] = 0
-			}
-			w.mu.Unlock()
-		} else {
-			w.mu.Unlock()
-			if !isZero {
-				if err := w.readPage(page, base); err != nil {
-					return err
-				}
-			}
-		}
-		for i := int(pageOff); i < int(pageOff+chunk); i++ {
-			base[i] = 0
-		}
-		w.mu.Lock()
-		if w.failed != nil {
-			err := w.failed
-			w.mu.Unlock()
+		if err := w.lockWritePage(page); err != nil {
 			return err
 		}
-		if !w.active.dirty[page] {
-			if err := reserveFile(w.active.file, page*pageSize, pageSize); err != nil {
-				w.mu.Unlock()
-				return err
-			}
-		}
-		if _, err := w.active.file.WriteAt(base, page*pageSize); err != nil {
-			w.mu.Unlock()
+		if err := w.zeroPageLocked(page, pageOff, chunk); err != nil {
 			return err
-		}
-		delete(w.active.zero, page)
-		w.active.dirty[page] = true
-		w.recountUnpublishedLocked()
-		unpublished := w.unpublished
-		w.mu.Unlock()
-		if unpublished >= unpublishedHardLimit/2 {
-			w.signalWake()
 		}
 		off += chunk
 		lenLeft -= chunk
 	}
-	_ = total
 	return nil
 }
 
