@@ -200,11 +200,6 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 		fmt.Fprintln(env.Stderr, "tnt fleet node: expected no arguments")
 		return ExitUsage
 	}
-	if g.endpoint == "" {
-		fmt.Fprintln(env.Stderr, "tnt fleet node: the node needs a platform endpoint — name the platform with `tnt project create <name> --endpoint <url>` or set TNT_BASE_URL")
-		return ExitUsage
-	}
-
 	// The node file says which fleet this machine serves, and where it
 	// keeps its boxes. It is read first, because it says where the
 	// boxes live — but a machine that has not joined a fleet is only

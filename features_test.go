@@ -2111,18 +2111,6 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
-		sc.Step(`^我用自动启动的平台执行 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
-			ctx, st := ensureState(ctx, t)
-			// No --endpoint: the command starts a platform server in its
-			// own process, the way a user would run it.
-			code := runCLIAuto(ctx, st, cmd)
-			st.mu.Lock()
-			st.exitCode = code
-			st.done = true
-			st.mu.Unlock()
-			return ctx, nil
-		})
-
 		sc.Step(`^我记下沙箱 (.*) 的 id$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 
@@ -3277,14 +3265,6 @@ func runCLIAs(ctx context.Context, st *scenarioState, cmd, apiURL string, gw *fa
 // when it starts; that must not land in the buffers the assertions read.
 func runCLINode(ctx context.Context, st *scenarioState, cmd string, apiURL string, gw *fakeGateway, gwTLS *tls.Config) int {
 	return runCLIWith(ctx, st, cmd, apiURL, gw, gwTLS, true, true)
-}
-
-// runCLIAuto runs one command without an endpoint.
-//
-// That is the default way to use tnt: the command starts a platform server
-// in its own process and talks to it over a loopback socket.
-func runCLIAuto(ctx context.Context, st *scenarioState, cmd string) int {
-	return runCLIWith(ctx, st, cmd, "", nil, nil, false, false)
 }
 
 // runCLIWith is the shared body of the two runners above.

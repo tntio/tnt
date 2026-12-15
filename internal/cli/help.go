@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"gitea.com/tnthub/tnt/internal/api"
 )
 
 // wantsHelp says whether the command line asks for help.
@@ -172,9 +174,10 @@ func writeHelpTopic(w io.Writer, key string, system bool) bool {
 		writeHelp(w, "tnt project create", "Create a project.", `  tnt project create <name> [--endpoint <url>]
 
 Flags:
-  --endpoint <url>      The platform to create the project on. Without it, a
-                        platform is started in this process. The address may
-                        be the host alone: the /api/v1 prefix is added.
+  --endpoint <url>      The platform to create the project on. Without it,
+                        the project uses the remembered platform, or the
+                        default platform (`+api.DefaultEndpoint+`). The address
+                        may be the host alone: the /api/v1 prefix is added.
 
 A project is a key pair. The private key is made here and never leaves;
 the platform keeps the public half. The endpoint is remembered with the

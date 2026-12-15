@@ -67,8 +67,8 @@ import (
 // APIPrefix is the path prefix the production endpoint lives under.
 const APIPrefix = "/api/v1"
 
-// LoopbackAddr is where the in-process server listens: a loopback address
-// with a port the operating system picks.
+// LoopbackAddr is a loopback listen address with a port the operating
+// system picks. Tests use it to start a platform server on a free port.
 const LoopbackAddr = "127.0.0.1:0"
 
 // How many events the platform answers with.
@@ -175,9 +175,9 @@ func (s *Server) pki() (*pki.Authority, error) {
 
 // NewLocalServer returns a server backed by the database at path.
 //
-// The client uses this to run the platform inside its own process, so the
-// command line always speaks HTTP without needing a server to be started
-// by hand.
+// It reads TNT_BLOCK_REPOSITORY from the environment so `tnt server` and
+// tests can configure the block repository the same way. The CLI client
+// never calls this: it always talks to a platform server over HTTP.
 func NewLocalServer(statePath string) *Server {
 	s := NewServer(store.NewStore(statePath))
 	// The server is the only component with the object-store address:

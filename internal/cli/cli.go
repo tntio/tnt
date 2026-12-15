@@ -18,7 +18,9 @@
 // The platform is not a global flag: it is remembered with the project,
 // and later commands talk to the platform that project belongs to.
 // `--endpoint` belongs to `tnt project create`, and $TNT_BASE_URL is the
-// unattended escape hatch.
+// unattended escape hatch. When none of those names a platform, the
+// command talks to api.DefaultEndpoint; if it cannot be reached, the
+// command fails.
 package cli
 
 import (
@@ -30,6 +32,7 @@ import (
 	"strings"
 	"time"
 
+	"gitea.com/tnthub/tnt/internal/api"
 	"gitea.com/tnthub/tnt/internal/gateway"
 	"gitea.com/tnthub/tnt/internal/platform"
 	"gitea.com/tnthub/tnt/internal/project"
@@ -50,11 +53,11 @@ const (
 
 // Env is the runtime environment of a command.
 type Env struct {
-	// Endpoint is the platform API base URL. Empty means the command
-	// starts a platform server in this process.
+	// Endpoint is the platform API base URL. Empty means use the
+	// project's remembered endpoint, then api.DefaultEndpoint.
 	Endpoint string
-	// Gateway is the gateway address. Empty means the command starts a
-	// gateway in this process.
+	// Gateway is the gateway address. Empty means use the address the
+	// platform names.
 	Gateway string
 	// Project names the local project a command speaks for. Empty means
 	// the current one.
@@ -73,8 +76,8 @@ type Env struct {
 	// NodePath is the local node file: which fleet this machine serves.
 	// Empty means the default, next to the project config.
 	NodePath string
-	// Dialer opens connections to the gateway. nil means the CLI picks
-	// one: the real gateway, or an in-process one.
+	// Dialer opens connections to the gateway. nil means the CLI dials
+	// the gateway the platform names.
 	Dialer *gateway.Dialer
 	// Sandbox is the sandbox a machine runs its boxes in. nil means the
 	// node makes its own.
@@ -91,8 +94,9 @@ type Env struct {
 
 // DefaultEnv returns an Env with the default settings.
 //
-// The endpoint and the gateway are empty on purpose: it means "start one
-// in this process". The real platform is reached by naming it.
+// The endpoint is empty on purpose: the command uses the project's
+// remembered endpoint, or the default platform. The gateway is empty
+// because the platform names it.
 func DefaultEnv() *Env {
 	return &Env{
 		Endpoint:  "",
@@ -120,15 +124,15 @@ func (env *Env) statePath() string {
 
 // globals holds the parsed global flags plus the remaining positional args.
 type globals struct {
-	// endpoint is the platform API base URL. Empty means the client starts
-	// a platform server in this process.
+	// endpoint is the platform API base URL. Run resolves it from the
+	// flag, environment, project, or default before dispatch.
 	endpoint string
 	// endpointSet records whether --endpoint was given. It belongs to
 	// `tnt project create`: after that, the endpoint comes with the
 	// project.
 	endpointSet bool
-	// gateway is the gateway address. Empty means the client starts a
-	// gateway in this process.
+	// gateway is the gateway address. Empty means use the address the
+	// platform names.
 	gateway string
 	// name is the public name `tnt box publish` asks for. Empty means
 	// the platform picks one.
@@ -520,9 +524,13 @@ func Run(ctx context.Context, args []string, env *Env) int {
 	// The platform is remembered with the project: a command does not
 	// repeat the endpoint that was given once. $TNT_BASE_URL and
 	// --endpoint are for running unattended, or for creating a project
-	// somewhere new.
+	// somewhere new. With nothing configured, use the default platform;
+	// there is no embedded platform to fall back to.
 	if g.endpoint == "" {
 		g.endpoint = g.rememberedEndpoint(env)
+	}
+	if g.endpoint == "" {
+		g.endpoint = api.DefaultEndpoint
 	}
 	g.endpoint = normalizeEndpoint(g.endpoint)
 
@@ -755,21 +763,12 @@ func credentialFor(env *Env, name string) (*project.Credential, error) {
 
 // savedEndpoint says which platform to remember with a project.
 //
-// A platform that the command started itself is not remembered: it is
-// gone when the command ends, and its address is of no use to the next
-// one. An address that was named — by the flag or by the environment —
-// is remembered, because that platform is still there tomorrow.
-//
-// What is remembered is where the platform is, not where its API lives:
-// the version prefix is put on again when the command talks to it.
+// Every command has an effective endpoint by the time it runs, whether
+// from a flag, the environment, another project, or the default. The
+// project remembers where that platform is, without the API prefix:
+// the prefix is the protocol's business, not the user's.
 func (g *globals) savedEndpoint() string {
-	if g.endpointSet {
-		return platformAddress(g.endpoint)
-	}
-	if v := strings.TrimSpace(os.Getenv("TNT_BASE_URL")); v != "" {
-		return platformAddress(v)
-	}
-	return ""
+	return platformAddress(g.endpoint)
 }
 
 // rememberedEndpoint says which platform the command talks to.

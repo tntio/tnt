@@ -31,36 +31,30 @@ git clone git@gitea.com:tnthub/tnt.git
 cd tnt && go build .
 ```
 
-## It runs offline — no network needed
+## It talks to a platform server
 
-The platform API does not exist yet: `https://tnthub.com/api/v1/` answers
-404 for every path. So **tnt runs against a platform server of its own** and
-behaves the way it is supposed to:
+The platform API lives at `https://tnthub.com/api/v1/` by default. `tnt`
+never starts a platform inside itself: every command goes to a platform
+endpoint — the one named with `tnt project create <name> --endpoint <url>`,
+the one in `$TNT_BASE_URL`, or the one remembered with the current project.
+When none names one, the client uses `https://tnthub.com/api/v1`; if that
+server cannot be reached, the command fails.
 
-```bash
-tnt box create demo         # makes a project if there is none, records a sandbox
-```
-
-Nothing leaves the machine. The client starts the platform inside its own
-process and talks to it over a loopback socket — real HTTP, real TLS, the
-same code path the production platform will take.
-
-**A tunnel is the exception**, because it takes three parties: the client
-asks the platform for a publish, the machine publishes the port to the
-gateway, and the client connects to the gateway. All three have to be
-running, so a tunnel is what you start once:
+For development, run the platform and gateway locally and point the project
+at the server:
 
 ```bash
 tnt server  --addr 127.0.0.1:8080 --gateway 127.0.0.1:8443
 tnt gateway --addr 127.0.0.1:8443
 tnt fleet connect --fleet pool && tnt fleet node   # the machine
 
+tnt project create web --endpoint http://127.0.0.1:8080
+tnt box create demo
 tnt box port-forward demo 8080:80                  # in another terminal
 ```
 
 **The client never opens the platform's database.** `state.db` belongs
-to the server; the client only knows the path so it can tell the server
-where to keep its data.
+to the server.
 
 ```
 internal/cli ──HTTP────▶ internal/platform ──▶ internal/store ──▶ state.db
@@ -70,8 +64,7 @@ internal/node ──WS─────▶ internal/platform (control channel)
 internal/cli  ────────▶ internal/service (long-running daemons)
 ```
 
-The rules mirror the platform's, so switching to the real API later does
-not change anything observable from the command line:
+The platform's rules are the same whether the server is local or remote:
 
 - A project is a key pair. The private key stays on the machine; the
   platform keeps the public half and checks every request against it.
@@ -120,8 +113,9 @@ tnt project create web --endpoint https://tnthub.com
 
 `--endpoint` picks the platform, and it is the **project's** flag: the
 address is remembered with the project, and later commands talk to the same
-platform without naming it again. Without it the client starts a platform of
-its own.
+platform without naming it again. Without it, the command uses the platform
+remembered with the current project, then the default endpoint
+(`https://tnthub.com`); if that server cannot be reached, the command fails.
 
 The address is the host: the `/api/v1` prefix is part of the protocol, and
 the client adds it. `https://tnthub.com/api/v1` works too.
@@ -329,10 +323,11 @@ grep req_db442f39f701c5fc /tmp/tnt-server.log   # the same line on the server
 The log goes to stderr so stdout stays clean for the banner — and for
 piping. `--quiet` turns it off.
 
-**It is the same database the client uses.** The server and the in-process
-platform are the same platform, so a box created through a running
-`tnt server` shows up in `tnt box list` and the other way round. The
-database is re-read on every request, so both sides stay in step.
+**The client talks to the server over HTTP.** A box created through a
+running `tnt server` shows up in `tnt box list` when the project points at
+that server (`--endpoint http://127.0.0.1:8080` or `$TNT_BASE_URL`); the
+client has no embedded platform and does not open the database itself. The
+database is re-read on every request, so the server and gateway stay in step.
 
 **It binds to the loopback address on purpose.** The server hands out
 projects to anyone who asks, so it should not be reachable from the outside
@@ -1563,14 +1558,9 @@ $ tnt fleet service start
 Service tnt-fleet started (pid=88169, log: /root/.config/tnt/services/tnt-fleet.log)
 ```
 
-The service needs a platform endpoint — it is a separate process, so it
-cannot start a platform inside itself and expect it to stay. Create a project
-first (the endpoint is remembered with it), or set `$TNT_BASE_URL`:
-
-```
-$ tnt fleet service install
-tnt fleet service install: the fleet node needs a platform endpoint — name the platform with `tnt project create <name> --endpoint <url>` or set TNT_BASE_URL
-```
+The service takes the platform endpoint from the current project (the
+endpoint is remembered with it) or from `$TNT_BASE_URL`; with neither it
+uses the default endpoint.
 
 ### Publishing a port to the public
 
@@ -2211,7 +2201,7 @@ lingua franca.
 
 | Flag | Meaning |
 |---|---|
-| `--endpoint <url>` | The platform to create the project on (`tnt project create` only; remembered afterwards). Empty: run a platform in this process |
+| `--endpoint <url>` | The platform to create the project on (`tnt project create` only; remembered afterwards). Empty: use the project's endpoint, then the default platform |
 | `--gateway <addr>` | Gateway address. Empty: use the address the platform names |
 | `--project <name>` | The local project to speak for, instead of the current one |
 | `--name <name>` | The public name `tnt box publish` asks for (one DNS label). Empty: the platform picks a random `pub-…` |
@@ -2240,9 +2230,9 @@ Flags of one command (`tnt box ssh` only):
 | `--env <NAME=VALUE>` | A variable for the session; may be given more than once |
 
 There is no `--local` / `--remote` switch any more: the client always talks
-to a server, and the flags say *which* one. Without an endpoint it starts the
-platform inside its own process; the gateway is always the one the platform
-names (or `--gateway`), never an in-process one.
+to a server, and the flags say *which* one. Without an endpoint it uses the
+platform remembered with the project, or the default platform; the gateway
+is always the one the platform names (or `--gateway`).
 
 Server flags (`tnt server` and `tnt gateway` only):
 
