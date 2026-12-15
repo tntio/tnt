@@ -15,7 +15,6 @@ CREATE TABLE blocks (
   box_id            TEXT REFERENCES boxes (id) ON DELETE SET NULL,
   state             TEXT NOT NULL DEFAULT 'detached'
     CHECK (state IN ('detached', 'attached')),
-  lineage_id        TEXT NOT NULL,
   head_manifest_key TEXT NOT NULL DEFAULT '',
   writer_id         TEXT NOT NULL DEFAULT '',
   ticket            TEXT NOT NULL DEFAULT '',
@@ -24,7 +23,6 @@ CREATE TABLE blocks (
   lease_epoch       INTEGER NOT NULL DEFAULT 0,
   -- The last writer that failed or was fenced out, for inspection.
   failed_writer_id  TEXT NOT NULL DEFAULT '',
-  failed_ticket     TEXT NOT NULL DEFAULT '',
   failed_at         TEXT,
   failed_reason     TEXT NOT NULL DEFAULT '',
   created_at        TEXT NOT NULL

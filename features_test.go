@@ -534,9 +534,9 @@ func seedRootfsBlock(st *scenarioState, projectID string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := db.Exec(`INSERT INTO blocks
 		(id, name, project_id, size_bytes, fs, public, parent_id, box_id, state,
-		 lineage_id, head_manifest_key, writer_id, ticket, lease_expires_at, created_at)
-		VALUES (?, 'rootfs', ?, 10737418240, 'ext4', 1, NULL, NULL, 'detached', ?, 'seed:rootfs', '', '', NULL, ?)`,
-		id, projectID, id, now); err != nil {
+		 head_manifest_key, writer_id, ticket, lease_expires_at, created_at)
+		VALUES (?, 'rootfs', ?, 10737418240, 'ext4', 1, NULL, NULL, 'detached', 'seed:rootfs', '', '', NULL, ?)`,
+		id, projectID, now); err != nil {
 		return fmt.Errorf("seed rootfs block: %v", err)
 	}
 	if _, err := db.Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, json, size, sha256, created_at) VALUES ('seed:rootfs', ?, ?, ?, '', ?)`,

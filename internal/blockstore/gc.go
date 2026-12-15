@@ -450,15 +450,15 @@ func (s *SQLite) RecoverStoreState(ctx context.Context, epoch string, now time.T
 	}
 	upRows.Close()
 
-	stRows, err := tx.QueryContext(ctx, `SELECT id, writer_id, ticket FROM blocks WHERE writer_id != ''`)
+	stRows, err := tx.QueryContext(ctx, `SELECT id, writer_id FROM blocks WHERE writer_id != ''`)
 	if err != nil {
 		return GlobalRecoverResult{}, err
 	}
-	type active struct{ id, writer, ticket string }
+	type active struct{ id, writer string }
 	var writers []active
 	for stRows.Next() {
 		var a active
-		if err := stRows.Scan(&a.id, &a.writer, &a.ticket); err != nil {
+		if err := stRows.Scan(&a.id, &a.writer); err != nil {
 			stRows.Close()
 			return GlobalRecoverResult{}, err
 		}
@@ -473,8 +473,8 @@ func (s *SQLite) RecoverStoreState(ctx context.Context, epoch string, now time.T
 	for _, a := range writers {
 		if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '',
 			lease_expires_at = NULL, lease_epoch = lease_epoch + 1,
-			failed_writer_id = ?, failed_ticket = ?, failed_at = ?, failed_reason = 'global recovery'
-			WHERE id = ?`, api.BlockStateDetached, a.writer, a.ticket, nowText, a.id); err != nil {
+			failed_writer_id = ?, failed_at = ?, failed_reason = 'global recovery'
+			WHERE id = ?`, api.BlockStateDetached, a.writer, nowText, a.id); err != nil {
 			return GlobalRecoverResult{}, err
 		}
 	}

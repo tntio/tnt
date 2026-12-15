@@ -24,14 +24,12 @@ type Block struct {
 	BoxID           string
 	BoxName         string
 	State           string
-	LineageID       string
 	HeadManifestKey string
 	WriterID        string
 	Ticket          string
 	LeaseExpiresAt  string
 	LeaseEpoch      int64
 	FailedWriterID  string
-	FailedTicket    string
 	FailedAt        string
 	FailedReason    string
 	CreatedAt       string

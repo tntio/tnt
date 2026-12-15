@@ -65,9 +65,9 @@ func (s *SQLite) DB() *sql.DB { return s.db }
 
 const blockColumns = `bl.id, bl.name, bl.project_id, bl.size_bytes, bl.fs, bl.public,
 	COALESCE(bl.parent_id, ''), COALESCE(bl.box_id, ''), COALESCE(bx.name, ''),
-	bl.state, bl.lineage_id, bl.head_manifest_key, bl.writer_id, bl.ticket,
+	bl.state, bl.head_manifest_key, bl.writer_id, bl.ticket,
 	COALESCE(bl.lease_expires_at, ''), bl.lease_epoch, bl.failed_writer_id,
-	bl.failed_ticket, COALESCE(bl.failed_at, ''), bl.failed_reason, bl.created_at`
+	COALESCE(bl.failed_at, ''), bl.failed_reason, bl.created_at`
 
 const blockFrom = ` FROM blocks bl LEFT JOIN boxes bx ON bx.id = bl.box_id`
 
@@ -79,9 +79,9 @@ func scanBlock(row rowScanner) (Block, error) {
 	var b Block
 	var public int
 	err := row.Scan(&b.ID, &b.Name, &b.ProjectID, &b.SizeBytes, &b.FS, &public,
-		&b.ParentID, &b.BoxID, &b.BoxName, &b.State, &b.LineageID,
+		&b.ParentID, &b.BoxID, &b.BoxName, &b.State,
 		&b.HeadManifestKey, &b.WriterID, &b.Ticket, &b.LeaseExpiresAt,
-		&b.LeaseEpoch, &b.FailedWriterID, &b.FailedTicket, &b.FailedAt,
+		&b.LeaseEpoch, &b.FailedWriterID, &b.FailedAt,
 		&b.FailedReason, &b.CreatedAt)
 	if err != nil {
 		return Block{}, err
@@ -141,7 +141,7 @@ func (s *SQLite) expireTx(tx *sql.Tx, now time.Time) error {
 		}
 		if _, err := tx.Exec(`UPDATE blocks SET state = ?, writer_id = '', ticket = '',
 			lease_expires_at = NULL, lease_epoch = lease_epoch + 1,
-			failed_writer_id = writer_id, failed_ticket = ticket,
+			failed_writer_id = writer_id,
 			failed_at = ?, failed_reason = 'lease expired'
 			WHERE id = ? AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?`,
 			api.BlockStateDetached, cutoff, l.id, cutoff); err != nil {
@@ -201,9 +201,9 @@ func (s *SQLite) Create(ctx context.Context, projectID, name string, sizeBytes i
 	now := stamp(time.Now())
 	_, err = s.db.ExecContext(ctx, `INSERT INTO blocks
 		(id, name, project_id, size_bytes, fs, public, parent_id, box_id, state,
-		 lineage_id, head_manifest_key, writer_id, ticket, lease_expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, '', '', '', NULL, ?)`,
-		id, name, projectID, sizeBytes, fs, api.BlockStateDetached, id, now)
+		 head_manifest_key, writer_id, ticket, lease_expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, 0, NULL, NULL, ?, '', '', '', NULL, ?)`,
+		id, name, projectID, sizeBytes, fs, api.BlockStateDetached, now)
 	if err != nil {
 		return Block{}, fmt.Errorf("create block: %w", err)
 	}
@@ -351,10 +351,10 @@ func (s *SQLite) Fork(ctx context.Context, projectID, parentID, name string) (Bl
 	now := stamp(time.Now())
 	_, err = tx.ExecContext(ctx, `INSERT INTO blocks
 		(id, name, project_id, size_bytes, fs, public, parent_id, box_id, state,
-		 lineage_id, head_manifest_key, writer_id, ticket, lease_expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, '', '', NULL, ?)`,
+		 head_manifest_key, writer_id, ticket, lease_expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, '', '', NULL, ?)`,
 		id, name, projectID, parent.SizeBytes, parent.FS, parent.ID,
-		api.BlockStateDetached, parent.LineageID, parent.HeadManifestKey, now)
+		api.BlockStateDetached, parent.HeadManifestKey, now)
 	if err != nil {
 		return Block{}, fmt.Errorf("fork block: %w", err)
 	}
@@ -519,7 +519,7 @@ func (s *SQLite) Claim(ctx context.Context, projectID string, id, writer string)
 		return api.BlockLease{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = ?, ticket = ?, lease_expires_at = ?,
-		lease_epoch = lease_epoch + 1, failed_writer_id = '', failed_ticket = '', failed_at = NULL, failed_reason = ''
+		lease_epoch = lease_epoch + 1, failed_writer_id = '', failed_at = NULL, failed_reason = ''
 		WHERE id = ?`,
 		api.BlockStateAttached, writer, ticket, expires, id); err != nil {
 		return api.BlockLease{}, err
@@ -565,7 +565,7 @@ func (s *SQLite) ClaimForBox(ctx context.Context, boxID, writer string) (Block, 
 		return Block{}, "", err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = ?, ticket = ?, lease_expires_at = ?,
-		lease_epoch = lease_epoch + 1, failed_writer_id = '', failed_ticket = '', failed_at = NULL, failed_reason = ''
+		lease_epoch = lease_epoch + 1, failed_writer_id = '', failed_at = NULL, failed_reason = ''
 		WHERE id = ?`,
 		api.BlockStateAttached, writer, ticket, expires, b.ID); err != nil {
 		return Block{}, "", err
@@ -1037,8 +1037,8 @@ func (s *SQLite) clearLease(ctx context.Context, id, writer, ticket string, fail
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '',
 			lease_expires_at = NULL, lease_epoch = lease_epoch + 1,
-			failed_writer_id = ?, failed_ticket = ?, failed_at = ?, failed_reason = ? WHERE id = ?`,
-			api.BlockStateDetached, writer, ticket, stamp(time.Now()), reason, id); err != nil {
+			failed_writer_id = ?, failed_at = ?, failed_reason = ? WHERE id = ?`,
+			api.BlockStateDetached, writer, stamp(time.Now()), reason, id); err != nil {
 			return err
 		}
 	} else {
@@ -1084,8 +1084,8 @@ func (s *SQLite) Recover(ctx context.Context, id string, force bool) (RecoverRes
 		reason = "lease expired"
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '', lease_expires_at = NULL,
-		lease_epoch = lease_epoch + 1, failed_writer_id = ?, failed_ticket = ?, failed_at = ?, failed_reason = ? WHERE id = ?`,
-		api.BlockStateDetached, b.WriterID, b.Ticket, stamp(time.Now()), reason, id); err != nil {
+		lease_epoch = lease_epoch + 1, failed_writer_id = ?, failed_at = ?, failed_reason = ? WHERE id = ?`,
+		api.BlockStateDetached, b.WriterID, stamp(time.Now()), reason, id); err != nil {
 		return RecoverResult{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1440,7 +1440,7 @@ func (s *SQLite) SweepExpired(ctx context.Context, now time.Time) (int, error) {
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '', lease_expires_at = NULL,
-			lease_epoch = lease_epoch + 1, failed_writer_id = writer_id, failed_ticket = ticket,
+			lease_epoch = lease_epoch + 1, failed_writer_id = writer_id,
 			failed_at = ?, failed_reason = 'lease expired' WHERE id = ?`,
 			api.BlockStateDetached, cutoff, e.id); err != nil {
 			return 0, err
