@@ -371,8 +371,19 @@ func socketPathFor(mountpoint string) string {
 	return filepath.Join(mountRegistryDir, hex.EncodeToString(sum[:12])+".sock")
 }
 
+// MountLogPath returns the log file of the background mount daemon for a
+// mountpoint.
+func MountLogPath(mountpoint string) string {
+	abs, err := filepath.Abs(mountpoint)
+	if err != nil {
+		abs = mountpoint
+	}
+	return socketPathFor(abs) + ".log"
+}
+
 // Mount mounts a block on this machine and stays until ctx is cancelled
-// or `tnt block umount` asks it to stop.
+// or `tnt block umount` asks it to stop. The CLI runs this in a detached
+// daemon process; the command that started it returns once the mount is up.
 func Mount(ctx context.Context, client *api.Client, block api.Block, mountpoint string, out io.Writer) error {
 	if err := CheckHost(); err != nil {
 		return err
@@ -477,7 +488,7 @@ func Mount(ctx context.Context, client *api.Client, block api.Block, mountpoint 
 	return firstErr
 }
 
-// Umount asks the foreground mount process of a mountpoint to unmount
+// Umount asks the background mount daemon of a mountpoint to unmount
 // and finish its final checkpoint.
 func Umount(ctx context.Context, mountpoint string) error {
 	if err := CheckHost(); err != nil {

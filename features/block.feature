@@ -55,8 +55,9 @@
 #
 # 本机挂载（Linux，root）：tnt 客户端自己当写者——向平台认领写者租约，拿
 # 版本和签名 URL，自己读写对象存储——把内核的 NBD 设备接到块上，再把块的
-# 文件系统（ext4 或 xfs）挂进目录树。命令在前台跑，跟 port-forward 一样；
-# Ctrl-C 或另一个终端里的 umount 都是卸载 + 最后一次发布 + 释放。
+# 文件系统（ext4 或 xfs）挂进目录树。mount 命令起一个后台 daemon（跟
+# juicefs mount 一样），等挂载完成后返回；umount 让 daemon 卸载 + 最后一次
+# 发布 + 释放。
 功能: 块
   作为 tnt 的使用者
   我要创建、fork 和管理块，把它挂成沙箱的根目录，也能把它挂到自己的 Linux 电脑上
@@ -477,8 +478,8 @@
   # 存储（客户端直连平台签过名的 URL，不经过节点）。这些场景带着
   # @linux-root，默认不跑，在能挂的机器上开 TNT_TAG=@linux-root 跑。
   #
-  # 挂载在前台跑（跟 port-forward 一样）；umount 从另一个终端进来。两边
-  # 都是：卸载文件系统、等最后一次发布落定、释放写者、块回到 detached。
+  # 挂载由后台 daemon 保持；umount 让 daemon 卸载文件系统、等最后一次发布
+  # 落定、释放写者、块回到 detached。
   @linux-root
   场景: 把块挂到本机
     假如 我有一个 project
@@ -607,14 +608,18 @@
     当 我停止它
 
   @linux-root
-  场景: Ctrl-C 把块卸载并收口
+  场景: 挂载命令返回后 daemon 在后台保持挂载
     假如 我有一个 project
     并且 我执行 "tnt block create data --size 1G"
-    当 我启动 "tnt block mount data <dir>/mnt"
+    当 我执行 "tnt block mount data <dir>/mnt"
+    那么 退出码应该是 0
     并且 输出应该包含 Mounted data at
     并且 块 data 的状态应该是 attached
-    当 我停止它
-    那么 块 data 的状态应该是 detached
+    当 我清空输出
+    并且 我执行 "tnt block umount <dir>/mnt"
+    那么 退出码应该是 0
+    并且 输出应该包含 Unmounted
+    并且 块 data 的状态应该是 detached
 
   @linux-root
   场景: 没挂块的目录 umount 会报错

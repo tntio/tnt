@@ -10,10 +10,10 @@ import (
 
 // blockMount mounts a block on this Linux machine.
 //
-// The command stays in the foreground like port-forward: the client is
-// the block's writer, the kernel NBD device carries the disk, and the
-// filesystem is mounted at the mountpoint until Ctrl-C or `tnt block
-// umount` from another terminal.
+// The command starts a detached mount daemon, waits until the disk is
+// formatted and mounted, prints where it was mounted, and returns. The
+// daemon keeps serving the kernel NBD device and publishing checkpoints
+// until `tnt block umount` stops it.
 func blockMount(ctx context.Context, g *globals, args []string, env *Env) int {
 	if !rejectBlockCommon(env, "tnt block mount", g) {
 		return ExitUsage
@@ -37,14 +37,14 @@ func blockMount(ctx context.Context, g *globals, args []string, env *Env) int {
 		reportAPIError(env, "tnt block mount", err)
 		return ExitError
 	}
-	if err := blockwriter.Mount(ctx, conn.client, block, args[1], env.Stdout); err != nil {
+	if err := startBlockMountDaemon(ctx, conn, block, args[1], env); err != nil {
 		reportAPIError(env, "tnt block mount", err)
 		return ExitError
 	}
 	return ExitOK
 }
 
-// blockUmount asks the foreground mount process of a mountpoint to
+// blockUmount asks the background mount daemon of a mountpoint to
 // unmount the block, publish its final checkpoint and release the writer.
 func blockUmount(ctx context.Context, g *globals, args []string, env *Env) int {
 	if !rejectBlockCommon(env, "tnt block umount", g) {

@@ -349,8 +349,10 @@ command is for the system project only.`)
 	case "block mount":
 		writeHelp(w, "tnt block mount", "Mount a block on this Linux machine.", `  tnt block mount <block> <mountpoint>
 
-The command runs in the foreground as the block's writer. Ctrl-C unmounts
-the filesystem, publishes the final checkpoint and releases the block.`)
+The command starts a background daemon, waits until the filesystem is
+mounted, then returns. The daemon stays as the block's writer until
+tnt block umount unmounts it, publishes the final checkpoint and releases
+the block.`)
 	case "block umount":
 		writeHelp(w, "tnt block umount", "Unmount a block mounted by tnt.", `  tnt block umount <mountpoint>`)
 	case "fleet":

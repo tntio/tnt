@@ -384,11 +384,10 @@ tnt block delete <block>           Delete a block (not while bound or attached).
 tnt block public <block>           Make one of the system project's blocks
                                     public (forkable by every project).
 tnt block mount <block> <dir>      Mount a block at <dir> on Linux as root.
-                                    Runs in the foreground like port-forward;
-                                    Ctrl-C unmounts, publishes the final
-                                    checkpoint and releases the writer.
-tnt block umount <dir>             Ask a foreground mount to unmount and
-                                    finish its final checkpoint.
+                                    Starts a background daemon and returns
+                                    once the filesystem is mounted.
+tnt block umount <dir>             Stop the mount daemon, unmount, and finish
+                                    its final checkpoint.
 tnt fleet create <name>            Create a fleet. --idle-minutes <n> says
                                     how long its boxes may sit idle;
                                     --cpus and --memory-mib say how big
@@ -570,8 +569,8 @@ credentials. Clients and nodes never open the database or hold long-lived S3
 keys: the platform signs short-lived upload/download URLs, and the writer on
 the machine with the disk reads and writes packs straight to the object store.
 Checkpoints publish immutable pack and manifest objects every 10 seconds when
-64 MiB is dirty or after a minute; `tnt block umount`, a box stop and Ctrl-C
-finish a final checkpoint before releasing the writer.
+64 MiB is dirty or after a minute; `tnt block umount` and a box stop finish a
+final checkpoint before releasing the writer.
 
 Start the server with a block repository:
 
@@ -604,9 +603,10 @@ Unmounted
 ```
 
 Local mounting needs Linux as root with the kernel NBD module and the
-filesystem tools (`mkfs.ext4` / `mkfs.xfs`). The command stays in the
-foreground until Ctrl-C or `tnt block umount`; both unmount, publish the final
-checkpoint and release the writer.
+filesystem tools (`mkfs.ext4` / `mkfs.xfs`). `tnt block mount` starts a
+background daemon and returns once the filesystem is mounted, like
+`juicefs mount`; `tnt block umount` stops the daemon, unmounts, publishes the
+final checkpoint and releases the writer.
 
 ## Fleets
 
