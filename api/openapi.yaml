@@ -2442,9 +2442,6 @@ components:
           type: integer
         sha256:
           type: string
-        owner:
-          type: string
-          description: The block that produced this pack object.
         url:
           type: string
 
@@ -2687,7 +2684,7 @@ components:
 
     BlockInspect:
       type: object
-      required: [block, packs, zero_extents, staged, old_manifests, readers]
+      required: [block, packs, zero_extents, staged, readers]
       properties:
         block:
           $ref: "#/components/schemas/Block"
@@ -2716,8 +2713,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/BlockStagedInfo"
-        old_manifests:
-          type: integer
         lease_epoch:
           type: integer
         failed_writer:

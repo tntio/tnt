@@ -185,11 +185,10 @@ type Writer struct {
 	head        string
 	lease       api.BlockLease
 
-	mu          sync.Mutex
-	manifest    *api.BlockManifest
-	objectURLs  map[string]string
-	objectSize  map[string]int64
-	objectOwner map[string]string
+	mu         sync.Mutex
+	manifest   *api.BlockManifest
+	objectURLs map[string]string
+	objectSize map[string]int64
 	// verified records extent checksums already checked. Packs are immutable,
 	// so one check is good for the rest of the writer's life.
 	verified map[string]bool
@@ -280,7 +279,7 @@ func newReadWriter(ctx context.Context, client *api.Client, block api.Block, loc
 	w := &Writer{
 		client: client, block: block, size: size, fs: block.FS,
 		readOnly: true, localWrites: localWrites, active: active,
-		objectURLs: map[string]string{}, objectSize: map[string]int64{}, objectOwner: map[string]string{},
+		objectURLs: map[string]string{}, objectSize: map[string]int64{},
 		verified: map[string]bool{}, durableCh: make(chan struct{}),
 		stop: make(chan struct{}), wake: make(chan struct{}, 1),
 		rangeCache: newRangeCache(rangeCacheSlots),
@@ -313,7 +312,7 @@ func newWriter(ctx context.Context, client *api.Client, block api.Block, writer,
 	w := &Writer{
 		client: client, block: block, size: size, fs: block.FS,
 		writer: writer, ticket: ticket,
-		objectURLs: map[string]string{}, objectSize: map[string]int64{}, objectOwner: map[string]string{},
+		objectURLs: map[string]string{}, objectSize: map[string]int64{},
 		verified:    map[string]bool{},
 		active:      active,
 		lastPublish: time.Now(),
@@ -360,10 +359,9 @@ func (w *Writer) openState(ctx context.Context) (*api.BlockOpen, error) {
 	return open, nil
 }
 
-func (w *Writer) urlsFromOpen(open *api.BlockOpen) (map[string]string, map[string]int64, map[string]string) {
+func (w *Writer) urlsFromOpen(open *api.BlockOpen) (map[string]string, map[string]int64) {
 	urls := map[string]string{}
 	sizes := map[string]int64{}
-	owners := map[string]string{}
 	if open.Head != "" {
 		if open.ManifestURL != "" {
 			urls[open.Head] = open.ManifestURL
@@ -375,11 +373,8 @@ func (w *Writer) urlsFromOpen(open *api.BlockOpen) (map[string]string, map[strin
 			urls[o.Key] = o.URL
 		}
 		sizes[o.Key] = o.Size
-		if o.Owner != "" {
-			owners[o.Key] = o.Owner
-		}
 	}
-	return urls, sizes, owners
+	return urls, sizes
 }
 
 func mustMarshalManifest(m *api.BlockManifest) []byte {
@@ -390,38 +385,33 @@ func mustMarshalManifest(m *api.BlockManifest) []byte {
 	return raw
 }
 
-func snapshotObjects(snap *api.BlockSnapshot) (map[string]string, map[string]int64, map[string]string) {
+func snapshotObjects(snap *api.BlockSnapshot) (map[string]string, map[string]int64) {
 	urls := map[string]string{}
 	sizes := map[string]int64{}
-	owners := map[string]string{}
 	if snap == nil {
-		return urls, sizes, owners
+		return urls, sizes
 	}
 	for _, o := range snap.Objects {
 		if o.URL != "" {
 			urls[o.Key] = o.URL
 		}
 		sizes[o.Key] = o.Size
-		if o.Owner != "" {
-			owners[o.Key] = o.Owner
-		}
 	}
-	return urls, sizes, owners
+	return urls, sizes
 }
 
 func (w *Writer) applySnapshot(snap *api.BlockSnapshot) {
-	urls, sizes, owners := snapshotObjects(snap)
+	urls, sizes := snapshotObjects(snap)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.head = snap.Head
 	w.manifest = snap.Manifest
 	w.objectURLs = urls
 	w.objectSize = sizes
-	w.objectOwner = owners
 }
 
 func (w *Writer) applyOpen(open *api.BlockOpen) {
-	urls, sizes, owners := w.urlsFromOpen(open)
+	urls, sizes := w.urlsFromOpen(open)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lease = open.BlockLease
@@ -430,7 +420,6 @@ func (w *Writer) applyOpen(open *api.BlockOpen) {
 	w.manifest = open.Manifest
 	w.objectURLs = urls
 	w.objectSize = sizes
-	w.objectOwner = owners
 }
 
 func (w *Writer) setFailedLocked(err error) {
@@ -560,7 +549,7 @@ func (w *Writer) Refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	urls, sizes, owners := w.urlsFromOpen(open)
+	urls, sizes := w.urlsFromOpen(open)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lease = open.BlockLease
@@ -568,7 +557,6 @@ func (w *Writer) Refresh(ctx context.Context) error {
 	w.manifest = open.Manifest
 	w.objectURLs = urls
 	w.objectSize = sizes
-	w.objectOwner = owners
 	return nil
 }
 
@@ -584,16 +572,13 @@ func (w *Writer) refreshURLs(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		urls, sizes, owners := snapshotObjects(snap)
+		urls, sizes := snapshotObjects(snap)
 		w.mu.Lock()
 		for k, v := range urls {
 			w.objectURLs[k] = v
 		}
 		for k, v := range sizes {
 			w.objectSize[k] = v
-		}
-		for k, v := range owners {
-			w.objectOwner[k] = v
 		}
 		w.mu.Unlock()
 		return nil
@@ -602,16 +587,13 @@ func (w *Writer) refreshURLs(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	urls, sizes, owners := w.urlsFromOpen(open)
+	urls, sizes := w.urlsFromOpen(open)
 	w.mu.Lock()
 	for k, v := range urls {
 		w.objectURLs[k] = v
 	}
 	for k, v := range sizes {
 		w.objectSize[k] = v
-	}
-	for k, v := range owners {
-		w.objectOwner[k] = v
 	}
 	w.mu.Unlock()
 	return nil
@@ -1414,7 +1396,6 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 	w.objectSize[manifestKey] = int64(len(manifestJSON))
 	if packSize > 0 {
 		w.objectSize[packKey] = packSize
-		w.objectOwner[packKey] = w.block.ID
 	}
 	w.lastPublish = time.Now()
 	frozen.close()

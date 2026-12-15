@@ -79,7 +79,7 @@ func (f *fakeBlockPlatform) handle(w http.ResponseWriter, r *http.Request) {
 			open.ManifestURL = f.server.URL + "/obj?key=" + url.QueryEscape(f.head)
 			for key := range manifestPacks(f.manifests[f.head]) {
 				open.Objects = append(open.Objects, api.BlockObject{
-					Key: key, Size: int64(len(f.objects[key])), Owner: f.owners[key],
+					Key: key, Size: int64(len(f.objects[key])),
 					URL: f.server.URL + "/obj?key=" + url.QueryEscape(key),
 				})
 			}
@@ -203,7 +203,7 @@ func (f *fakeBlockPlatform) snapshotLocked(readerID string) api.BlockSnapshot {
 		snap.ManifestURL = f.server.URL + "/obj?key=" + url.QueryEscape(f.head)
 		for key := range manifestPacks(f.manifests[f.head]) {
 			snap.Objects = append(snap.Objects, api.BlockObject{
-				Key: key, Size: int64(len(f.objects[key])), Owner: f.owners[key],
+				Key: key, Size: int64(len(f.objects[key])),
 				URL: f.server.URL + "/obj?key=" + url.QueryEscape(key),
 			})
 		}

@@ -37,14 +37,13 @@ type Block struct {
 
 // StagedObject is an object a writer staged for upload.
 type StagedObject struct {
-	Key          string
-	Size         int64
-	SHA256       string
-	Kind         string
-	Mode         string
-	UploadID     string
-	PartSize     int64
-	OwnerBlockID string
+	Key      string
+	Size     int64
+	SHA256   string
+	Kind     string
+	Mode     string
+	UploadID string
+	PartSize int64
 }
 
 // Opened is what the writer receives when it opens a block.
@@ -69,15 +68,14 @@ type Snapshot struct {
 
 // Inspect is the metadata summary of one block.
 type Inspect struct {
-	Block        Block
-	Manifest     *api.BlockManifest
-	Size         int64
-	SHA256       string
-	Packs        []api.BlockPackInfo
-	ZeroExtents  int
-	Staged       []api.BlockStagedInfo
-	OldManifests int
-	Readers      int
+	Block       Block
+	Manifest    *api.BlockManifest
+	Size        int64
+	SHA256      string
+	Packs       []api.BlockPackInfo
+	ZeroExtents int
+	Staged      []api.BlockStagedInfo
+	Readers     int
 }
 
 // Reader is a read-only pin on a published head.
@@ -156,7 +154,6 @@ type Metadata interface {
 	SweepExpired(ctx context.Context, now time.Time) (int, error)
 	LiveObjectKeys(ctx context.Context) (map[string]bool, error)
 	AllBlocks(ctx context.Context) ([]Block, error)
-	PruneManifests(ctx context.Context) (int64, error)
 
 	RecordGCScan(ctx context.Context, present, live map[string]bool, now time.Time) error
 	ClaimGCDue(ctx context.Context, cutoff, now time.Time, limit int) ([]GCObject, error)
