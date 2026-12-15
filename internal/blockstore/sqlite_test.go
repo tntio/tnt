@@ -540,3 +540,51 @@ func TestFailRecordsWriterAndLeaseEpochAdvances(t *testing.T) {
 		t.Fatalf("claim did not clear failed writer: %+v", got)
 	}
 }
+
+func TestManifestChunksStayBoundedAndRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	bs, projectID := openTestStore(t)
+	const size = int64(2 << 20)
+	b, err := bs.Create(ctx, projectID, "chunked", size, api.BlockFSExt4)
+	if err != nil {
+		t.Fatalf("create block: %v", err)
+	}
+	lease, err := bs.Claim(ctx, projectID, b.ID, "client_test")
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	packKey := "blocks/" + lease.Ticket + "/p1.pack"
+	packData := make([]byte, size)
+	for i := range packData {
+		packData[i] = byte(i)
+	}
+	extents := make([]api.BlockExtent, 0, size/api.BlockExtentSize)
+	for off := int64(0); off < size; off += api.BlockExtentSize {
+		data := packData[off : off+api.BlockExtentSize]
+		extents = append(extents, api.BlockExtent{
+			Start: off, Length: api.BlockExtentSize, Pack: packKey, Offset: off, SHA256: sum(data),
+		})
+	}
+	manifestKey, raw, sha := stageVersion(t, bs, b.ID, lease.Writer, lease.Ticket, "m1", size, extents, map[string][]byte{packKey: packData})
+	staged, err := bs.Staged(ctx, b.ID, lease.Ticket)
+	if err != nil {
+		t.Fatalf("staged: %v", err)
+	}
+	if _, err := bs.Commit(ctx, b.ID, lease.Writer, lease.Ticket, "", manifestKey, int64(len(raw)), sha, raw, staged); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	var chunks, maxChunk int
+	if err := bs.DB().QueryRow(`SELECT COUNT(*), COALESCE(MAX(LENGTH(data)), 0) FROM block_manifest_chunks WHERE manifest_key = ?`, manifestKey).Scan(&chunks, &maxChunk); err != nil {
+		t.Fatalf("manifest chunks: %v", err)
+	}
+	if chunks < 2 || maxChunk > 48<<10 {
+		t.Fatalf("manifest chunks = %d, max size = %d; want multiple chunks <= 48 KiB", chunks, maxChunk)
+	}
+	snap, err := bs.Snapshot(ctx, b.ID)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if snap.Manifest == nil || len(snap.Manifest.Extents) != len(extents) || snap.Size != int64(len(raw)) {
+		t.Fatalf("snapshot after chunked manifest = %+v", snap)
+	}
+}

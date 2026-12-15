@@ -539,9 +539,13 @@ func seedRootfsBlock(st *scenarioState, projectID string) error {
 		id, projectID, now); err != nil {
 		return fmt.Errorf("seed rootfs block: %v", err)
 	}
-	if _, err := db.Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, json, size, sha256, created_at) VALUES ('seed:rootfs', ?, ?, ?, '', ?)`,
-		id, manifest, len(manifest), now); err != nil {
+	if _, err := db.Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, size, sha256, created_at) VALUES ('seed:rootfs', ?, ?, '', ?)`,
+		id, len(manifest), now); err != nil {
 		return fmt.Errorf("seed rootfs manifest: %v", err)
+	}
+	if _, err := db.Exec(`INSERT OR IGNORE INTO block_manifest_chunks (manifest_key, chunk_index, data) VALUES ('seed:rootfs', 0, ?)`,
+		[]byte(manifest)); err != nil {
+		return fmt.Errorf("seed rootfs manifest chunk: %v", err)
 	}
 	return nil
 }

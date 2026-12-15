@@ -26,10 +26,15 @@ const blockPragmas = "_pragma=busy_timeout(5000)" +
 	"&_pragma=foreign_keys(1)" +
 	"&_pragma=synchronous(NORMAL)"
 
+// Manifest JSON is stored in chunks so one database row stays well below
+// common row-size limits. The byte cap also keeps a commit transaction
+// comfortably below common transaction-size limits.
+const manifestChunkSize = 48 << 10
+
 // Package variables so tests can exercise the limits with small manifests.
 var (
 	maxManifestExtents = 4 << 20
-	maxManifestBytes   = 256 << 20
+	maxManifestBytes   = 64 << 20
 )
 
 // SQLite is the SQLite implementation of Metadata.
@@ -583,17 +588,16 @@ func (s *SQLite) Open(ctx context.Context, id, writer, ticket string) (Opened, e
 	if b.HeadManifestKey == "" {
 		return opened, tx.Commit()
 	}
-	var raw, sha string
-	var size int64
-	if err := tx.QueryRowContext(ctx, `SELECT json, size, sha256 FROM block_manifests WHERE key = ?`, b.HeadManifestKey).Scan(&raw, &size, &sha); err != nil {
+	raw, size, sha, err := loadManifestRawTx(ctx, tx, b.HeadManifestKey)
+	if err != nil {
 		return Opened{}, fmt.Errorf("read the head manifest of block %s: %w", b.Name, err)
 	}
 	var m api.BlockManifest
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+	if err := json.Unmarshal(raw, &m); err != nil {
 		return Opened{}, fmt.Errorf("parse the head manifest of block %s: %w", b.Name, err)
 	}
 	opened.Manifest = &m
-	opened.Raw = []byte(raw)
+	opened.Raw = raw
 	opened.Size = size
 	opened.SHA256 = sha
 	rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256, owner_block_id FROM block_manifest_objects WHERE manifest_key = ? ORDER BY object_key`, b.HeadManifestKey)
@@ -916,12 +920,26 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 	m.FS = b.FS
 
 	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO block_manifests
-		(key, block_id, json, size, sha256, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		manifestKey, b.ID, string(manifestJSON), manifestSize, manifestSHA, stamp(now)); err != nil {
+		(key, block_id, size, sha256, created_at) VALUES (?, ?, ?, ?, ?)`,
+		manifestKey, b.ID, manifestSize, manifestSHA, stamp(now)); err != nil {
+		return api.BlockLease{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM block_manifest_chunks WHERE manifest_key = ?`, manifestKey); err != nil {
 		return api.BlockLease{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM block_manifest_objects WHERE manifest_key = ?`, manifestKey); err != nil {
 		return api.BlockLease{}, err
+	}
+	for i, chunkIndex := 0, 0; i < len(manifestJSON); i, chunkIndex = i+manifestChunkSize, chunkIndex+1 {
+		end := i + manifestChunkSize
+		if end > len(manifestJSON) {
+			end = len(manifestJSON)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO block_manifest_chunks
+			(manifest_key, chunk_index, data) VALUES (?, ?, ?)`,
+			manifestKey, chunkIndex, manifestJSON[i:end]); err != nil {
+			return api.BlockLease{}, err
+		}
 	}
 	for key := range seenPack {
 		o, ok := stagedByKey[key]
@@ -1077,13 +1095,12 @@ func (s *SQLite) Snapshot(ctx context.Context, id string) (Snapshot, error) {
 		}
 		return snap, nil
 	}
-	var raw, sha string
-	var size int64
-	if err := tx.QueryRowContext(ctx, `SELECT json, size, sha256 FROM block_manifests WHERE key = ?`, b.HeadManifestKey).Scan(&raw, &size, &sha); err != nil {
+	raw, size, sha, err := loadManifestRawTx(ctx, tx, b.HeadManifestKey)
+	if err != nil {
 		return Snapshot{}, fmt.Errorf("read the head manifest of block %s: %w", b.Name, err)
 	}
 	var m api.BlockManifest
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+	if err := json.Unmarshal(raw, &m); err != nil {
 		return Snapshot{}, fmt.Errorf("parse the head manifest of block %s: %w", b.Name, err)
 	}
 	snap.Manifest = &m
@@ -1127,13 +1144,12 @@ func (s *SQLite) Inspect(ctx context.Context, id string) (Inspect, error) {
 	}
 	out := Inspect{Block: b, Packs: []api.BlockPackInfo{}, Staged: []api.BlockStagedInfo{}}
 	if b.HeadManifestKey != "" {
-		var raw, sha string
-		var size int64
-		if err := tx.QueryRowContext(ctx, `SELECT json, size, sha256 FROM block_manifests WHERE key = ?`, b.HeadManifestKey).Scan(&raw, &size, &sha); err != nil {
+		raw, size, sha, err := loadManifestRawTx(ctx, tx, b.HeadManifestKey)
+		if err != nil {
 			return Inspect{}, fmt.Errorf("read the head manifest of block %s: %w", b.Name, err)
 		}
 		var m api.BlockManifest
-		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		if err := json.Unmarshal(raw, &m); err != nil {
 			return Inspect{}, fmt.Errorf("parse the head manifest of block %s: %w", b.Name, err)
 		}
 		out.Manifest = &m
@@ -1214,14 +1230,39 @@ func (s *SQLite) Inspect(ctx context.Context, id string) (Inspect, error) {
 	return out, nil
 }
 
-func loadManifestTx(ctx context.Context, tx *sql.Tx, manifestKey string) (*api.BlockManifest, int64, string, []api.BlockObject, error) {
-	var raw, sha string
+func loadManifestRawTx(ctx context.Context, tx *sql.Tx, manifestKey string) ([]byte, int64, string, error) {
 	var size int64
-	if err := tx.QueryRowContext(ctx, `SELECT json, size, sha256 FROM block_manifests WHERE key = ?`, manifestKey).Scan(&raw, &size, &sha); err != nil {
+	var sha string
+	if err := tx.QueryRowContext(ctx, `SELECT size, sha256 FROM block_manifests WHERE key = ?`, manifestKey).Scan(&size, &sha); err != nil {
+		return nil, 0, "", err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT data FROM block_manifest_chunks
+		WHERE manifest_key = ? ORDER BY chunk_index`, manifestKey)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	defer rows.Close()
+	var raw []byte
+	for rows.Next() {
+		var chunk []byte
+		if err := rows.Scan(&chunk); err != nil {
+			return nil, 0, "", err
+		}
+		raw = append(raw, chunk...)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, "", err
+	}
+	return raw, size, sha, nil
+}
+
+func loadManifestTx(ctx context.Context, tx *sql.Tx, manifestKey string) (*api.BlockManifest, int64, string, []api.BlockObject, error) {
+	raw, size, sha, err := loadManifestRawTx(ctx, tx, manifestKey)
+	if err != nil {
 		return nil, 0, "", nil, err
 	}
 	var m api.BlockManifest
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, 0, "", nil, fmt.Errorf("parse manifest %s: %w", manifestKey, err)
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256, owner_block_id FROM block_manifest_objects WHERE manifest_key = ? ORDER BY object_key`, manifestKey)
