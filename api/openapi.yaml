@@ -449,6 +449,23 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "502":
+          description: |
+            The machine could not take the box away (`machine_error`). The
+            box is left as it was so the delete can be tried again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: |
+            The machine did not finish taking the box away in time
+            (`remove_timeout`). The box is left as it was so the delete can
+            be tried again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /boxes/{id}/start:
     post:

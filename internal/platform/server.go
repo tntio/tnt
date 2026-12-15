@@ -946,30 +946,47 @@ func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	noteProject(r, project)
 
+	box, found := s.ownBox(project, id)
+	if !found {
+		writeError(r, w, http.StatusNotFound, api.CodeBoxNotFound,
+			fmt.Sprintf("box %q does not exist", id))
+		return
+	}
+
+	// The machine stops the box and takes it away before the platform
+	// forgets the box: when the box has a root block, the machine's
+	// final checkpoint needs the block's binding and writer lease to
+	// still be there. Only after the machine says it is done do we
+	// delete the record and unbind the block.
+	if box.Node != "" {
+		waitCtx, cancel := context.WithTimeout(r.Context(), removeWaitTimeout)
+		err := s.hub.RemoveAndWait(waitCtx, box.Node, box.ID, box.Name)
+		cancel()
+		if err != nil {
+			writeFault(r, w, err)
+			return
+		}
+	}
+
 	backend := store.NewBackend(s.store, project.ID)
-	box, publishes, err := backend.DeleteBox(r.Context(), id)
+	deleted, publishes, err := backend.DeleteBox(r.Context(), id)
 	if err != nil {
 		writeFault(r, w, err)
 		return
 	}
 	if s.blocks != nil {
-		if err := s.blocks.UnbindBox(r.Context(), box.ID); err != nil {
-			s.hub.logf("could not unbind the block of the box %s: %v", box.ID, err)
+		if err := s.blocks.UnbindBox(r.Context(), deleted.ID); err != nil {
+			s.hub.logf("could not unbind the block of the box %s: %v", deleted.ID, err)
 		}
 	}
 
-	// The machine that carried the box takes it away: a deleted box
-	// leaves no container and no files behind. The ports it was
-	// publishing stop being published first — a name that leads to a box
-	// that is gone leads nowhere.
+	// The ports the box was publishing stop being published — a name
+	// that leads to a box that is gone leads nowhere.
 	for _, publish := range publishes {
-		s.hub.Unassign(box.Node, publish.ID)
-	}
-	if box.Node != "" {
-		s.hub.Remove(box.Node, box.ID, box.Name)
+		s.hub.Unassign(deleted.Node, publish.ID)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": box.ID})
+	writeJSON(w, http.StatusOK, map[string]string{"deleted": deleted.ID})
 }
 
 // startBox starts a box by hand.

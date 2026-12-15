@@ -21,6 +21,7 @@
 //	node -> platform:  {"type":"published","id":"pub-x"}
 //	platform -> node:  {"type":"unassign","id":"pub-x"}
 //	platform -> node:  {"type":"remove","box_id":"box_y","box":"web"}
+//	node -> platform:  {"type":"removed","box_id":"box_y"}
 //	node -> platform:  {"type":"state","box_id":"box_y","state":"suspend"}
 //	node -> platform:  {"type":"running","boxes":["box_y","box_z"]}
 //	platform -> node:  {"type":"release","box_id":"box_y","box":"web"}
@@ -82,6 +83,14 @@ const (
 	TypeUnassign = "unassign"
 	// TypeRemove tells the node to take a box away.
 	TypeRemove = "remove"
+	// TypeRemoved says the node has taken a box away.
+	//
+	// It is sent after the container is gone and the box's root block,
+	// when it has one, has finished its final checkpoint and released its
+	// writer. The platform waits for this frame before it unbinds and
+	// deletes the box: a block's last writes must be on their way before
+	// the platform forgets who its writer was.
+	TypeRemoved = "removed"
 	// TypeSleep tells the node to put a box to sleep.
 	//
 	// The platform decides: it knows which boxes nobody is connected to

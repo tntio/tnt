@@ -565,7 +565,9 @@ mounted when the box starts, so a block already mounted locally can still be
 bound — the box then fails to start with `is attached` until the local mount
 is gone. When a box sleeps its writer lease is released and the block returns
 to `detached`, while the box keeps its binding. A bound block cannot be
-deleted.
+deleted. Deleting a running box first asks its machine to stop the box and
+finish the root block's final checkpoint and release its writer; only then
+does the platform unbind the block and delete the box record.
 
 **Data path.** The platform holds the block metadata (in the platform
 database, behind `internal/blockstore`) and the object-store endpoint and

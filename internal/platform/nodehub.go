@@ -26,6 +26,15 @@ import (
 // awake and short enough that a broken one does not hang the client.
 const publishTimeout = 5 * time.Second
 
+// removeWaitTimeout is how long the platform waits for a machine to
+// finish stopping a box, finishing its root block's final checkpoint and
+// releasing its writer before giving up and telling the caller.
+//
+// It sits inside the API client's 30-second default timeout: a machine
+// that is there and healthy answers well inside it, and a broken one
+// must not hang the delete forever.
+const removeWaitTimeout = 25 * time.Second
+
 // upgrader turns an HTTP request into a WebSocket.
 //
 // The origin check is wide open on purpose: the client is a daemon on a
@@ -55,6 +64,9 @@ type NodeHub struct {
 	// waiting holds the callers waiting for a publish to be ready,
 	// keyed by the publish id.
 	waiting map[string]chan error
+	// removing holds the callers waiting for a box removal to finish,
+	// keyed by the box id.
+	removing map[string][]chan error
 	// gatewayAddr is where the machines should publish their ports.
 	gatewayAddr string
 }
@@ -123,9 +135,10 @@ func (c *nodeConn) isPending(boxID string) bool {
 // any other request, and a nonce may only be spent once.
 func NewNodeHub(st *store.Store) *NodeHub {
 	return &NodeHub{
-		store:   st,
-		nodes:   map[string]*nodeConn{},
-		waiting: map[string]chan error{},
+		store:    st,
+		nodes:    map[string]*nodeConn{},
+		waiting:  map[string]chan error{},
+		removing: map[string][]chan error{},
 	}
 }
 
@@ -495,29 +508,84 @@ func (h *NodeHub) Unassign(nodeID, publishID string) {
 	conn.write(raw)
 }
 
-// Remove tells a machine to take a box away.
+// RemoveAndWait tells a machine to take a box away and waits until the
+// machine says it has finished.
 //
 // A deleted box leaves nothing behind on the machine that carried it: the
-// container stops and the box's files go with it.
+// container stops, the box's root block commits its final checkpoint and
+// releases its writer, and the box's files go with it. The platform must
+// not unbind or forget the box before that last step: the block's writer
+// lease is what lets the final checkpoint publish.
 //
-// The box is named by its id: a name is unique per account, and two
-// accounts may each own a box called "web".
-func (h *NodeHub) Remove(nodeID, boxID, box string) {
-	h.mu.Lock()
-	conn, ok := h.nodes[nodeID]
-	h.mu.Unlock()
+// A machine that is not connected cannot be waited for: the platform
+// proceeds without it. The box is named by its id: a name is unique per
+// account, and two accounts may each own a box called "web".
+func (h *NodeHub) RemoveAndWait(ctx context.Context, nodeID, boxID, box string) error {
+	conn, ok := h.connection(nodeID)
 	if !ok {
-		return
+		return nil
 	}
+
+	ch := make(chan error, 1)
+	h.mu.Lock()
+	h.removing[boxID] = append(h.removing[boxID], ch)
+	h.mu.Unlock()
+
+	conn.markPending(boxID)
+	defer func() {
+		h.mu.Lock()
+		list := h.removing[boxID]
+		for i, waiter := range list {
+			if waiter == ch {
+				list = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(list) == 0 {
+			delete(h.removing, boxID)
+		} else {
+			h.removing[boxID] = list
+		}
+		h.mu.Unlock()
+		conn.clearPending(boxID)
+	}()
 
 	raw, err := node.Encode(node.Message{Type: node.TypeRemove, BoxID: boxID, Box: box})
 	if err != nil {
-		return
+		return err
 	}
-	conn.write(raw)
-	// The box is gone: what the platform was waiting to hear about it
-	// will never come.
-	conn.clearPending(boxID)
+	if err := conn.write(raw); err != nil {
+		return fmt.Errorf("tell the machine to take the box away: %w", err)
+	}
+
+	select {
+	case err := <-ch:
+		if err != nil {
+			return api.NewFault(http.StatusBadGateway, "machine_error",
+				"the machine could not take the box away: %v", err)
+		}
+		return nil
+	case <-ctx.Done():
+		if ctx.Err() == context.DeadlineExceeded {
+			return api.NewFault(http.StatusGatewayTimeout, api.CodeRemoveTimeout,
+				"the machine did not finish taking the box away in time")
+		}
+		return ctx.Err()
+	}
+}
+
+// signalRemoved wakes the callers waiting for a box removal.
+func (h *NodeHub) signalRemoved(boxID string, err error) {
+	h.mu.Lock()
+	waiters := h.removing[boxID]
+	delete(h.removing, boxID)
+	h.mu.Unlock()
+	for _, ch := range waiters {
+		select {
+		case ch <- err:
+		default:
+		}
+	}
 }
 
 // Release tells a machine to let a box go.
@@ -722,6 +790,16 @@ func (h *NodeHub) serve(conn *websocket.Conn, nc *nodeConn) {
 			// The machine says what it has running, and that is the
 			// truth: the platform brings its own picture into line.
 			h.reconcileRunning(nc, msg.Boxes)
+		case node.TypeRemoved:
+			// The machine has finished taking a box away — or could
+			// not. Its root block has already been finished and its
+			// writer released, so the platform may now unbind it.
+			nc.clearPending(msg.BoxID)
+			var err error
+			if msg.Error != "" {
+				err = fmt.Errorf("%s", msg.Error)
+			}
+			h.signalRemoved(msg.BoxID, err)
 		case node.TypePong:
 			// The machine is alive. Nothing to do.
 		default:

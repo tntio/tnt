@@ -128,4 +128,7 @@ const (
 	CodeBlockWriter = "block_writer"
 	// CodeBlockRepository means no object store repository is configured.
 	CodeBlockRepository = "block_repository"
+	// CodeRemoveTimeout means the machine did not finish taking a box
+	// away in time.
+	CodeRemoveTimeout = "remove_timeout"
 )

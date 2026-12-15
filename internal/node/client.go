@@ -701,6 +701,8 @@ func (c *Client) unassign(msg Message) {
 // connection drops in the middle of it.
 func (c *Client) removeBox(msg Message) {
 	if c.Sandbox == nil {
+		c.logf("could not take the box %s away: this machine has no sandbox to run boxes in", msg.Box)
+		c.reportRemoved(msg.BoxID, fmt.Errorf("this machine has no sandbox to run boxes in"))
 		return
 	}
 
@@ -720,14 +722,51 @@ func (c *Client) removeBox(msg Message) {
 
 		if err := c.Sandbox.Remove(ctx, box); err != nil {
 			c.logf("could not take the box %s away: %v", name, err)
+			c.reportRemoved(box, fmt.Errorf("the box could not be taken away: %w", err))
 			return
 		}
+		// The container is gone; finish the root block's final
+		// checkpoint and release its writer before the platform is
+		// told the box is gone. The platform keeps the lease alive
+		// until it hears this frame.
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Minute)
-		_ = c.closeBlock(closeCtx, box)
+		closeErr := c.closeBlock(closeCtx, box)
 		closeCancel()
+		if closeErr != nil {
+			c.logf("could not finish the root block of the box %s: %v", name, closeErr)
+			c.reportRemoved(box, fmt.Errorf("the root block could not be finished: %w", closeErr))
+			return
+		}
 		c.logf("removed the box %s", name)
+		c.reportRemoved(box, nil)
 		c.reportRunningNow()
 	}()
+}
+
+// reportRemoved tells the platform that the box has been taken away, or
+// why it could not be. The platform waits for this before it deletes the
+// box's record and releases its root block's binding.
+func (c *Client) reportRemoved(boxID string, err error) {
+	if strings.TrimSpace(boxID) == "" {
+		return
+	}
+	c.connMu.Lock()
+	conn := c.conn
+	c.connMu.Unlock()
+	if conn == nil {
+		return
+	}
+	msg := Message{Type: TypeRemoved, BoxID: boxID}
+	if err != nil {
+		msg.Error = err.Error()
+	}
+	raw, encErr := Encode(msg)
+	if encErr != nil {
+		return
+	}
+	c.writeMu.Lock()
+	conn.WriteMessage(websocket.TextMessage, raw)
+	c.writeMu.Unlock()
 }
 
 // releaseBox lets a box go.
