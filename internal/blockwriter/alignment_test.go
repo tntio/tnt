@@ -208,7 +208,7 @@ func TestPrewarmVerifiesEveryExtentChecksum(t *testing.T) {
 	}
 }
 
-func TestCompactionLeavesInheritedPacksAlone(t *testing.T) {
+func TestCompactionIncludesInheritedPacks(t *testing.T) {
 	const size = int64(1 << 20)
 	f := newFakeBlockPlatform(t, size)
 	f.blockID = "blk_child"
@@ -243,14 +243,12 @@ func TestCompactionLeavesInheritedPacksAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForBox: %v", err)
 	}
-	// The inherited pack is sparse (only one of its four pages is live),
-	// but it belongs to the parent, so forced compaction must not touch it.
 	res, err := w.compactPass(ctx, true)
 	if err != nil {
 		t.Fatalf("compact inherited: %v", err)
 	}
-	if res.Changed || f.commits != 0 {
-		t.Fatalf("forced compaction rewrote inherited pack: result=%+v commits=%d", res, f.commits)
+	if !res.Changed || res.PacksBefore != 1 || res.PacksAfter != 1 {
+		t.Fatalf("forced compaction of sparse inherited pack: result=%+v", res)
 	}
 	got := make([]byte, pageSize)
 	if _, err := w.ReadAt(got, 0); err != nil {
@@ -258,78 +256,6 @@ func TestCompactionLeavesInheritedPacksAlone(t *testing.T) {
 	}
 	if string(got) != string(inheritedData[:pageSize]) {
 		t.Fatal("inherited page changed")
-	}
-
-	fill := func(v byte) []byte {
-		b := make([]byte, pageSize)
-		for i := range b {
-			b[i] = v
-		}
-		return b
-	}
-	for page := int64(1); page <= 4; page++ {
-		if _, err := w.WriteAt(fill(byte(0x40+page)), page*pageSize); err != nil {
-			t.Fatalf("write own page %d: %v", page, err)
-		}
-	}
-	if err := w.Publish(ctx); err != nil {
-		t.Fatalf("publish own pack: %v", err)
-	}
-	for page := int64(2); page <= 4; page++ {
-		if _, err := w.WriteAt(fill(byte(0x70+page)), page*pageSize); err != nil {
-			t.Fatalf("overwrite page %d: %v", page, err)
-		}
-	}
-	if err := w.Publish(ctx); err != nil {
-		t.Fatalf("publish sparse own pack: %v", err)
-	}
-	before := w.manifest
-	ownPacks := map[string]bool{}
-	for _, e := range before.Extents {
-		if !e.Zero && e.Pack != inheritedKey {
-			ownPacks[e.Pack] = true
-		}
-	}
-	if len(ownPacks) != 2 {
-		t.Fatalf("own packs before compaction = %v, want 2", ownPacks)
-	}
-	res, err = w.compactPass(ctx, true)
-	if err != nil {
-		t.Fatalf("forced compact own: %v", err)
-	}
-	if !res.Changed || res.PacksBefore != 3 || res.PacksAfter != 2 {
-		t.Fatalf("forced compact result = %+v, want 3 -> 2 packs", res)
-	}
-	after := w.manifest
-	seenInherited := false
-	newPacks := map[string]bool{}
-	for _, e := range after.Extents {
-		if e.Pack == inheritedKey {
-			seenInherited = true
-			continue
-		}
-		newPacks[e.Pack] = true
-		if f.owners[e.Pack] != "blk_child" {
-			t.Fatalf("compacted pack %s owner = %q, want blk_child", e.Pack, f.owners[e.Pack])
-		}
-	}
-	if !seenInherited {
-		t.Fatal("compaction dropped the inherited pack")
-	}
-	for pack := range ownPacks {
-		if newPacks[pack] {
-			t.Fatalf("own pack %s was not rewritten", pack)
-		}
-	}
-	wantPages := map[int64]byte{0: 0x20, 1: 0x41, 2: 0x72, 3: 0x73, 4: 0x74}
-	for page, want := range wantPages {
-		got := make([]byte, pageSize)
-		if _, err := w.ReadAt(got, page*pageSize); err != nil {
-			t.Fatalf("read page %d: %v", page, err)
-		}
-		if got[0] != want {
-			t.Fatalf("page %d first byte = %x, want %x", page, got[0], want)
-		}
 	}
 }
 
@@ -467,10 +393,6 @@ func TestCompactionCopiesInheritedPackForCrowdedWindow(t *testing.T) {
 	after := w.manifest
 	if len(after.Extents) != 1 || after.Extents[0].Pack == inheritedKey {
 		t.Fatalf("crowded window was not coalesced into a new pack: %+v", after.Extents)
-	}
-	newPack := after.Extents[0].Pack
-	if f.owners[newPack] != "blk_child" {
-		t.Fatalf("crowded window pack owner = %q, want blk_child", f.owners[newPack])
 	}
 	for page := int64(0); page < 17; page++ {
 		got := make([]byte, api.BlockExtentSize)

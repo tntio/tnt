@@ -86,7 +86,7 @@ func crowdedWindows(extents []api.BlockExtent, size, budget int64) []logicalRang
 }
 
 // maybeCompact runs one bounded background compaction pass when the
-// manifest has accumulated enough packs, sparse owned packs, or crowded
+// manifest has accumulated enough packs, sparse packs, or crowded
 // extent windows. The pass never blocks writes: it reads immutable packs
 // and files a new manifest with the latest head, while active writes stay
 // in their local layer.
@@ -136,10 +136,6 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 	for k, v := range w.objectSize {
 		sizes[k] = v
 	}
-	owners := make(map[string]string, len(w.objectOwner))
-	for k, v := range w.objectOwner {
-		owners[k] = v
-	}
 	w.mu.Unlock()
 
 	live := map[string]int64{}
@@ -156,17 +152,15 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 	if packCount == 0 {
 		return stats, nil
 	}
-	owned := make([]string, 0, packCount)
+	packs := make([]string, 0, packCount)
 	for pack := range live {
-		if owners[pack] == w.block.ID {
-			owned = append(owned, pack)
-		}
+		packs = append(packs, pack)
 	}
-	sort.Slice(owned, func(i, j int) bool {
-		if live[owned[i]] != live[owned[j]] {
-			return live[owned[i]] < live[owned[j]]
+	sort.Slice(packs, func(i, j int) bool {
+		if live[packs[i]] != live[packs[j]] {
+			return live[packs[i]] < live[packs[j]]
 		}
-		return owned[i] < owned[j]
+		return packs[i] < packs[j]
 	})
 	plan := compactSelection{full: map[string]bool{}, partial: map[string]int64{}}
 	budget := compactBudgetBytes
@@ -193,9 +187,9 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 		budget -= chunk
 		return true
 	}
-	// Sparse owned packs are rewritten first; a pack whose live bytes are at
+	// Sparse packs are rewritten first; a pack whose live bytes are at
 	// most half its stored size has at least half dead bytes.
-	for _, pack := range owned {
+	for _, pack := range packs {
 		size, ok := sizes[pack]
 		if !ok || size <= 0 || live[pack]*2 > size {
 			continue
@@ -208,16 +202,16 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 		}
 	}
 	if force {
-		for _, pack := range owned {
+		for _, pack := range packs {
 			if len(plan.full)+len(plan.partial) > 0 && budget < api.BlockExtentSize {
 				break
 			}
 			selectFull(pack)
 		}
 	} else {
-		remaining := len(owned) - len(plan.full) - len(plan.partial)
+		remaining := len(packs) - len(plan.full) - len(plan.partial)
 		if remaining > compactMinPacks {
-			for _, pack := range owned {
+			for _, pack := range packs {
 				if remaining <= compactMinPacks {
 					break
 				}
@@ -453,7 +447,6 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 		w.objectSize[manifestKey] = int64(len(manifestJSON))
 		if packOffset > 0 {
 			w.objectSize[packKey] = packOffset
-			w.objectOwner[packKey] = w.block.ID
 		}
 	}
 	w.mu.Unlock()

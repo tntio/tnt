@@ -194,10 +194,7 @@ type BlockObject struct {
 	Key    string `json:"key"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256,omitempty"`
-	// Owner is the block that produced the pack object. Packs inherited
-	// through a fork keep their producer's ID.
-	Owner string `json:"owner,omitempty"`
-	URL   string `json:"url,omitempty"`
+	URL    string `json:"url,omitempty"`
 }
 
 // BlockOpen is the answer to opening a block as the writer.
@@ -237,7 +234,6 @@ type BlockInspect struct {
 	Ticket         string            `json:"ticket,omitempty"`
 	LeaseExpiresAt string            `json:"lease_expires_at,omitempty"`
 	Staged         []BlockStagedInfo `json:"staged"`
-	OldManifests   int               `json:"old_manifests"`
 	LeaseEpoch     int64             `json:"lease_epoch,omitempty"`
 	FailedWriter   string            `json:"failed_writer,omitempty"`
 	FailedAt       string            `json:"failed_at,omitempty"`

@@ -506,6 +506,7 @@ func TestBlockSweeperGCListIntervalAndDeletion(t *testing.T) {
 	project := newProject(t, srv)
 	p := loadTestProject(t, srv.store.Path(), project)
 	objects := newBlockTestStore()
+	objects.data["seed:rootfs"] = []byte(`{"size":10737418240,"fs":"ext4","extents":[]}`)
 	srv.setBlockObjects(objects)
 	blockID, packKey, manifestKey := seedCommittedTestBlock(t, srv, p.id, "data", objects)
 	stored, _ := srv.blocks.Get(context.Background(), blockID)
