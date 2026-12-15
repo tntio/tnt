@@ -281,13 +281,8 @@ func (e *e2e) seedRootfs() {
 	if _, err := bs.SetPublic(context.Background(), projectID, true, b.ID, true); err != nil {
 		e.t.Fatalf("发布 rootfs 块失败: %v", err)
 	}
-	manifest := `{"size":10737418240,"fs":"ext4","extents":[]}`
 	if _, err := bs.DB().Exec(`UPDATE blocks SET head_manifest_key = 'seed:rootfs' WHERE id = ?`, b.ID); err != nil {
 		e.t.Fatalf("写 rootfs head 失败: %v", err)
-	}
-	if _, err := bs.DB().Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, json, size, sha256, created_at) VALUES ('seed:rootfs', ?, ?, ?, '', ?)`,
-		b.ID, manifest, len(manifest), time.Now().UTC().Format(time.RFC3339)); err != nil {
-		e.t.Fatalf("写 rootfs manifest 失败: %v", err)
 	}
 }
 

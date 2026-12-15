@@ -270,7 +270,7 @@ func TestBlockMultipartStagePartsCompleteAndAbort(t *testing.T) {
 	srv, _ := newTestServer(t)
 	project := newProject(t, srv)
 	objects := newBlockTestStore()
-	srv.objects = objects
+	srv.setBlockObjects(objects)
 
 	oldThreshold, oldPart := blockMultipartThreshold, blockMultipartPartSize
 	blockMultipartThreshold, blockMultipartPartSize = 1024, 2048
@@ -420,7 +420,7 @@ func TestCommitBlockVerifiesPackSHAAndManifestRequest(t *testing.T) {
 	srv, _ := newTestServer(t)
 	project := newProject(t, srv)
 	objects := newBlockTestStore()
-	srv.objects = objects
+	srv.setBlockObjects(objects)
 	id := createBlockAPI(t, srv, project, "data")
 	claim := claimBlockAPI(t, srv, project, id, "w1")
 	packKey, manifestKey, packData, manifestRaw, manifestSHA := stageTestCheckpoint(t, srv, project, id, claim)
@@ -460,7 +460,7 @@ func TestBlockReaderRefreshSurvivesDeletedBlockOverHTTP(t *testing.T) {
 	other := newProject(t, srv)
 	p := loadTestProject(t, srv.store.Path(), owner)
 	objects := newBlockTestStore()
-	srv.objects = objects
+	srv.setBlockObjects(objects)
 	blockID, _, _ := seedCommittedTestBlock(t, srv, p.id, "data", objects)
 	// Release through the stored writer/ticket so the block can be deleted.
 	stored, err := srv.blocks.Get(context.Background(), blockID)
@@ -506,7 +506,8 @@ func TestBlockSweeperGCListIntervalAndDeletion(t *testing.T) {
 	project := newProject(t, srv)
 	p := loadTestProject(t, srv.store.Path(), project)
 	objects := newBlockTestStore()
-	srv.objects = objects
+	objects.data["seed:rootfs"] = []byte(`{"size":10737418240,"fs":"ext4","extents":[]}`)
+	srv.setBlockObjects(objects)
 	blockID, packKey, manifestKey := seedCommittedTestBlock(t, srv, p.id, "data", objects)
 	stored, _ := srv.blocks.Get(context.Background(), blockID)
 	if err := srv.blocks.Release(context.Background(), blockID, stored.WriterID, stored.Ticket); err != nil {

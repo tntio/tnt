@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
 	"gitea.com/tnthub/tnt/internal/sign"
@@ -114,12 +113,8 @@ func seedTestRootfs(t *testing.T, s *Server, projectID string) {
 
 func seedTestHead(t *testing.T, s *Server, blockID string) {
 	t.Helper()
-	manifest := `{"size":10737418240,"fs":"ext4","extents":[]}`
 	if _, err := s.blocks.DB().Exec(`UPDATE blocks SET head_manifest_key = 'seed:rootfs' WHERE id = ?`, blockID); err != nil {
 		t.Fatalf("seed rootfs head: %v", err)
-	}
-	if _, err := s.blocks.DB().Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, json, size, sha256, created_at) VALUES ('seed:rootfs', ?, ?, ?, '', ?)`, blockID, manifest, len(manifest), time.Now().UTC().Format(time.RFC3339)); err != nil {
-		t.Fatalf("seed rootfs manifest: %v", err)
 	}
 }
 

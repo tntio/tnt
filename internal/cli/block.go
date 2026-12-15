@@ -317,9 +317,6 @@ func blockInspect(ctx context.Context, g *globals, args []string, env *Env) int 
 		fmt.Fprintf(env.Stdout, "Readers:     %d\n", ins.Readers)
 	}
 	fmt.Fprintf(env.Stdout, "Staged:      %d objects\n", len(ins.Staged))
-	if ins.OldManifests > 0 {
-		fmt.Fprintf(env.Stdout, "Old manifests: %d\n", ins.OldManifests)
-	}
 	return ExitOK
 }
 

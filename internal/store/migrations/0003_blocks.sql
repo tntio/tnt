@@ -33,34 +33,6 @@ CREATE INDEX blocks_public ON blocks (public);
 CREATE INDEX blocks_box ON blocks (box_id);
 CREATE INDEX blocks_lease ON blocks (lease_expires_at);
 
--- A published manifest.
---
--- The key is the object-store key of the manifest object. Fork shares the
--- parent's manifest, so the row is keyed by the manifest and not by the
--- block. A block's head is the manifest it currently points at.
-CREATE TABLE block_manifests (
-  key        TEXT NOT NULL PRIMARY KEY,
-  block_id   TEXT NOT NULL,
-  json       TEXT NOT NULL,
-  size       INTEGER NOT NULL,
-  sha256     TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL
-);
-
-CREATE INDEX block_manifests_block ON block_manifests (block_id);
-
--- The pack objects a manifest references.
-CREATE TABLE block_manifest_objects (
-  manifest_key  TEXT NOT NULL REFERENCES block_manifests (key) ON DELETE CASCADE,
-  object_key    TEXT NOT NULL,
-  size          INTEGER NOT NULL,
-  sha256        TEXT NOT NULL DEFAULT '',
-  -- The block that produced this pack. Inherited packs keep their
-  -- producer so compaction never rewrites shared parent/sibling packs.
-  owner_block_id TEXT NOT NULL DEFAULT '',
-  PRIMARY KEY (manifest_key, object_key)
-);
-
 -- Objects a writer has staged for upload under its current ticket.
 CREATE TABLE block_staged (
   block_id   TEXT NOT NULL REFERENCES blocks (id) ON DELETE CASCADE,
@@ -92,9 +64,9 @@ CREATE TABLE block_gc_objects (
 
 CREATE INDEX block_gc_objects_status ON block_gc_objects (status, first_unreferenced_at);
 
--- Read-only mounts pin a published head so GC and manifest pruning keep
--- the packs that mount is reading. A pin is an independent lease and is
--- not deleted when the block it came from is deleted.
+-- Read-only mounts pin a published head so GC keeps the manifest and packs
+-- that mount is reading. A pin is an independent lease and is not deleted
+-- when the block it came from is deleted.
 CREATE TABLE block_readers (
   id                TEXT NOT NULL PRIMARY KEY,
   block_id          TEXT NOT NULL,

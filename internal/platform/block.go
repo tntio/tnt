@@ -40,9 +40,16 @@ func (s *Server) SetBlockRepository(raw string) error {
 	if err != nil {
 		return err
 	}
-	s.objects = blockstore.NewS3(cfg)
+	s.setBlockObjects(blockstore.NewS3(cfg))
 	s.repository = raw
 	return nil
+}
+
+func (s *Server) setBlockObjects(objects blockstore.ObjectStore) {
+	s.objects = objects
+	if s.blocks != nil {
+		s.blocks.SetManifestReader(objects)
+	}
 }
 
 func (s *Server) blockView(caller store.Project, b blockstore.Block) api.Block {
@@ -239,7 +246,6 @@ func (s *Server) inspectBlock(w http.ResponseWriter, r *http.Request, id string)
 		Ticket:         b.Ticket,
 		LeaseExpiresAt: b.LeaseExpiresAt,
 		Staged:         ins.Staged,
-		OldManifests:   ins.OldManifests,
 		LeaseEpoch:     b.LeaseEpoch,
 		FailedWriter:   b.FailedWriterID,
 		FailedAt:       b.FailedAt,
@@ -452,19 +458,24 @@ func (s *Server) verifyBlockRecoverable(ctx context.Context, b blockstore.Block)
 				"block %q is not recoverable: the manifest refers to pack %q with no object record", b.Name, e.Pack)
 		}
 	}
-	expected := map[string]int64{snap.Head: snap.Size}
-	for _, o := range snap.Objects {
-		expected[o.Key] = o.Size
+	headSize, err := s.objects.Head(ctx, snap.Head)
+	if err != nil {
+		return api.NewFault(409, "block_integrity",
+			"block %q is not recoverable: object %q is missing or unreadable: %v", b.Name, snap.Head, err)
 	}
-	for key, size := range expected {
-		got, err := s.objects.Head(ctx, key)
+	if headSize != snap.Size {
+		return api.NewFault(409, "block_integrity",
+			"block %q is not recoverable: object %q has size %d, expected %d", b.Name, snap.Head, headSize, snap.Size)
+	}
+	for _, o := range snap.Objects {
+		got, err := s.objects.Head(ctx, o.Key)
 		if err != nil {
 			return api.NewFault(409, "block_integrity",
-				"block %q is not recoverable: object %q is missing or unreadable: %v", b.Name, key, err)
+				"block %q is not recoverable: object %q is missing or unreadable: %v", b.Name, o.Key, err)
 		}
-		if size > 0 && got != size {
+		if o.Size > 0 && got < o.Size {
 			return api.NewFault(409, "block_integrity",
-				"block %q is not recoverable: object %q has size %d, expected %d", b.Name, key, got, size)
+				"block %q is not recoverable: object %q has size %d, expected at least %d", b.Name, o.Key, got, o.Size)
 		}
 	}
 	return nil
@@ -1170,9 +1181,6 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 	} else if readers > 0 {
 		s.hub.logf("released %d expired block reader(s)", readers)
 	}
-	if _, err := s.blocks.PruneManifests(ctx); err != nil {
-		s.hub.logf("could not prune old block manifests: %v", err)
-	}
 	if s.objects != nil {
 		for _, u := range pendingMultipart {
 			staged, err := s.blocks.Staged(ctx, u.BlockID, u.Ticket)
@@ -1184,15 +1192,17 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 			}
 		}
 	}
-	live, liveErr := s.blocks.LiveObjectKeys(ctx)
 	if s.objects == nil {
 		return
 	}
 	var present map[string]bool
 	if s.blockGCListedAt.IsZero() || now.Sub(s.blockGCListedAt) >= blockGCListInterval {
+		live, liveErr := s.blocks.LiveObjectKeys(ctx)
 		if liveErr != nil {
 			s.hub.logf("could not collect live block objects: %v", liveErr)
-		} else if keys, err := s.objects.List(ctx, blockPrefix); err != nil {
+			return
+		}
+		if keys, err := s.objects.List(ctx, blockPrefix); err != nil {
 			s.hub.logf("could not list block objects: %v", err)
 		} else {
 			present = make(map[string]bool, len(keys))
@@ -1205,9 +1215,6 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 				s.blockGCListedAt = now
 			}
 		}
-	}
-	if liveErr != nil {
-		return
 	}
 	due, err := s.blocks.ClaimGCDue(ctx, now.Add(-blockObjectGrace), now, blockGCDeleteLimit)
 	if err != nil {

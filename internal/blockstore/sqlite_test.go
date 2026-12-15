@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +16,41 @@ import (
 	"gitea.com/tnthub/tnt/internal/sign"
 	"gitea.com/tnthub/tnt/internal/store"
 )
+
+var testManifestStores sync.Map
+
+type testManifestStore struct {
+	mu      sync.Mutex
+	objects map[string][]byte
+}
+
+func (m *testManifestStore) Get(_ context.Context, key string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	data, ok := m.objects[key]
+	if !ok {
+		return nil, fmt.Errorf("object store returned 404: NoSuchKey")
+	}
+	return append([]byte(nil), data...), nil
+}
+
+func (m *testManifestStore) put(key string, data []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.objects[key] = append([]byte(nil), data...)
+}
+
+func attachTestManifestStore(bs *blockstore.SQLite) {
+	store := &testManifestStore{objects: map[string][]byte{}}
+	bs.SetManifestReader(store)
+	testManifestStores.Store(bs, store)
+}
+
+func testManifestStoreFor(bs *blockstore.SQLite) *testManifestStore {
+	v, _ := testManifestStores.Load(bs)
+	store, _ := v.(*testManifestStore)
+	return store
+}
 
 func sum(data []byte) string {
 	s := sha256.Sum256(data)
@@ -36,6 +73,7 @@ func openTestStore(t *testing.T) (*blockstore.SQLite, string) {
 	if err != nil {
 		t.Fatalf("open blockstore: %v", err)
 	}
+	attachTestManifestStore(bs)
 	t.Cleanup(func() { bs.Close() })
 	return bs, p.ID
 }
@@ -56,6 +94,9 @@ func stageVersion(t *testing.T, bs *blockstore.SQLite, blockID, writer, ticket, 
 	objs = append(objs, api.BlockObject{Key: manifestKey, Size: int64(len(raw)), SHA256: sum(raw)})
 	if _, err := bs.Stage(ctx, blockID, writer, ticket, objs); err != nil {
 		t.Fatalf("stage %s: %v", tag, err)
+	}
+	if store := testManifestStoreFor(bs); store != nil {
+		store.put(manifestKey, raw)
 	}
 	return manifestKey, raw, sum(raw)
 }
@@ -245,50 +286,6 @@ func TestCommitRetryAfterLostReplyIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestPruneManifestsDropsOldHeads(t *testing.T) {
-	ctx := context.Background()
-	bs, projectID := openTestStore(t)
-	const size = int64(1 << 20)
-	b, err := bs.Create(ctx, projectID, "data", size, api.BlockFSExt4)
-	if err != nil {
-		t.Fatalf("create block: %v", err)
-	}
-	lease, err := bs.Claim(ctx, projectID, b.ID, "client_test")
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
-	writer, ticket := lease.Writer, lease.Ticket
-	packKey := "blocks/" + ticket + "/p1.pack"
-	packData := make([]byte, api.BlockExtentSize)
-	extents := []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0, SHA256: sum(packData)}}
-	m1, raw1, sha1 := stageVersion(t, bs, b.ID, writer, ticket, "m1", size, extents, map[string][]byte{packKey: packData})
-	staged, _ := bs.Staged(ctx, b.ID, ticket)
-	if _, err := bs.Commit(ctx, b.ID, writer, ticket, "", m1, int64(len(raw1)), sha1, raw1, staged); err != nil {
-		t.Fatalf("commit m1: %v", err)
-	}
-	m2, raw2, sha2 := stageVersion(t, bs, b.ID, writer, ticket, "m2", size, extents, map[string][]byte{packKey: packData})
-	staged, _ = bs.Staged(ctx, b.ID, ticket)
-	if _, err := bs.Commit(ctx, b.ID, writer, ticket, m1, m2, int64(len(raw2)), sha2, raw2, staged); err != nil {
-		t.Fatalf("commit m2: %v", err)
-	}
-	if n, err := bs.PruneManifests(ctx); err != nil || n != 1 {
-		t.Fatalf("PruneManifests = %d, %v; want 1", n, err)
-	}
-	var rows int
-	if err := bs.DB().QueryRow(`SELECT COUNT(*) FROM block_manifests WHERE key = ?`, m1).Scan(&rows); err != nil {
-		t.Fatalf("count old manifest: %v", err)
-	}
-	if rows != 0 {
-		t.Fatalf("old manifest still present")
-	}
-	if err := bs.DB().QueryRow(`SELECT COUNT(*) FROM block_manifest_objects WHERE manifest_key = ?`, m1).Scan(&rows); err != nil {
-		t.Fatalf("count old manifest objects: %v", err)
-	}
-	if rows != 0 {
-		t.Fatalf("old manifest object rows still present")
-	}
-}
-
 func TestRecoverReleasesLeaseAndDropsStagedObjects(t *testing.T) {
 	ctx := context.Background()
 	bs, projectID := openTestStore(t)
@@ -455,10 +452,6 @@ func TestReaderPinKeepsManifestAndObjectsAlive(t *testing.T) {
 	if _, err := bs.Commit(ctx, b.ID, writer, ticket, m1, m2, int64(len(raw2)), sha2, raw2, staged); err != nil {
 		t.Fatalf("commit m2: %v", err)
 	}
-	// m1 is no longer the head, but the reader pins it.
-	if n, err := bs.PruneManifests(ctx); err != nil || n != 0 {
-		t.Fatalf("PruneManifests with reader = %d, %v; want 0", n, err)
-	}
 	live, err := bs.LiveObjectKeys(ctx)
 	if err != nil {
 		t.Fatalf("LiveObjectKeys: %v", err)
@@ -475,9 +468,6 @@ func TestReaderPinKeepsManifestAndObjectsAlive(t *testing.T) {
 	}
 	if err := bs.ReleaseReader(ctx, b.ID, reader.ID); err != nil {
 		t.Fatalf("release reader: %v", err)
-	}
-	if n, err := bs.PruneManifests(ctx); err != nil || n != 1 {
-		t.Fatalf("PruneManifests after release = %d, %v; want 1", n, err)
 	}
 	live, _ = bs.LiveObjectKeys(ctx)
 	if live[m1] || live[p1] {

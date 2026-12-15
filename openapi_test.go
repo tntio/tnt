@@ -751,7 +751,6 @@ func seedOpenAPIRootfs(t *testing.T, statePath, projectID string) {
 		t.Fatalf("open state db: %v", err)
 	}
 	defer db.Close()
-	manifest := `{"size":10737418240,"fs":"ext4","extents":[]}`
 	id := "blk_000000000001"
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := db.Exec(`INSERT OR IGNORE INTO blocks
@@ -760,10 +759,6 @@ func seedOpenAPIRootfs(t *testing.T, statePath, projectID string) {
 		VALUES (?, 'rootfs', ?, 10737418240, 'ext4', 1, NULL, NULL, 'detached', 'seed:rootfs', '', '', NULL, ?)`,
 		id, projectID, now); err != nil {
 		t.Fatalf("seed rootfs block: %v", err)
-	}
-	if _, err := db.Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, json, size, sha256, created_at) VALUES ('seed:rootfs', ?, ?, ?, '', ?)`,
-		id, manifest, len(manifest), now); err != nil {
-		t.Fatalf("seed rootfs manifest: %v", err)
 	}
 }
 
@@ -775,13 +770,8 @@ func seedOpenAPIHead(t *testing.T, statePath, blockID string) {
 		t.Fatalf("open state db: %v", err)
 	}
 	defer db.Close()
-	manifest := `{"size":10737418240,"fs":"ext4","extents":[]}`
 	if _, err := db.Exec(`UPDATE blocks SET head_manifest_key = 'seed:' || id WHERE id = ?`, blockID); err != nil {
 		t.Fatalf("seed head: %v", err)
-	}
-	if _, err := db.Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, json, size, sha256, created_at) VALUES ('seed:' || ?, ?, ?, ?, '', ?)`,
-		blockID, blockID, manifest, len(manifest), time.Now().UTC().Format(time.RFC3339)); err != nil {
-		t.Fatalf("seed manifest: %v", err)
 	}
 }
 

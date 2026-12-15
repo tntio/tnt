@@ -29,6 +29,7 @@ func openAlignmentStore(t *testing.T) (*blockstore.SQLite, string, string) {
 	if err != nil {
 		t.Fatalf("open blockstore: %v", err)
 	}
+	attachTestManifestStore(bs)
 	t.Cleanup(func() { bs.Close() })
 	return bs, path, p.ID
 }
@@ -213,9 +214,6 @@ func TestReaderPinSurvivesBlockDelete(t *testing.T) {
 	if !live[cb.packKey] || !live[cb.manifestKey] {
 		t.Fatalf("reader pin does not keep manifest and pack live: %v", live)
 	}
-	if n, err := bs.PruneManifests(ctx); err != nil || n != 0 {
-		t.Fatalf("PruneManifests with reader = %d, %v; want 0", n, err)
-	}
 	present := map[string]bool{cb.packKey: true, cb.manifestKey: true}
 	now := time.Now().UTC()
 	if err := bs.RecordGCScan(ctx, present, live, now); err != nil {
@@ -226,9 +224,6 @@ func TestReaderPinSurvivesBlockDelete(t *testing.T) {
 	}
 	if err := bs.ReleaseReader(ctx, cb.block.ID, reader.ID); err != nil {
 		t.Fatalf("release reader: %v", err)
-	}
-	if n, err := bs.PruneManifests(ctx); err != nil || n != 1 {
-		t.Fatalf("PruneManifests after reader release = %d, %v; want 1", n, err)
 	}
 	live, _ = bs.LiveObjectKeys(ctx)
 	if len(live) != 0 {
@@ -343,49 +338,5 @@ func TestCommitValidationRejectsInvalidManifest(t *testing.T) {
 				t.Fatalf("head changed on failed commit: %q", got.HeadManifestKey)
 			}
 		})
-	}
-}
-
-func TestForkedManifestKeepsPackOwners(t *testing.T) {
-	ctx := context.Background()
-	bs, _, projectID := openAlignmentStore(t)
-	parent := commitTestBlock(t, bs, projectID, "parent")
-	if err := bs.Release(ctx, parent.block.ID, parent.writer, parent.ticket); err != nil {
-		t.Fatalf("release parent: %v", err)
-	}
-	child, err := bs.Fork(ctx, projectID, parent.block.ID, "child")
-	if err != nil {
-		t.Fatalf("fork: %v", err)
-	}
-	lease, err := bs.Claim(ctx, projectID, child.ID, "client_child")
-	if err != nil {
-		t.Fatalf("claim child: %v", err)
-	}
-	const size = int64(1 << 20)
-	newPack := "blocks/" + lease.Ticket + "/p2.pack"
-	newData := make([]byte, api.BlockExtentSize)
-	newData[0] = 0x77
-	extents := []api.BlockExtent{
-		{Start: 0, Length: api.BlockExtentSize, Pack: parent.packKey, Offset: 0, SHA256: sum(parent.packData)},
-		{Start: api.BlockExtentSize, Length: api.BlockExtentSize, Pack: newPack, Offset: 0, SHA256: sum(newData)},
-	}
-	m, raw, sha := stageVersion(t, bs, child.ID, lease.Writer, lease.Ticket, "m1", size, extents, map[string][]byte{newPack: newData})
-	staged, _ := bs.Staged(ctx, child.ID, lease.Ticket)
-	if _, err := bs.Commit(ctx, child.ID, lease.Writer, lease.Ticket, parent.manifestKey, m, int64(len(raw)), sha, raw, staged); err != nil {
-		t.Fatalf("commit child: %v", err)
-	}
-	opened, err := bs.Open(ctx, child.ID, lease.Writer, lease.Ticket)
-	if err != nil {
-		t.Fatalf("open child: %v", err)
-	}
-	owners := map[string]string{}
-	for _, o := range opened.Objects {
-		owners[o.Key] = o.Owner
-	}
-	if owners[parent.packKey] != parent.block.ID {
-		t.Fatalf("inherited pack owner = %q, want parent %q", owners[parent.packKey], parent.block.ID)
-	}
-	if owners[newPack] != child.ID {
-		t.Fatalf("new pack owner = %q, want child %q", owners[newPack], child.ID)
 	}
 }
