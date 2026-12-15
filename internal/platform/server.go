@@ -120,6 +120,8 @@ type Server struct {
 	// no repository is configured.
 	objects    blockstore.ObjectStore
 	repository string
+	// blockGCListedAt is when the sweeper last listed block objects.
+	blockGCListedAt time.Time
 }
 
 // SetGatewayAddr records where the gateway listens.
@@ -396,17 +398,11 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/boxes/"):
 		s.routeBox(w, r, strings.TrimPrefix(path, "/boxes/"))
 	case path == "/blocks" && r.Method == http.MethodGet:
-		if !s.rejectIfBlocksFenced(w, r) {
-			s.listBlocks(w, r)
-		}
+		s.listBlocks(w, r)
 	case path == "/blocks" && r.Method == http.MethodPost:
-		if !s.rejectIfBlocksFenced(w, r) {
-			s.createBlock(w, r)
-		}
+		s.createBlock(w, r)
 	case strings.HasPrefix(path, "/blocks/"):
-		if !s.rejectIfBlocksFenced(w, r) {
-			s.routeBlock(w, r, strings.TrimPrefix(path, "/blocks/"))
-		}
+		s.routeBlock(w, r, strings.TrimPrefix(path, "/blocks/"))
 	case path == "/fleets" && r.Method == http.MethodGet:
 		s.listFleets(w, r)
 	case path == "/fleets" && r.Method == http.MethodPost:

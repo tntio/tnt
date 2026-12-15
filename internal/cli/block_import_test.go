@@ -1,9 +1,29 @@
 package cli
 
 import (
+	"bytes"
+	"context"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"gitea.com/tnthub/tnt/internal/project"
 )
+
+func runServerBlockCLI(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	env := &Env{
+		Output:    "text",
+		Store:     project.NewStore(),
+		StatePath: filepath.Join(t.TempDir(), "state.db"),
+		Stdin:     strings.NewReader(""),
+		Stdout:    &out,
+		Stderr:    &errOut,
+	}
+	code := Run(context.Background(), args, env)
+	return code, out.String(), errOut.String()
+}
 
 func TestBlockImportCLIHelpAndUsage(t *testing.T) {
 	t.Setenv("TNT_CONFIG_DIR", t.TempDir())

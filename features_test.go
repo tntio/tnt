@@ -1160,8 +1160,7 @@ func ensureState(ctx context.Context, t *testing.T) (context.Context, *scenarioS
 
 	srv := platform.NewLocalServer(st.statePath)
 	if strings.HasSuffix(feature, "block.feature") && featureBlockStoreRepo != "" {
-		// Every scenario has its own database epoch, so each gets a fresh
-		// object store rather than inheriting the previous epoch marker.
+		// Every scenario gets a fresh object store.
 		if featureBlockStoreInstance != nil {
 			featureBlockStoreInstance.reset()
 		}

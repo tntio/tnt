@@ -42,29 +42,7 @@ func (s *Server) SetBlockRepository(raw string) error {
 	}
 	s.objects = blockstore.NewS3(cfg)
 	s.repository = raw
-	if s.blocks != nil {
-		if _, err := blockstore.SyncBlockStoreState(context.Background(), s.blocks, s.objects, time.Now()); err != nil {
-			return err
-		}
-	}
 	return nil
-}
-
-func (s *Server) blockStoreFenced(r *http.Request) bool {
-	if s.blocks == nil {
-		return false
-	}
-	state, err := s.blocks.StoreState(r.Context())
-	return err == nil && state.Fenced
-}
-
-func (s *Server) rejectIfBlocksFenced(w http.ResponseWriter, r *http.Request) bool {
-	if !s.blockStoreFenced(r) {
-		return false
-	}
-	writeError(r, w, http.StatusServiceUnavailable, api.CodeBlockFenced,
-		"the block store is fenced for recovery")
-	return true
 }
 
 func (s *Server) blockView(caller store.Project, b blockstore.Block) api.Block {
@@ -1208,17 +1186,10 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 	}
 	live, liveErr := s.blocks.LiveObjectKeys(ctx)
 	if s.objects == nil {
-		if liveErr == nil {
-			if _, err := s.blocks.RefreshRetirements(ctx, live, now); err != nil {
-				s.hub.logf("could not update block retirements: %v", err)
-			}
-		}
 		return
 	}
 	var present map[string]bool
-	lastListRaw, _ := s.blocks.GetMeta(ctx, "gc_last_list_at")
-	lastList, _ := time.Parse(time.RFC3339, lastListRaw)
-	if lastList.IsZero() || now.Sub(lastList) >= blockGCListInterval {
+	if s.blockGCListedAt.IsZero() || now.Sub(s.blockGCListedAt) >= blockGCListInterval {
 		if liveErr != nil {
 			s.hub.logf("could not collect live block objects: %v", liveErr)
 		} else if keys, err := s.objects.List(ctx, blockPrefix); err != nil {
@@ -1230,8 +1201,8 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 			}
 			if err := s.blocks.RecordGCScan(ctx, present, live, now); err != nil {
 				s.hub.logf("could not record block GC scan: %v", err)
-			} else if err := s.blocks.SetMeta(ctx, "gc_last_list_at", now.UTC().Format(time.RFC3339)); err != nil {
-				s.hub.logf("could not persist block GC scan time: %v", err)
+			} else {
+				s.blockGCListedAt = now
 			}
 		}
 	}
@@ -1257,11 +1228,6 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 			}
 			delete(present, o.Key)
 		}
-	}
-	if completed, err := s.blocks.RefreshRetirements(ctx, live, now); err != nil {
-		s.hub.logf("could not update block retirements: %v", err)
-	} else if completed > 0 {
-		s.hub.logf("completed %d block retirement(s)", completed)
 	}
 }
 

@@ -1,7 +1,7 @@
 -- Blocks: logical disks owned by projects.
 --
 -- A block's metadata lives here; the bytes live in the object store. The
--- objects are immutable and keyed by lineage, ticket and UUID, and a
+-- objects are immutable and keyed by ticket and UUID, and a
 -- manifest describes the extents of one published version.
 
 CREATE TABLE blocks (
@@ -91,32 +91,6 @@ CREATE TABLE block_gc_objects (
 );
 
 CREATE INDEX block_gc_objects_status ON block_gc_objects (status, first_unreferenced_at);
-
--- Retirement records and completion proofs for deleted blocks.
-CREATE TABLE block_retirements (
-  id           TEXT NOT NULL PRIMARY KEY,
-  block_id     TEXT NOT NULL,
-  block_name   TEXT NOT NULL,
-  project_id   TEXT NOT NULL,
-  deleted_at   TEXT NOT NULL,
-  status       TEXT NOT NULL DEFAULT 'pending'
-    CHECK (status IN ('pending', 'complete')),
-  completed_at TEXT
-);
-
-CREATE INDEX block_retirements_status ON block_retirements (status, deleted_at);
-
-CREATE TABLE block_retirement_objects (
-  retirement_id TEXT NOT NULL REFERENCES block_retirements (id) ON DELETE CASCADE,
-  object_key    TEXT NOT NULL,
-  PRIMARY KEY (retirement_id, object_key)
-);
-
--- Store-wide epoch, global fence flag and persisted maintenance timestamps.
-CREATE TABLE block_store_meta (
-  name  TEXT NOT NULL PRIMARY KEY,
-  value TEXT NOT NULL
-);
 
 -- Read-only mounts pin a published head so GC and manifest pruning keep
 -- the packs that mount is reading. A pin is an independent lease and is

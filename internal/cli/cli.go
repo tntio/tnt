@@ -206,9 +206,6 @@ type globals struct {
 	// force allows `tnt block recover` to release an unexpired lease.
 	force    bool
 	forceSet bool
-	// epoch is the recovery epoch for `tnt server block recover`.
-	epoch    string
-	epochSet bool
 	// blockRepository is the object store the platform keeps block
 	// bytes in. It belongs to `tnt server`.
 	blockRepository    string
@@ -405,13 +402,6 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 		case "--force":
 			g.force = true
 			g.forceSet = true
-		case "--epoch":
-			v, err := needValue()
-			if err != nil {
-				return nil, err
-			}
-			g.epoch = v
-			g.epochSet = true
 		case "--stdio":
 			g.stdio = true
 			g.stdioSet = true
@@ -689,14 +679,12 @@ func foreignFlag(g *globals, group string, rest []string) (string, string) {
 	blockExport := group == "block" && sub == "export"
 	blockImport := group == "block" && sub == "import"
 
-	serverBlockRecover := group == "server" && sub == "block" && len(rest) > 1 && rest[1] == "recover"
 	for _, f := range []struct {
 		given   bool
 		name    string
 		owner   string
 		allowed bool
 	}{
-		{g.epochSet, "--epoch", "tnt server block recover", serverBlockRecover},
 		{g.stdioSet, "--stdio", "tnt box ssh", ssh},
 		{g.printConfig, "--print-config", "tnt box ssh", ssh},
 		{g.forwardSet, "--forward", "tnt box ssh", ssh},

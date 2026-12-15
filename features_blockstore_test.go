@@ -112,7 +112,7 @@ func (s *featureBlockStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 
-	// ListObjectsV2 is how the block sweeper and audit look at the store.
+	// ListObjectsV2 is how the block sweeper looks at the store.
 	if r.Method == http.MethodGet && key == "" && query.Get("list-type") == "2" {
 		prefix := query.Get("prefix")
 		s.mu.Lock()

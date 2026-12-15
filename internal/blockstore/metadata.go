@@ -102,14 +102,6 @@ type RecoverResult struct {
 	DroppedStaged  int
 }
 
-// GlobalRecoverResult says what a store-wide recovery changed.
-type GlobalRecoverResult struct {
-	FailedWriters  int
-	ClearedReaders int
-	DroppedStaged  int
-	Multipart      []MultipartUpload
-}
-
 // GCObject is one unreferenced object tracked by the persistent GC.
 type GCObject struct {
 	Key                 string
@@ -117,25 +109,6 @@ type GCObject struct {
 	LastCheckedAt       string
 	Status              string
 	DeletedAt           string
-}
-
-// Retirement is the deletion record and completion proof of one block.
-type Retirement struct {
-	ID          string
-	BlockID     string
-	BlockName   string
-	ProjectID   string
-	DeletedAt   string
-	Status      string
-	CompletedAt string
-	Objects     []string
-}
-
-// StoreState is the store-wide recovery epoch and fence.
-type StoreState struct {
-	Epoch    string
-	Fenced   bool
-	FencedAt string
 }
 
 // MultipartUpload is one in-flight S3 multipart upload recorded for a
@@ -188,14 +161,4 @@ type Metadata interface {
 	RecordGCScan(ctx context.Context, present, live map[string]bool, now time.Time) error
 	ClaimGCDue(ctx context.Context, cutoff, now time.Time, limit int) ([]GCObject, error)
 	FinishGCDelete(ctx context.Context, key string, success bool, now time.Time) error
-	RefreshRetirements(ctx context.Context, live map[string]bool, now time.Time) (int, error)
-	ListGCObjects(ctx context.Context) ([]GCObject, error)
-	ListRetirements(ctx context.Context) ([]Retirement, error)
-
-	EnsureStoreState(ctx context.Context) (StoreState, error)
-	StoreState(ctx context.Context) (StoreState, error)
-	SetStoreFence(ctx context.Context, epoch string, fenced bool, fencedAt string) error
-	GetMeta(ctx context.Context, name string) (string, error)
-	SetMeta(ctx context.Context, name, value string) error
-	RecoverStoreState(ctx context.Context, epoch string, now time.Time) (GlobalRecoverResult, error)
 }

@@ -501,32 +501,7 @@ func TestBlockReaderRefreshSurvivesDeletedBlockOverHTTP(t *testing.T) {
 	}
 }
 
-func TestBlockStoreFenceGuardsHTTPBlockEndpoints(t *testing.T) {
-	srv, _ := newTestServer(t)
-	project := newProject(t, srv)
-	ctx := context.Background()
-	if err := srv.blocks.SetStoreFence(ctx, "ep_test", true, time.Now().UTC().Format(time.RFC3339)); err != nil {
-		t.Fatalf("set fence: %v", err)
-	}
-	code, out := do(t, srv, http.MethodGet, "/api/v1/blocks", project, "")
-	if code != http.StatusServiceUnavailable || errorCode(out) != api.CodeBlockFenced {
-		t.Fatalf("fenced list blocks: status %d body %v, want 503 block_fenced", code, out)
-	}
-	code, out = do(t, srv, http.MethodPost, "/api/v1/blocks", project,
-		jsonBody(t, api.BlockCreateRequest{Name: "unreachable", Size: "1M", FS: api.BlockFSExt4}))
-	if code != http.StatusServiceUnavailable || errorCode(out) != api.CodeBlockFenced {
-		t.Fatalf("fenced create block: status %d body %v, want 503 block_fenced", code, out)
-	}
-	if err := srv.blocks.SetStoreFence(ctx, "ep_test", false, ""); err != nil {
-		t.Fatalf("clear fence: %v", err)
-	}
-	code, out = do(t, srv, http.MethodGet, "/api/v1/blocks", project, "")
-	if code != http.StatusOK {
-		t.Fatalf("unfenced list blocks: status %d body %v", code, out)
-	}
-}
-
-func TestBlockSweeperGCListIntervalRetirementAndDeletion(t *testing.T) {
+func TestBlockSweeperGCListIntervalAndDeletion(t *testing.T) {
 	srv, _ := newTestServer(t)
 	project := newProject(t, srv)
 	p := loadTestProject(t, srv.store.Path(), project)
@@ -555,11 +530,7 @@ func TestBlockSweeperGCListIntervalRetirementAndDeletion(t *testing.T) {
 		deleted[key] = true
 	}
 	if !deleted[packKey] || !deleted[manifestKey] {
-		t.Fatalf("sweeper did not delete retired objects: deleted=%v", objects.deleted)
-	}
-	retirements, err := srv.blocks.ListRetirements(ctx)
-	if err != nil || len(retirements) != 1 || retirements[0].Status != "complete" || retirements[0].CompletedAt == "" {
-		t.Fatalf("retirements after sweep = %+v, %v", retirements, err)
+		t.Fatalf("sweeper did not delete unreferenced objects: deleted=%v", objects.deleted)
 	}
 
 	// A new unreferenced object must wait for the next full listing instead
@@ -573,9 +544,7 @@ func TestBlockSweeperGCListIntervalRetirementAndDeletion(t *testing.T) {
 	if _, ok := objects.data[lateKey]; !ok {
 		t.Fatal("late object was deleted before it was listed")
 	}
-	if err := srv.blocks.SetMeta(ctx, "gc_last_list_at", time.Now().UTC().Add(-oldInterval).Format(time.RFC3339)); err != nil {
-		t.Fatalf("backdate last list: %v", err)
-	}
+	srv.blockGCListedAt = time.Now().UTC().Add(-oldInterval)
 	srv.sweepBlocks(ctx)
 	if objects.listCalls != 2 {
 		t.Fatalf("List calls after interval = %d, want 2", objects.listCalls)

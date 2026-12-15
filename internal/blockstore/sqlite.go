@@ -245,52 +245,6 @@ func (s *SQLite) Delete(ctx context.Context, projectID string, system bool, id s
 	if b.State == api.BlockStateAttached || b.WriterID != "" {
 		return api.NewFault(409, api.CodeBlockConflict, "block %q is attached", b.Name)
 	}
-	// Capture every object this block produced before the metadata that
-	// names it is pruned. A shared parent manifest or inherited pack is not
-	// part of this block's retirement proof; it stays owned by its producer.
-	keys := map[string]bool{}
-	collect := func(query string, args ...any) error {
-		rows, err := tx.QueryContext(ctx, query, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var key string
-			if err := rows.Scan(&key); err != nil {
-				return err
-			}
-			if key != "" {
-				keys[key] = true
-			}
-		}
-		return rows.Err()
-	}
-	if err := collect(`SELECT key FROM block_manifests WHERE block_id = ?`, id); err != nil {
-		return err
-	}
-	if err := collect(`SELECT object_key FROM block_manifest_objects WHERE owner_block_id = ?`, id); err != nil {
-		return err
-	}
-	if err := collect(`SELECT object_key FROM block_staged WHERE block_id = ?`, id); err != nil {
-		return err
-	}
-	retirementID, err := randomToken("ret_", 6)
-	if err != nil {
-		return err
-	}
-	now := stamp(time.Now())
-	if _, err := tx.ExecContext(ctx, `INSERT INTO block_retirements
-		(id, block_id, block_name, project_id, deleted_at, status)
-		VALUES (?, ?, ?, ?, ?, 'pending')`, retirementID, b.ID, b.Name, b.ProjectID, now); err != nil {
-		return err
-	}
-	for key := range keys {
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO block_retirement_objects
-			(retirement_id, object_key) VALUES (?, ?)`, retirementID, key); err != nil {
-			return err
-		}
-	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM block_staged WHERE block_id = ?`, id); err != nil {
 		return err
 	}

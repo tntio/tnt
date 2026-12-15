@@ -114,10 +114,6 @@ var helpTopics = map[string]helpKind{
 	"fleet service status":  helpOfLeaf,
 
 	"server":                 helpOfLeaf,
-	"server block":           helpOfGroup,
-	"server block fence":     helpOfLeaf,
-	"server block audit":     helpOfLeaf,
-	"server block recover":   helpOfLeaf,
 	"server service":         helpOfGroup,
 	"server service install": helpOfLeaf,
 	"server service start":   helpOfLeaf,
@@ -475,37 +471,13 @@ reach each other.`)
 	case "server":
 		writeHelp(w, "tnt server", "Serve the platform API locally.", `  tnt server [flags]
   tnt server service install|start|stop|status
-  tnt server block fence|audit|recover
 
 Flags:
   --addr <host:port>            Listen address (default `+DefaultServerAddr+`)
   --gateway <addr>              Where the machines publish (default the gateway address)
   --state <path>                Database to serve (default the platform's database)
   --block-repository <url>      Object store for blocks (or TNT_BLOCK_REPOSITORY)
-  --quiet                       Do not log the requests
-
-tnt server block commands run locally with administrator access to the
-state database and object store; they are not exposed over the HTTP API.`)
-	case "server block":
-		writeHelp(w, "tnt server block", "Manage global block-store recovery and audits.", `  tnt server block fence
-  tnt server block audit [--json]
-  tnt server block recover --epoch <epoch>
-
-All commands use --state and --block-repository (or TNT_BLOCK_REPOSITORY).`)
-	case "server block fence":
-		writeHelp(w, "tnt server block fence", "Fence the block store for global recovery.", `  tnt server block fence
-
-Returns the recovery epoch. While fenced, block API requests fail with
-block_fenced until recover succeeds.`)
-	case "server block audit":
-		writeHelp(w, "tnt server block audit", "Audit block metadata, GC state and object inventory.", `  tnt server block audit [--json]
-
-The audit is read-only and exits nonzero when it finds integrity issues.`)
-	case "server block recover":
-		writeHelp(w, "tnt server block recover", "Complete a fenced global block recovery.", `  tnt server block recover --epoch <epoch>
-
-Verifies live block objects, fails active writers, clears reader pins and
-staged uploads, aborts multipart uploads and unfences the store.`)
+  --quiet                       Do not log the requests`)
 	case "server service", "server service install", "server service start", "server service stop", "server service status":
 		writeHelp(w, "tnt server service", "Manage the platform server service.", `  tnt server service install|start|stop|status [--addr <host:port>] [--state <path>]`)
 	case "gateway":
