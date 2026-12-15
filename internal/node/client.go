@@ -59,6 +59,15 @@ const registerTimeout = 15 * time.Second
 // machine still.
 const stopTimeout = 30 * time.Second
 
+// shutdownTimeout is how long Close may spend stopping boxes whose root
+// blocks are mounted in this process and finishing those blocks.
+//
+// The NBD server for a box root block lives in this process. If the process
+// goes away without unmounting the block and releasing its writer, the kernel
+// keeps the mount attached to a dead NBD device and every access returns EIO.
+// That has to finish before systemd's stop timeout kills the process.
+const shutdownTimeout = 20 * time.Second
+
 // Client is a machine's side of the control channel.
 //
 // It holds one WebSocket to the platform, says hello, and then does what
@@ -92,6 +101,7 @@ type Client struct {
 	blockMu      sync.Mutex
 	blockMountMu sync.Mutex
 	blockHandles map[string]BlockHandle
+	closing      bool
 
 	// Fleet and Host say which fleet this machine serves.
 	Fleet string
@@ -394,6 +404,10 @@ func (c *Client) mountBlock(ctx context.Context, msg Message) (string, error) {
 	defer c.blockMountMu.Unlock()
 
 	c.blockMu.Lock()
+	if c.closing {
+		c.blockMu.Unlock()
+		return "", fmt.Errorf("this machine is shutting down")
+	}
 	existing := c.blockHandles[msg.BoxID]
 	c.blockMu.Unlock()
 	if existing != nil {
@@ -411,6 +425,11 @@ func (c *Client) mountBlock(ctx context.Context, msg Message) (string, error) {
 		return "", err
 	}
 	c.blockMu.Lock()
+	if c.closing {
+		c.blockMu.Unlock()
+		c.closeBoxBlockWhileShuttingDown(msg.BoxID, h)
+		return "", fmt.Errorf("this machine is shutting down")
+	}
 	if c.blockHandles == nil {
 		c.blockHandles = map[string]BlockHandle{}
 	}
@@ -443,6 +462,21 @@ func (c *Client) closeBlock(ctx context.Context, boxID string) error {
 		return nil
 	}
 	return h.Close(ctx)
+}
+
+// closeBoxBlockWhileShuttingDown stops a box whose mount was finishing as
+// shutdown began, then closes the root block with the same shutdown budget.
+func (c *Client) closeBoxBlockWhileShuttingDown(boxID string, h BlockHandle) {
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if c.Sandbox != nil {
+		if err := c.Sandbox.Stop(ctx, boxID); err != nil {
+			c.logf("could not stop the box %s while shutting down: %v", boxID, err)
+		}
+	}
+	if err := h.Close(ctx); err != nil {
+		c.logf("could not finish the root block of the box %s while shutting down: %v", boxID, err)
+	}
 }
 
 // sleep puts a box to sleep.
@@ -943,8 +977,11 @@ func (c *Client) reply(conn *websocket.Conn, msg Message) {
 
 // Close closes everything the machine holds open.
 //
-// The boxes keep running: they are containers, and a machine that loses
-// its control connection has not lost its work.
+// Boxes without a root block keep running: they are containers, and a machine
+// that loses its control connection has not lost its work. A box whose root
+// block is mounted here cannot keep running: the NBD server for that block is
+// this process, so Close stops the box and closes the block cleanly (unmount,
+// disconnect NBD and final checkpoint) before returning.
 func (c *Client) Close() {
 	if c.Publisher != nil {
 		c.Publisher.Close()
@@ -954,9 +991,38 @@ func (c *Client) Close() {
 	// does not go while a container is half stopped.
 	c.removing.Wait()
 
+	// No new root block may be mounted once shutdown starts. A mount that
+	// was already in flight sees closing and closes its own handle before
+	// releasing blockMountMu, so waiting for that lock makes sure no NBD
+	// device is left behind when Close returns.
+	c.blockMu.Lock()
+	c.closing = true
+	c.blockMu.Unlock()
+	c.blockMountMu.Lock()
+	c.blockMountMu.Unlock()
+
+	// The handles are taken out of the map under the lock so a concurrent
+	// closeBlock cannot close one of them twice.
+	c.blockMu.Lock()
+	handles := c.blockHandles
+	c.blockHandles = nil
+	c.blockMu.Unlock()
+
+	if len(handles) > 0 {
+		var wg sync.WaitGroup
+		for boxID, h := range handles {
+			wg.Add(1)
+			go func(boxID string, h BlockHandle) {
+				defer wg.Done()
+				c.closeBoxBlockWhileShuttingDown(boxID, h)
+			}(boxID, h)
+		}
+		wg.Wait()
+	}
+
 	// A stand-in sandbox holds its listeners in this process, and they
 	// go with it. A podman sandbox has nothing to close: its containers
-	// are the boxes, and they stay up.
+	// without root blocks are the boxes, and they stay up.
 	if closer, ok := c.Sandbox.(io.Closer); ok {
 		closer.Close()
 	}
