@@ -58,14 +58,11 @@ func TestBlockSweeperDefersUnreferencedObjectsForGracePeriod(t *testing.T) {
 	if _, err := srv.blocks.DB().Exec(`UPDATE blocks SET head_manifest_key = ? WHERE id = ?`, head, b.ID); err != nil {
 		t.Fatalf("set head: %v", err)
 	}
-	if _, err := srv.blocks.DB().Exec(`INSERT INTO block_manifests (key, block_id, size, sha256, created_at) VALUES (?, ?, 2, '', ?)`, head, b.ID, time.Now().UTC().Format(time.RFC3339)); err != nil {
-		t.Fatalf("insert head manifest: %v", err)
-	}
 	if _, err := srv.blocks.DB().Exec(`INSERT INTO block_manifest_objects (manifest_key, object_key, size, sha256) VALUES (?, ?, 1, '')`, head, live); err != nil {
 		t.Fatalf("insert live object: %v", err)
 	}
-	if _, err := srv.blocks.DB().Exec(`INSERT INTO block_manifests (key, block_id, size, sha256, created_at) VALUES (?, ?, 2, '', ?)`, orphan, b.ID, time.Now().UTC().Format(time.RFC3339)); err != nil {
-		t.Fatalf("insert orphan manifest: %v", err)
+	if _, err := srv.blocks.DB().Exec(`INSERT INTO block_manifest_objects (manifest_key, object_key, size, sha256) VALUES (?, ?, 1, '')`, orphan, "blocks/t1/orphan.pack"); err != nil {
+		t.Fatalf("insert orphan manifest objects: %v", err)
 	}
 	objects := &fakeObjectStore{keys: map[string]bool{head: true, live: true, dead: true}, deleted: map[string]bool{}}
 	srv.setBlockObjects(objects)
@@ -78,7 +75,7 @@ func TestBlockSweeperDefersUnreferencedObjectsForGracePeriod(t *testing.T) {
 		t.Fatal("sweeper deleted an unreferenced object before the grace period")
 	}
 	var orphanCount int
-	if err := srv.blocks.DB().QueryRow(`SELECT COUNT(*) FROM block_manifests WHERE key = ?`, orphan).Scan(&orphanCount); err != nil {
+	if err := srv.blocks.DB().QueryRow(`SELECT COUNT(*) FROM block_manifest_objects WHERE manifest_key = ?`, orphan).Scan(&orphanCount); err != nil {
 		t.Fatalf("count orphan manifest: %v", err)
 	}
 	if orphanCount != 0 {
