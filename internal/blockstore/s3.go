@@ -356,33 +356,50 @@ func (s *S3) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
-// List lists object keys under a prefix.
+// List lists object keys under a prefix, following continuation tokens so a
+// bucket with more than one ListObjects page is never silently truncated.
 func (s *S3) List(ctx context.Context, prefix string) ([]string, error) {
-	q := url.Values{}
-	q.Set("list-type", "2")
-	if prefix != "" {
-		q.Set("prefix", prefix)
+	keys := []string{}
+	token := ""
+	for {
+		q := url.Values{}
+		q.Set("list-type", "2")
+		if prefix != "" {
+			q.Set("prefix", prefix)
+		}
+		if token != "" {
+			q.Set("continuation-token", token)
+		}
+		resp, err := s.request(ctx, http.MethodGet, "", q, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			resp.Body.Close()
+			return nil, s3Error(resp, body)
+		}
+		var out struct {
+			Contents []struct {
+				Key string `xml:"Key"`
+			} `xml:"Contents"`
+			IsTruncated           bool   `xml:"IsTruncated"`
+			NextContinuationToken string `xml:"NextContinuationToken"`
+		}
+		err = xml.NewDecoder(resp.Body).Decode(&out)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range out.Contents {
+			keys = append(keys, c.Key)
+		}
+		if !out.IsTruncated {
+			return keys, nil
+		}
+		if out.NextContinuationToken == "" || out.NextContinuationToken == token {
+			return nil, fmt.Errorf("object store returned a truncated listing without a next continuation token")
+		}
+		token = out.NextContinuationToken
 	}
-	resp, err := s.request(ctx, http.MethodGet, "", q, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, s3Error(resp, body)
-	}
-	var out struct {
-		Contents []struct {
-			Key string `xml:"Key"`
-		} `xml:"Contents"`
-	}
-	if err := xml.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, err
-	}
-	keys := make([]string, 0, len(out.Contents))
-	for _, c := range out.Contents {
-		keys = append(keys, c.Key)
-	}
-	return keys, nil
 }

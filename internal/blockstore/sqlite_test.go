@@ -203,3 +203,88 @@ func TestExpiredLeaseReleasesWriterAndStagedObjects(t *testing.T) {
 		t.Fatalf("staged after sweep = %+v, want none", staged)
 	}
 }
+
+func TestCommitRetryAfterLostReplyIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	bs, projectID := openTestStore(t)
+	const size = int64(1 << 20)
+	b, err := bs.Create(ctx, projectID, "data", size, api.BlockFSExt4)
+	if err != nil {
+		t.Fatalf("create block: %v", err)
+	}
+	lease, err := bs.Claim(ctx, projectID, b.ID, "client_test")
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	writer, ticket := lease.Writer, lease.Ticket
+	packKey := "blocks/" + ticket + "/p1.pack"
+	packData := make([]byte, api.BlockExtentSize)
+	packData[0] = 0x42
+	extents := []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0, SHA256: sum(packData)}}
+	manifestKey, raw, sha := stageVersion(t, bs, b.ID, writer, ticket, "m1", size, extents, map[string][]byte{packKey: packData})
+	staged, err := bs.Staged(ctx, b.ID, ticket)
+	if err != nil {
+		t.Fatalf("staged: %v", err)
+	}
+	first, err := bs.Commit(ctx, b.ID, writer, ticket, "", manifestKey, int64(len(raw)), sha, raw, staged)
+	if err != nil {
+		t.Fatalf("first commit: %v", err)
+	}
+	// The client lost the first reply and retries the exact same request.
+	retry, err := bs.Commit(ctx, b.ID, writer, ticket, "", manifestKey, int64(len(raw)), sha, raw, staged)
+	if err != nil {
+		t.Fatalf("retried commit: %v", err)
+	}
+	if retry.Head != first.Head || retry.Head != manifestKey {
+		t.Fatalf("retry head = %q, want %q", retry.Head, manifestKey)
+	}
+	// A different manifest under the stale expected head must still conflict.
+	otherKey, otherRaw, otherSHA := stageVersion(t, bs, b.ID, writer, ticket, "m2", size, extents, map[string][]byte{packKey: packData})
+	if _, err := bs.Commit(ctx, b.ID, writer, ticket, "", otherKey, int64(len(otherRaw)), otherSHA, otherRaw, nil); err == nil {
+		t.Fatal("stale-head commit of a different manifest succeeded")
+	}
+}
+
+func TestPruneManifestsDropsOldHeads(t *testing.T) {
+	ctx := context.Background()
+	bs, projectID := openTestStore(t)
+	const size = int64(1 << 20)
+	b, err := bs.Create(ctx, projectID, "data", size, api.BlockFSExt4)
+	if err != nil {
+		t.Fatalf("create block: %v", err)
+	}
+	lease, err := bs.Claim(ctx, projectID, b.ID, "client_test")
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	writer, ticket := lease.Writer, lease.Ticket
+	packKey := "blocks/" + ticket + "/p1.pack"
+	packData := make([]byte, api.BlockExtentSize)
+	extents := []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0, SHA256: sum(packData)}}
+	m1, raw1, sha1 := stageVersion(t, bs, b.ID, writer, ticket, "m1", size, extents, map[string][]byte{packKey: packData})
+	staged, _ := bs.Staged(ctx, b.ID, ticket)
+	if _, err := bs.Commit(ctx, b.ID, writer, ticket, "", m1, int64(len(raw1)), sha1, raw1, staged); err != nil {
+		t.Fatalf("commit m1: %v", err)
+	}
+	m2, raw2, sha2 := stageVersion(t, bs, b.ID, writer, ticket, "m2", size, extents, map[string][]byte{packKey: packData})
+	staged, _ = bs.Staged(ctx, b.ID, ticket)
+	if _, err := bs.Commit(ctx, b.ID, writer, ticket, m1, m2, int64(len(raw2)), sha2, raw2, staged); err != nil {
+		t.Fatalf("commit m2: %v", err)
+	}
+	if n, err := bs.PruneManifests(ctx); err != nil || n != 1 {
+		t.Fatalf("PruneManifests = %d, %v; want 1", n, err)
+	}
+	var rows int
+	if err := bs.DB().QueryRow(`SELECT COUNT(*) FROM block_manifests WHERE key = ?`, m1).Scan(&rows); err != nil {
+		t.Fatalf("count old manifest: %v", err)
+	}
+	if rows != 0 {
+		t.Fatalf("old manifest still present")
+	}
+	if err := bs.DB().QueryRow(`SELECT COUNT(*) FROM block_manifest_objects WHERE manifest_key = ?`, m1).Scan(&rows); err != nil {
+		t.Fatalf("count old manifest objects: %v", err)
+	}
+	if rows != 0 {
+		t.Fatalf("old manifest object rows still present")
+	}
+}

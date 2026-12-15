@@ -1,12 +1,15 @@
 package blockwriter
 
 import (
+	"bufio"
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,13 +23,151 @@ import (
 )
 
 const (
-	pageSize          = api.BlockExtentSize
-	checkpointEvery   = 10 * time.Second
-	checkpointDirty   = int64(64 << 20)
-	checkpointAge     = time.Minute
-	heartbeatEvery    = 10 * time.Second
-	stageUploadTTLMax = 5 * time.Minute
+	pageSize           = api.BlockExtentSize
+	checkpointEvery    = 10 * time.Second
+	checkpointDirty    = int64(64 << 20)
+	checkpointAge      = time.Minute
+	heartbeatEvery     = 10 * time.Second
+	stageUploadTTLMax  = 5 * time.Minute
+	rangeSize          = int64(1 << 20)
+	rangeCacheSlots    = 64
+	extentChunkSize    = int64(1 << 20)
+	compactMinPacks    = 32
+	compactBudgetBytes = int64(64 << 20)
+	heartbeatFailLimit = 3
 )
+
+var (
+	// unpublishedSoftLimit and unpublishedHardLimit bound the bytes a writer
+	// may leave unpublished. The soft limit slows writes down; the hard limit
+	// makes them wait for a durable checkpoint. Variables rather than constants
+	// so tests can lower them without touching filesystem limits.
+	unpublishedSoftLimit int64 = 1 << 30
+	unpublishedHardLimit int64 = 2 << 30
+)
+
+var (
+	// ErrLeaseLost says the platform no longer accepts this writer.
+	ErrLeaseLost = errors.New("block writer lease lost")
+	// ErrNoSpace says the unpublished write layer is full and no checkpoint is
+	// making progress.
+	ErrNoSpace = errors.New("too many unpublished block writes")
+)
+
+// rangeKey identifies one 1 MiB range of a pack object.
+type rangeKey struct {
+	pack  string
+	index int64
+}
+
+// rangeCall joins concurrent misses of the same range.
+type rangeCall struct {
+	done chan struct{}
+	data []byte
+	err  error
+}
+
+// rangeCache is a bounded, per-writer cache of immutable pack ranges.
+type rangeCache struct {
+	mu       sync.Mutex
+	max      int
+	entries  map[rangeKey]*list.Element
+	lru      *list.List
+	inflight map[rangeKey]*rangeCall
+}
+
+type rangeEntry struct {
+	key  rangeKey
+	data []byte
+}
+
+func newRangeCache(max int) *rangeCache {
+	if max <= 0 {
+		max = rangeCacheSlots
+	}
+	return &rangeCache{
+		max: max, entries: map[rangeKey]*list.Element{}, lru: list.New(),
+		inflight: map[rangeKey]*rangeCall{},
+	}
+}
+
+func (c *rangeCache) get(key rangeKey, fetch func() ([]byte, error)) ([]byte, error) {
+	c.mu.Lock()
+	if el, ok := c.entries[key]; ok {
+		c.lru.MoveToFront(el)
+		data := el.Value.(*rangeEntry).data
+		c.mu.Unlock()
+		return data, nil
+	}
+	if call, ok := c.inflight[key]; ok {
+		c.mu.Unlock()
+		<-call.done
+		return call.data, call.err
+	}
+	call := &rangeCall{done: make(chan struct{})}
+	c.inflight[key] = call
+	c.mu.Unlock()
+
+	data, err := fetch()
+
+	c.mu.Lock()
+	delete(c.inflight, key)
+	if err == nil {
+		el := c.lru.PushFront(&rangeEntry{key: key, data: data})
+		c.entries[key] = el
+		for c.lru.Len() > c.max {
+			back := c.lru.Back()
+			if back == nil {
+				break
+			}
+			c.lru.Remove(back)
+			delete(c.entries, back.Value.(*rangeEntry).key)
+		}
+	}
+	call.data, call.err = data, err
+	close(call.done)
+	c.mu.Unlock()
+	return data, err
+}
+
+// writeLayer is one local COW layer of sparse 4 KiB pages.
+type writeLayer struct {
+	file  *os.File
+	dirty map[int64]bool // page contents live in file
+	zero  map[int64]bool // page reads as zero and is not uploaded
+}
+
+func newWriteLayer(size int64) (*writeLayer, error) {
+	f, err := os.CreateTemp("", "tnt-block-*")
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Truncate(size); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return nil, err
+	}
+	return &writeLayer{file: f, dirty: map[int64]bool{}, zero: map[int64]bool{}}, nil
+}
+
+func (l *writeLayer) pages() int {
+	if l == nil {
+		return 0
+	}
+	return len(l.dirty) + len(l.zero)
+}
+
+func (l *writeLayer) close() {
+	if l == nil {
+		return
+	}
+	if l.file != nil {
+		name := l.file.Name()
+		l.file.Close()
+		os.Remove(name)
+		l.file = nil
+	}
+}
 
 // Writer is one block's writer: a sparse local write layer over the
 // published head, with checkpoints straight to the object store.
@@ -40,24 +181,39 @@ type Writer struct {
 	head   string
 	lease  api.BlockLease
 
+	mu         sync.Mutex
 	manifest   *api.BlockManifest
 	objectURLs map[string]string
-	cache      map[string][]byte
-	// verified records extents whose checksum has already been checked.
-	// A pack is immutable, so one check is good for the rest of the
-	// writer's life; hashing a large extent on every 4K read would make
-	// the NBD device miss its request timeout.
+	objectSize map[string]int64
+	// verified records extent checksums already checked. Packs are immutable,
+	// so one check is good for the rest of the writer's life.
 	verified map[string]bool
 
-	tmp         *os.File
-	dirty       map[int64]bool
-	dirtyBytes  int64
-	lastPublish time.Time
+	// active receives new writes. frozen is a cut being published or waiting
+	// to be folded back after a failed publication.
+	active *writeLayer
+	frozen *writeLayer
 
-	mu       sync.Mutex
-	stopOnce sync.Once
+	unpublished int64
+	lastPublish time.Time
+	failed      error
+	durableCh   chan struct{}
+
+	// writeMu serializes writes and layer rotations, so a page is never split
+	// across a cut. Network I/O never holds writeMu or mu.
+	writeMu sync.Mutex
+	// pubMu serializes publications and compaction passes.
+	pubMu sync.Mutex
+
 	stop     chan struct{}
+	stopOnce sync.Once
 	wg       sync.WaitGroup
+	wake     chan struct{}
+
+	rangeCache *rangeCache
+	prefetchMu sync.Mutex
+	prefetch   map[rangeKey]bool
+	lastRange  map[string]int64
 }
 
 func randomID(prefix string, n int) (string, error) {
@@ -101,45 +257,129 @@ func newWriter(ctx context.Context, client *api.Client, block api.Block, writer,
 	if err != nil {
 		return nil, err
 	}
-	tmp, err := os.CreateTemp("", "tnt-block-*")
+	active, err := newWriteLayer(size)
 	if err != nil {
 		return nil, fmt.Errorf("make the write layer: %w", err)
-	}
-	if err := tmp.Truncate(size); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return nil, fmt.Errorf("size the write layer: %w", err)
 	}
 	w := &Writer{
 		client: client, block: block, size: size, fs: block.FS,
 		writer: writer, ticket: ticket,
-		objectURLs: map[string]string{}, cache: map[string][]byte{},
-		verified: map[string]bool{},
-		tmp:      tmp, dirty: map[int64]bool{}, stop: make(chan struct{}),
+		objectURLs: map[string]string{}, objectSize: map[string]int64{},
+		verified:    map[string]bool{},
+		active:      active,
+		lastPublish: time.Now(),
+		durableCh:   make(chan struct{}),
+		stop:        make(chan struct{}),
+		wake:        make(chan struct{}, 1),
+		rangeCache:  newRangeCache(rangeCacheSlots),
+		prefetch:    map[rangeKey]bool{},
+		lastRange:   map[string]int64{},
 	}
-	if err := w.refreshOpenLocked(ctx); err != nil {
-		w.cleanupTemp()
+	open, err := w.openState(ctx)
+	if err != nil {
+		w.cleanupLayers()
 		return nil, err
 	}
+	w.applyOpen(open)
 	return w, nil
 }
 
-func (w *Writer) cleanupTemp() {
-	if w.tmp != nil {
-		name := w.tmp.Name()
-		w.tmp.Close()
-		os.Remove(name)
-		w.tmp = nil
+func (w *Writer) cleanupLayers() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.active != nil {
+		w.active.close()
+		w.active = nil
+	}
+	if w.frozen != nil {
+		w.frozen.close()
+		w.frozen = nil
+	}
+}
+
+func (w *Writer) recountUnpublishedLocked() {
+	w.unpublished = int64(w.active.pages()+w.frozen.pages()) * pageSize
+}
+
+// openState fetches the head manifest and signed URLs without touching the
+// writer's current state, so a read URL can be refreshed while writes continue.
+func (w *Writer) openState(ctx context.Context) (*api.BlockOpen, error) {
+	open, err := w.client.OpenBlock(ctx, w.block.ID, w.writer, w.ticket)
+	if err != nil {
+		return nil, err
+	}
+	return open, nil
+}
+
+func (w *Writer) urlsFromOpen(open *api.BlockOpen) (map[string]string, map[string]int64) {
+	urls := map[string]string{}
+	sizes := map[string]int64{}
+	if open.Head != "" {
+		if open.ManifestURL != "" {
+			urls[open.Head] = open.ManifestURL
+		}
+		sizes[open.Head] = int64(len(mustMarshalManifest(open.Manifest)))
+	}
+	for _, o := range open.Objects {
+		if o.URL != "" {
+			urls[o.Key] = o.URL
+		}
+		sizes[o.Key] = o.Size
+	}
+	return urls, sizes
+}
+
+func mustMarshalManifest(m *api.BlockManifest) []byte {
+	if m == nil {
+		return nil
+	}
+	raw, _ := json.Marshal(m)
+	return raw
+}
+
+func (w *Writer) applyOpen(open *api.BlockOpen) {
+	urls, sizes := w.urlsFromOpen(open)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.lease = open.BlockLease
+	w.head = open.Head
+	w.manifest = open.Manifest
+	w.objectURLs = urls
+	w.objectSize = sizes
+}
+
+func (w *Writer) setFailedLocked(err error) {
+	if w.failed == nil {
+		w.failed = err
+	}
+	w.stopOnce.Do(func() { close(w.stop) })
+}
+
+func (w *Writer) failedErr() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.failed
+}
+
+func (w *Writer) signalWake() {
+	select {
+	case w.wake <- struct{}{}:
+	default:
 	}
 }
 
 // StartMaintenance starts the heartbeat and background checkpoint loop.
 func (w *Writer) StartMaintenance(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	w.wg.Add(1)
 	go func() {
 		defer w.wg.Done()
-		ticker := time.NewTicker(checkpointEvery)
+		ticker := time.NewTicker(heartbeatEvery)
 		defer ticker.Stop()
+		lastHeartbeat := time.Now()
+		consecutiveFailures := 0
 		for {
 			select {
 			case <-ctx.Done():
@@ -147,25 +387,52 @@ func (w *Writer) StartMaintenance(ctx context.Context) {
 			case <-w.stop:
 				return
 			case <-ticker.C:
-				w.mu.Lock()
-				needHeartbeat := w.writer != "" && w.ticket != ""
-				_ = needHeartbeat
-				w.mu.Unlock()
-				if w.writer != "" && w.ticket != "" {
-					if _, err := w.client.HeartbeatBlock(ctx, w.block.ID, w.writer, w.ticket); err != nil {
-						// A lost lease is fatal for the writer; the
-						// command's next checkpoint will say why.
-						continue
+			case <-w.wake:
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			w.mu.Lock()
+			failed := w.failed
+			hasLease := w.writer != "" && w.ticket != ""
+			w.mu.Unlock()
+			if failed != nil {
+				return
+			}
+			if hasLease && time.Since(lastHeartbeat) >= heartbeatEvery {
+				lastHeartbeat = time.Now()
+				if _, err := w.client.HeartbeatBlock(ctx, w.block.ID, w.writer, w.ticket); err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					consecutiveFailures++
+					if consecutiveFailures >= heartbeatFailLimit {
+						w.mu.Lock()
+						w.setFailedLocked(fmt.Errorf("%w: %v", ErrLeaseLost, err))
+						w.mu.Unlock()
+						return
+					}
+				} else {
+					consecutiveFailures = 0
+				}
+			}
+			w.mu.Lock()
+			dirty := w.active != nil && w.active.pages() > 0
+			unpublished := w.unpublished
+			age := time.Since(w.lastPublish)
+			activeBytes := int64(w.active.pages()) * pageSize
+			w.mu.Unlock()
+			if dirty && (unpublished >= unpublishedHardLimit/2 || age >= checkpointAge || activeBytes >= checkpointDirty) {
+				if err := w.Publish(ctx); err != nil && ctx.Err() == nil {
+					if !errors.Is(err, ErrLeaseLost) {
+						fmt.Fprintf(os.Stderr, "tnt block: background checkpoint failed: %v\n", err)
 					}
 				}
-				w.mu.Lock()
-				dirtyBytes := w.dirtyBytes
-				dirty := len(w.dirty) > 0
-				age := time.Since(w.lastPublish)
-				w.mu.Unlock()
-				if dirty && (dirtyBytes >= checkpointDirty || age >= checkpointAge) {
-					if err := w.Publish(ctx); err != nil {
-						fmt.Fprintf(os.Stderr, "tnt block: background checkpoint failed: %v\n", err)
+			}
+			if ctx.Err() == nil {
+				if err := w.maybeCompact(ctx); err != nil && ctx.Err() == nil {
+					if !errors.Is(err, ErrLeaseLost) {
+						fmt.Fprintf(os.Stderr, "tnt block: background compaction failed: %v\n", err)
 					}
 				}
 			}
@@ -179,32 +446,38 @@ func (w *Writer) StopMaintenance() {
 	w.wg.Wait()
 }
 
-// refreshOpenLocked fetches the head manifest and signed URLs.
-func (w *Writer) refreshOpenLocked(ctx context.Context) error {
+// Refresh re-signs the read URLs before they expire.
+func (w *Writer) Refresh(ctx context.Context) error {
 	open, err := w.client.OpenBlock(ctx, w.block.ID, w.writer, w.ticket)
 	if err != nil {
 		return err
 	}
+	urls, sizes := w.urlsFromOpen(open)
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	w.lease = open.BlockLease
 	w.head = open.Head
 	w.manifest = open.Manifest
-	w.objectURLs = map[string]string{}
-	if open.ManifestURL != "" {
-		w.objectURLs[open.Head] = open.ManifestURL
-	}
-	for _, o := range open.Objects {
-		if o.URL != "" {
-			w.objectURLs[o.Key] = o.URL
-		}
-	}
+	w.objectURLs = urls
+	w.objectSize = sizes
 	return nil
 }
 
-// Refresh re-signs the read URLs before they expire.
-func (w *Writer) Refresh(ctx context.Context) error {
+func (w *Writer) refreshURLs(ctx context.Context) error {
+	open, err := w.client.OpenBlock(ctx, w.block.ID, w.writer, w.ticket)
+	if err != nil {
+		return err
+	}
+	urls, sizes := w.urlsFromOpen(open)
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.refreshOpenLocked(ctx)
+	for k, v := range urls {
+		w.objectURLs[k] = v
+	}
+	for k, v := range sizes {
+		w.objectSize[k] = v
+	}
+	w.mu.Unlock()
+	return nil
 }
 
 // Head returns the manifest key the writer is based on.
@@ -226,12 +499,6 @@ func (w *Writer) Empty() bool {
 
 // ReadAt reads from the block's virtual disk.
 func (w *Writer) ReadAt(p []byte, off int64) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.readAtLocked(p, off)
-}
-
-func (w *Writer) readAtLocked(p []byte, off int64) (int, error) {
 	if off < 0 || off >= w.size {
 		return 0, io.EOF
 	}
@@ -246,8 +513,8 @@ func (w *Writer) readAtLocked(p []byte, off int64) (int, error) {
 		if int64(len(p)) < chunk {
 			chunk = int64(len(p))
 		}
-		var buf [pageSize]byte
-		if err := w.readPageLocked(page, buf[:]); err != nil {
+		buf := make([]byte, pageSize)
+		if err := w.readPage(page, buf); err != nil {
 			return total, err
 		}
 		copy(p[:chunk], buf[pageOff:pageOff+chunk])
@@ -258,34 +525,61 @@ func (w *Writer) readAtLocked(p []byte, off int64) (int, error) {
 	return total, nil
 }
 
-func (w *Writer) readPageLocked(page int64, out []byte) error {
-	// The write layer is authoritative for dirty pages.
-	if w.dirty[page] {
-		n, err := w.tmp.ReadAt(out, page*pageSize)
-		if err != nil && err != io.EOF {
-			return err
-		}
-		for i := n; i < len(out); i++ {
-			out[i] = 0
-		}
-		return nil
+func (w *Writer) readPage(page int64, out []byte) error {
+	w.mu.Lock()
+	if w.failed != nil {
+		err := w.failed
+		w.mu.Unlock()
+		return err
 	}
+	readLayer := func(l *writeLayer) (bool, error) {
+		if l == nil {
+			return false, nil
+		}
+		if l.zero[page] {
+			for i := range out {
+				out[i] = 0
+			}
+			return true, nil
+		}
+		if l.dirty[page] {
+			n, err := l.file.ReadAt(out, page*pageSize)
+			if err != nil && err != io.EOF {
+				return true, err
+			}
+			for i := n; i < len(out); i++ {
+				out[i] = 0
+			}
+			return true, nil
+		}
+		return false, nil
+	}
+	if ok, err := readLayer(w.active); ok || err != nil {
+		w.mu.Unlock()
+		return err
+	}
+	if ok, err := readLayer(w.frozen); ok || err != nil {
+		w.mu.Unlock()
+		return err
+	}
+	manifest := w.manifest
+	w.mu.Unlock()
+
 	for i := range out {
 		out[i] = 0
 	}
-	if w.manifest == nil {
+	if manifest == nil {
 		return nil
 	}
 	start := page * pageSize
 	end := start + pageSize
-	for _, e := range w.manifest.Extents {
+	for _, e := range manifest.Extents {
 		if e.Start >= end {
 			break
 		}
 		if e.Start+e.Length <= start {
 			continue
 		}
-		// Fill the part of this page covered by the extent.
 		from := start
 		if e.Start > from {
 			from = e.Start
@@ -295,95 +589,315 @@ func (w *Writer) readPageLocked(page int64, out []byte) error {
 			to = e.Start + e.Length
 		}
 		length := to - from
-		if length <= 0 {
+		if length <= 0 || e.Zero {
 			continue
 		}
-		if e.Zero {
-			continue
-		}
-		pack, err := w.fetchPackLocked(e.Pack)
-		if err != nil {
+		if err := w.verifyExtent(e); err != nil {
 			return err
 		}
 		packOff := e.Offset + (from - e.Start)
-		if packOff < 0 || packOff+length > int64(len(pack)) {
-			return fmt.Errorf("manifest extent points outside pack %s", e.Pack)
-		}
-		data := pack[packOff : packOff+length]
-		if err := w.verifyExtentLocked(e, pack); err != nil {
+		if err := w.readPackRange(e.Pack, packOff, length, out[from-start:from-start+length]); err != nil {
 			return err
 		}
-		copy(out[from-start:from-start+length], data)
 	}
 	return nil
 }
 
-// verifyExtentLocked checks an extent's checksum once. Packs are
-// immutable and the result is kept in the writer, so a large extent is
-// not hashed again on every page read.
-func (w *Writer) verifyExtentLocked(e api.BlockExtent, pack []byte) error {
-	if e.SHA256 == "" || e.Offset < 0 || e.Offset+e.Length > int64(len(pack)) {
+// verifyExtent checks an extent's checksum once. New manifests split large
+// extents into at most extentChunkSize pieces, so verifying one piece only
+// touches its ranges rather than downloading a whole legacy pack extent.
+func (w *Writer) verifyExtent(e api.BlockExtent) error {
+	if e.SHA256 == "" || e.Length <= 0 || e.Length > extentChunkSize {
 		return nil
 	}
 	key := fmt.Sprintf("%s:%d:%d:%s", e.Pack, e.Offset, e.Length, e.SHA256)
+	w.mu.Lock()
 	if w.verified[key] {
+		w.mu.Unlock()
 		return nil
 	}
-	if sha256Hex(pack[e.Offset:e.Offset+e.Length]) != e.SHA256 {
+	w.mu.Unlock()
+	data := make([]byte, e.Length)
+	if err := w.readPackRange(e.Pack, e.Offset, e.Length, data); err != nil {
+		return err
+	}
+	if sha256Hex(data) != e.SHA256 {
 		return fmt.Errorf("checksum mismatch in pack %s", e.Pack)
 	}
+	w.mu.Lock()
 	w.verified[key] = true
+	w.mu.Unlock()
 	return nil
 }
 
-func (w *Writer) fetchPackLocked(key string) ([]byte, error) {
-	if data, ok := w.cache[key]; ok {
-		return data, nil
+func (w *Writer) packURLAndSize(pack string) (string, int64, error) {
+	w.mu.Lock()
+	url := w.objectURLs[pack]
+	size, ok := w.objectSize[pack]
+	w.mu.Unlock()
+	if url != "" && ok {
+		return url, size, nil
 	}
-	url := w.objectURLs[key]
-	if url == "" {
-		return nil, fmt.Errorf("no read URL for pack %s", key)
-	}
-	data, status, err := httpGet(url)
-	if err != nil || status >= 400 {
-		// The signed URL may have expired. Re-open once to re-sign it.
-		if err2 := w.refreshOpenLocked(context.Background()); err2 == nil {
-			if url2 := w.objectURLs[key]; url2 != "" && url2 != url {
-				data, status, err = httpGet(url2)
-			}
+	if err := w.refreshURLs(context.Background()); err != nil {
+		if url == "" {
+			return "", 0, fmt.Errorf("no read URL for pack %s", pack)
 		}
 	}
+	w.mu.Lock()
+	url = w.objectURLs[pack]
+	size, ok = w.objectSize[pack]
+	w.mu.Unlock()
+	if url == "" {
+		return "", 0, fmt.Errorf("no read URL for pack %s", pack)
+	}
+	if !ok {
+		return "", 0, fmt.Errorf("no size for pack %s", pack)
+	}
+	return url, size, nil
+}
+
+func (w *Writer) fetchRange(pack string, index int64) ([]byte, error) {
+	key := rangeKey{pack: pack, index: index}
+	return w.rangeCache.get(key, func() ([]byte, error) {
+		url, size, err := w.packURLAndSize(pack)
+		if err != nil {
+			return nil, err
+		}
+		start := index * rangeSize
+		if start < 0 || start >= size {
+			return nil, fmt.Errorf("range %d outside pack %s", index, pack)
+		}
+		end := start + rangeSize - 1
+		if end >= size {
+			end = size - 1
+		}
+		data, err := w.httpGetRange(url, start, end, size)
+		if err != nil {
+			// The signed URL may have expired. Re-sign and try once.
+			if err2 := w.refreshURLs(context.Background()); err2 == nil {
+				if url2, _, e := w.packURLAndSize(pack); e == nil && url2 != url {
+					data, err = w.httpGetRange(url2, start, end, size)
+				}
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read range %d of pack %s: %w", index, pack, err)
+		}
+		return data, nil
+	})
+}
+
+func (w *Writer) httpGetRange(url string, start, end, size int64) ([]byte, error) {
+	client := &http.Client{Timeout: 2 * time.Minute}
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("read pack %s: %w", key, err)
+		return nil, err
 	}
-	if status >= 400 {
-		return nil, fmt.Errorf("read pack %s: object store answered %d", key, status)
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
 	}
-	w.cache[key] = data
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("object store answered %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	want := end - start + 1
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusOK {
+		if int64(len(data)) < end+1 || int64(len(data)) != size {
+			return nil, fmt.Errorf("object store answered %d bytes for range %d-%d of %d", len(data), start, end, size)
+		}
+		return data[start : end+1], nil
+	}
+	if int64(len(data)) != want {
+		cr := resp.Header.Get("Content-Range")
+		if cr != "" {
+			return nil, fmt.Errorf("invalid range response %s, want %d bytes", cr, want)
+		}
+		return nil, fmt.Errorf("object store returned %d bytes for range %d-%d", len(data), start, end)
+	}
 	return data, nil
 }
 
-func httpGet(url string) ([]byte, int, error) {
-	client := &http.Client{Timeout: 2 * time.Minute}
-	resp, err := client.Get(url)
-	if err != nil {
-		return nil, 0, err
+func (w *Writer) readPackRange(pack string, off, length int64, out []byte) error {
+	if off < 0 || length < 0 || int64(len(out)) < length {
+		return fmt.Errorf("invalid pack read range")
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	return data, resp.StatusCode, err
+	if length == 0 {
+		return nil
+	}
+	first := off / rangeSize
+	last := (off + length - 1) / rangeSize
+	for index := first; index <= last; index++ {
+		data, err := w.fetchRange(pack, index)
+		if err != nil {
+			return err
+		}
+		rangeStart := index * rangeSize
+		copyStart := maxInt64(off, rangeStart)
+		copyEnd := minInt64(off+length, rangeStart+int64(len(data)))
+		if copyEnd <= copyStart {
+			continue
+		}
+		copy(out[copyStart-off:copyEnd-off], data[copyStart-rangeStart:copyEnd-rangeStart])
+	}
+	w.observeSequential(pack, first, last)
+	return nil
 }
 
-// WriteAt writes to the block's virtual disk, into the write layer.
+func (w *Writer) observeSequential(pack string, first, last int64) {
+	w.prefetchMu.Lock()
+	prev, seen := w.lastRange[pack]
+	w.lastRange[pack] = last
+	seq := seen && last == prev+1
+	var fetch []int64
+	if seq {
+		for i := last + 1; i <= last+4; i++ {
+			key := rangeKey{pack: pack, index: i}
+			if w.prefetch[key] {
+				continue
+			}
+			w.mu.Lock()
+			size := w.objectSize[pack]
+			w.mu.Unlock()
+			if size <= 0 || i*rangeSize >= size {
+				break
+			}
+			w.prefetch[key] = true
+			fetch = append(fetch, i)
+		}
+	}
+	w.prefetchMu.Unlock()
+	for _, index := range fetch {
+		index := index
+		go func() {
+			defer func() {
+				w.prefetchMu.Lock()
+				delete(w.prefetch, rangeKey{pack: pack, index: index})
+				w.prefetchMu.Unlock()
+			}()
+			select {
+			case <-w.stop:
+				return
+			default:
+			}
+			_, _ = w.fetchRange(pack, index)
+		}()
+	}
+}
+
+func maxInt64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func minInt64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// paceDelay slows writes above the soft threshold so they converge to the
+// upload rate instead of hitting the hard limit in a burst.
+func paceDelay(unpublished, limit int64) time.Duration {
+	if limit <= 0 || unpublished*2 <= limit || unpublished >= limit {
+		return 0
+	}
+	soft := limit / 2
+	return time.Duration(int64(200*time.Millisecond) * (unpublished - soft) / (limit - soft))
+}
+
+func (w *Writer) waitForRoom() error {
+	for {
+		w.mu.Lock()
+		if w.failed != nil {
+			err := w.failed
+			w.mu.Unlock()
+			return err
+		}
+		if w.unpublished < unpublishedHardLimit {
+			w.mu.Unlock()
+			return nil
+		}
+		durable := w.durableCh
+		publishing := w.frozen != nil
+		w.mu.Unlock()
+		w.signalWake()
+		if !publishing {
+			timer := time.NewTimer(2 * time.Second)
+			select {
+			case <-durable:
+				timer.Stop()
+			case <-w.stop:
+				timer.Stop()
+				if err := w.failedErr(); err != nil {
+					return err
+				}
+				return context.Canceled
+			case <-timer.C:
+				w.mu.Lock()
+				publishing = w.frozen != nil
+				w.mu.Unlock()
+				if !publishing {
+					return ErrNoSpace
+				}
+			}
+			continue
+		}
+		timer := time.NewTimer(15 * time.Second)
+		select {
+		case <-durable:
+			timer.Stop()
+		case <-w.stop:
+			timer.Stop()
+			if err := w.failedErr(); err != nil {
+				return err
+			}
+			return context.Canceled
+		case <-timer.C:
+			timer.Stop()
+		}
+	}
+}
+
+// WriteAt writes to the block's virtual disk, into the active write layer.
 func (w *Writer) WriteAt(p []byte, off int64) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	if off < 0 || off >= w.size {
 		return 0, fmt.Errorf("write outside the block")
 	}
 	if int64(len(p)) > w.size-off {
 		return 0, fmt.Errorf("write outside the block")
 	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+
+	w.mu.Lock()
+	unpublished := w.unpublished
+	w.mu.Unlock()
+	if delay := paceDelay(unpublished, unpublishedHardLimit); delay > 0 {
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-w.stop:
+			timer.Stop()
+			if err := w.failedErr(); err != nil {
+				return 0, err
+			}
+			return 0, context.Canceled
+		}
+	}
+
 	total := 0
 	for len(p) > 0 {
 		page := off / pageSize
@@ -392,23 +906,72 @@ func (w *Writer) WriteAt(p []byte, off int64) (int, error) {
 		if int64(len(p)) < chunk {
 			chunk = int64(len(p))
 		}
-		if !w.dirty[page] && (pageOff != 0 || chunk != pageSize) {
-			// Partial overwrite of a clean page: start from the
-			// current page contents.
-			var base [pageSize]byte
-			if err := w.readPageCleanLocked(page, base[:]); err != nil {
-				return total, err
-			}
-			if _, err := w.tmp.WriteAt(base[:], page*pageSize); err != nil {
+		w.mu.Lock()
+		tracked := w.active.dirty[page] || w.active.zero[page]
+		w.mu.Unlock()
+		if !tracked {
+			if err := w.waitForRoom(); err != nil {
 				return total, err
 			}
 		}
-		if _, err := w.tmp.WriteAt(p[:chunk], off); err != nil {
+		fullPage := pageOff == 0 && chunk == pageSize
+		var base []byte
+		if !fullPage {
+			base = make([]byte, pageSize)
+			// A page already written in this layer can be read directly.
+			w.mu.Lock()
+			isZero := w.active.zero[page]
+			isDirty := w.active.dirty[page]
+			if isDirty {
+				n, err := w.active.file.ReadAt(base, page*pageSize)
+				if err != nil && err != io.EOF {
+					w.mu.Unlock()
+					return total, err
+				}
+				for i := n; i < len(base); i++ {
+					base[i] = 0
+				}
+				w.mu.Unlock()
+			} else {
+				w.mu.Unlock()
+				if !isZero {
+					if err := w.readPage(page, base); err != nil {
+						return total, err
+					}
+				}
+			}
+			copy(base[pageOff:pageOff+chunk], p[:chunk])
+		}
+		w.mu.Lock()
+		if w.failed != nil {
+			err := w.failed
+			w.mu.Unlock()
 			return total, err
 		}
-		if !w.dirty[page] {
-			w.dirty[page] = true
-			w.dirtyBytes += pageSize
+		if !w.active.dirty[page] {
+			if err := reserveFile(w.active.file, page*pageSize, pageSize); err != nil {
+				w.mu.Unlock()
+				return total, err
+			}
+		}
+		if !fullPage {
+			if _, err := w.active.file.WriteAt(base, page*pageSize); err != nil {
+				w.mu.Unlock()
+				return total, err
+			}
+		} else {
+			if _, err := w.active.file.WriteAt(p[:chunk], page*pageSize); err != nil {
+				w.mu.Unlock()
+				return total, err
+			}
+		}
+		delete(w.active.zero, page)
+		w.active.dirty[page] = true
+		w.recountUnpublishedLocked()
+		unpublished := w.unpublished
+		w.mu.Unlock()
+		if unpublished >= unpublishedHardLimit/2 {
+			w.signalWake()
 		}
 		total += int(chunk)
 		p = p[chunk:]
@@ -417,177 +980,440 @@ func (w *Writer) WriteAt(p []byte, off int64) (int, error) {
 	return total, nil
 }
 
-// readPageCleanLocked reads a page from the published head, ignoring
-// the write layer (used to seed a partially written clean page).
-func (w *Writer) readPageCleanLocked(page int64, out []byte) error {
-	for i := range out {
-		out[i] = 0
+// WriteZeroesAt marks a range as zero without storing its bytes. Full pages
+// become sparse zero extents; a partial page is read/modified/written like a
+// normal write so the bytes outside the range are kept.
+func (w *Writer) WriteZeroesAt(off, length int64) error {
+	if off < 0 || length < 0 || off > w.size-length {
+		return fmt.Errorf("zero range outside the block")
 	}
-	if w.manifest == nil {
+	if length == 0 {
 		return nil
 	}
-	start := page * pageSize
-	end := start + pageSize
-	for _, e := range w.manifest.Extents {
-		if e.Start >= end {
-			break
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+	total := length
+	for lenLeft := length; lenLeft > 0; {
+		page := off / pageSize
+		pageOff := off % pageSize
+		chunk := pageSize - pageOff
+		if lenLeft < chunk {
+			chunk = lenLeft
 		}
-		if e.Start+e.Length <= start {
+		fullPage := pageOff == 0 && chunk == pageSize
+		w.mu.Lock()
+		tracked := w.active.dirty[page] || w.active.zero[page]
+		w.mu.Unlock()
+		if !tracked {
+			if err := w.waitForRoom(); err != nil {
+				return err
+			}
+		}
+		if fullPage {
+			w.mu.Lock()
+			if w.failed != nil {
+				err := w.failed
+				w.mu.Unlock()
+				return err
+			}
+			delete(w.active.dirty, page)
+			w.active.zero[page] = true
+			w.recountUnpublishedLocked()
+			unpublished := w.unpublished
+			w.mu.Unlock()
+			if unpublished >= unpublishedHardLimit/2 {
+				w.signalWake()
+			}
+			off += chunk
+			lenLeft -= chunk
 			continue
 		}
-		from := start
-		if e.Start > from {
-			from = e.Start
+		base := make([]byte, pageSize)
+		w.mu.Lock()
+		isZero := w.active.zero[page]
+		isDirty := w.active.dirty[page]
+		if isDirty {
+			n, err := w.active.file.ReadAt(base, page*pageSize)
+			if err != nil && err != io.EOF {
+				w.mu.Unlock()
+				return err
+			}
+			for i := n; i < len(base); i++ {
+				base[i] = 0
+			}
+			w.mu.Unlock()
+		} else {
+			w.mu.Unlock()
+			if !isZero {
+				if err := w.readPage(page, base); err != nil {
+					return err
+				}
+			}
 		}
-		to := end
-		if e.Start+e.Length < to {
-			to = e.Start + e.Length
+		for i := int(pageOff); i < int(pageOff+chunk); i++ {
+			base[i] = 0
 		}
-		if to <= from || e.Zero {
-			continue
-		}
-		pack, err := w.fetchPackLocked(e.Pack)
-		if err != nil {
+		w.mu.Lock()
+		if w.failed != nil {
+			err := w.failed
+			w.mu.Unlock()
 			return err
 		}
-		length := to - from
-		packOff := e.Offset + (from - e.Start)
-		if packOff < 0 || packOff+length > int64(len(pack)) {
-			return fmt.Errorf("manifest extent points outside pack %s", e.Pack)
+		if !w.active.dirty[page] {
+			if err := reserveFile(w.active.file, page*pageSize, pageSize); err != nil {
+				w.mu.Unlock()
+				return err
+			}
 		}
-		if err := w.verifyExtentLocked(e, pack); err != nil {
+		if _, err := w.active.file.WriteAt(base, page*pageSize); err != nil {
+			w.mu.Unlock()
 			return err
 		}
-		copy(out[from-start:from-start+length], pack[packOff:packOff+length])
+		delete(w.active.zero, page)
+		w.active.dirty[page] = true
+		w.recountUnpublishedLocked()
+		unpublished := w.unpublished
+		w.mu.Unlock()
+		if unpublished >= unpublishedHardLimit/2 {
+			w.signalWake()
+		}
+		off += chunk
+		lenLeft -= chunk
 	}
+	_ = total
 	return nil
 }
 
-// Flush publishes the dirty write layer as a new head.
+// Publish publishes the active write layer as a new head.
+//
+// The active layer is rotated into an immutable frozen layer first. Uploads
+// and the commit run without holding the read/write locks, so NBD reads and
+// new writes continue while a checkpoint is in flight.
 func (w *Writer) Publish(ctx context.Context) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	w.pubMu.Lock()
+	defer w.pubMu.Unlock()
 	return w.publishLocked(ctx)
 }
 
+type pageGroup struct {
+	startPage int64
+	endPage   int64
+	zero      bool
+}
+
 func (w *Writer) publishLocked(ctx context.Context) error {
-	if len(w.dirty) == 0 {
+	w.writeMu.Lock()
+	w.mu.Lock()
+	if w.failed != nil {
+		err := w.failed
+		w.mu.Unlock()
+		w.writeMu.Unlock()
+		return err
+	}
+	if w.active == nil || w.active.pages() == 0 {
 		w.lastPublish = time.Now()
+		w.mu.Unlock()
+		w.writeMu.Unlock()
 		return nil
 	}
-	pages := make([]int64, 0, len(w.dirty))
-	for p := range w.dirty {
-		pages = append(pages, p)
-	}
-	sort.Slice(pages, func(i, j int) bool { return pages[i] < pages[j] })
-	groups := [][]int64{}
-	for _, p := range pages {
-		if len(groups) == 0 || groups[len(groups)-1][len(groups[len(groups)-1])-1]+1 != p {
-			groups = append(groups, []int64{p})
-		} else {
-			groups[len(groups)-1] = append(groups[len(groups)-1], p)
-		}
-	}
-	uuid, err := randomID("", 8)
+	frozen := w.active
+	next, err := newWriteLayer(w.size)
 	if err != nil {
-		return err
+		w.mu.Unlock()
+		w.writeMu.Unlock()
+		return fmt.Errorf("rotate write layer: %w", err)
 	}
-	packKey := "blocks/" + w.ticket + "/" + uuid + ".pack"
-	manifestKey := "blocks/" + w.ticket + "/" + uuid + ".manifest"
+	w.active = next
+	w.frozen = frozen
+	baseManifest := w.manifest
+	baseHead := w.head
+	w.mu.Unlock()
+	w.writeMu.Unlock()
 
-	var pack bytes.Buffer
-	newExtents := make([]api.BlockExtent, 0, len(groups))
-	for _, group := range groups {
-		start := group[0] * pageSize
-		length := int64(len(group)) * pageSize
-		offset := int64(pack.Len())
-		buf := make([]byte, length)
-		for i, p := range group {
-			n, err := w.tmp.ReadAt(buf[i*int(pageSize):(i+1)*int(pageSize)], p*pageSize)
-			if err != nil && err != io.EOF {
-				return fmt.Errorf("read write layer: %w", err)
-			}
-			for j := n; j < int(pageSize); j++ {
-				buf[i*int(pageSize)+j] = 0
-			}
-		}
-		pack.Write(buf)
-		newExtents = append(newExtents, api.BlockExtent{
-			Start: start, Length: length, Pack: packKey, Offset: offset,
-			SHA256: sha256Hex(buf),
-		})
-	}
-	baseExtents := []api.BlockExtent{}
-	if w.manifest != nil {
-		baseExtents = w.manifest.Extents
-	}
-	extents := subtractExtents(baseExtents, newExtents)
-	extents = append(extents, newExtents...)
-	sort.Slice(extents, func(i, j int) bool { return extents[i].Start < extents[j].Start })
-	manifest := api.BlockManifest{Size: w.size, FS: w.fs, Extents: extents}
-	manifestJSON, err := json.Marshal(&manifest)
+	// snapshot extents and build new pack outside all locks
+	manifest, packFile, packKey, packSize, packSHA, err := w.buildPack(frozen, baseManifest)
 	if err != nil {
+		w.foldFrozen()
 		return err
 	}
-	packData := pack.Bytes()
-	manifestSHA := sha256Hex(manifestJSON)
-	objs := []api.BlockObject{
-		{Key: packKey, Size: int64(len(packData)), SHA256: sha256Hex(packData)},
-		{Key: manifestKey, Size: int64(len(manifestJSON)), SHA256: manifestSHA},
+	cleanupPack := func() {
+		if packFile != nil {
+			name := packFile.Name()
+			packFile.Close()
+			os.Remove(name)
+		}
 	}
+	defer cleanupPack()
+
+	manifestJSON, err := json.Marshal(manifest)
+	if err != nil {
+		w.foldFrozen()
+		return err
+	}
+	manifestKey := "blocks/" + w.ticket + "/" + trimKeyUuid(packKey) + ".manifest"
+	if packKey == "" {
+		manifestKey = "blocks/" + w.ticket + "/" + randomSuffix() + ".manifest"
+	}
+	manifestSHA := sha256Hex(manifestJSON)
+	objs := []api.BlockObject{}
+	if packSize > 0 {
+		objs = append(objs, api.BlockObject{Key: packKey, Size: packSize, SHA256: packSHA})
+	}
+	objs = append(objs, api.BlockObject{Key: manifestKey, Size: int64(len(manifestJSON)), SHA256: manifestSHA})
+
 	stage, err := w.client.StageBlock(ctx, w.block.ID, w.writer, w.ticket, objs)
 	if err != nil {
+		w.foldFrozen()
 		return err
 	}
 	uploads := map[string]string{}
 	for _, u := range stage.Uploads {
 		uploads[u.Key] = u.URL
 	}
-	if err := httpPut(uploads[packKey], packData); err != nil {
-		return fmt.Errorf("upload pack: %w", err)
+	if packSize > 0 {
+		if _, err := packFile.Seek(0, io.SeekStart); err != nil {
+			w.foldFrozen()
+			return err
+		}
+		if err := httpPutReader(uploads[packKey], packFile, packSize); err != nil {
+			w.foldFrozen()
+			return fmt.Errorf("upload pack: %w", err)
+		}
 	}
-	if err := httpPut(uploads[manifestKey], manifestJSON); err != nil {
+	if err := httpPutBytes(uploads[manifestKey], manifestJSON); err != nil {
+		w.foldFrozen()
 		return fmt.Errorf("upload manifest: %w", err)
 	}
 	lease, err := w.client.CommitBlock(ctx, w.block.ID, api.BlockCommitRequest{
-		Writer: w.writer, Ticket: w.ticket, ExpectedHead: w.head,
+		Writer: w.writer, Ticket: w.ticket, ExpectedHead: baseHead,
 		ManifestKey: manifestKey, ManifestSize: int64(len(manifestJSON)),
 		ManifestSHA256: manifestSHA,
 	})
+	committed := err == nil
 	if err != nil {
+		// A lost COMMIT reply must not lose the checkpoint. Probe the head
+		// before folding the frozen layer back.
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		probeOpen, probeErr := w.openState(probeCtx)
+		cancel()
+		if probeErr == nil && probeOpen.Head == manifestKey && probeOpen.Manifest != nil {
+			committed = true
+			lease = &probeOpen.BlockLease
+			manifest = probeOpen.Manifest
+			err = nil
+		}
+	}
+	if !committed {
+		w.foldFrozen()
 		return err
 	}
-	w.lease = *lease
+	w.writeMu.Lock()
+	w.mu.Lock()
+	if w.frozen == frozen {
+		w.frozen = nil
+	}
+	if lease != nil {
+		w.lease = *lease
+	}
 	w.head = manifestKey
-	w.manifest = &manifest
-	w.dirty = map[int64]bool{}
-	w.dirtyBytes = 0
+	w.manifest = manifest
+	w.objectSize[manifestKey] = int64(len(manifestJSON))
+	if packSize > 0 {
+		w.objectSize[packKey] = packSize
+	}
 	w.lastPublish = time.Now()
-	// Refresh the signed URLs so the new pack can be read back.
-	_ = w.refreshOpenLocked(ctx)
+	frozen.close()
+	oldDurable := w.durableCh
+	w.durableCh = make(chan struct{})
+	w.recountUnpublishedLocked()
+	w.mu.Unlock()
+	w.writeMu.Unlock()
+	close(oldDurable)
+	// Re-sign URLs so the new pack can be read back. A failure here only
+	// means a later read will ask for fresh URLs.
+	_ = w.refreshURLs(ctx)
 	return nil
 }
 
-func httpPut(url string, data []byte) error {
-	if url == "" {
-		return fmt.Errorf("no upload URL was signed")
+func trimKeyUuid(packKey string) string {
+	base := packKey
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
 	}
-	client := &http.Client{Timeout: 2 * time.Minute}
-	req, err := http.NewRequest(http.MethodPut, url, bytes.NewReader(data))
+	return strings.TrimSuffix(base, ".pack")
+}
+
+func randomSuffix() string {
+	id, err := randomID("", 8)
 	if err != nil {
-		return err
+		return fmt.Sprintf("%d", time.Now().UnixNano())
 	}
-	req.ContentLength = int64(len(data))
-	resp, err := client.Do(req)
+	return id
+}
+
+func (w *Writer) foldFrozen() {
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	frozen := w.frozen
+	if frozen == nil {
+		return
+	}
+	if w.active == nil {
+		w.active = frozen
+		w.frozen = nil
+		w.recountUnpublishedLocked()
+		return
+	}
+	// Fold frozen pages into active, keeping newer active writes.
+	for p := range frozen.zero {
+		if w.active.dirty[p] || w.active.zero[p] {
+			continue
+		}
+		w.active.zero[p] = true
+	}
+	for p := range frozen.dirty {
+		if w.active.dirty[p] || w.active.zero[p] {
+			continue
+		}
+		buf := make([]byte, pageSize)
+		n, err := frozen.file.ReadAt(buf, p*pageSize)
+		if err != nil && err != io.EOF {
+			continue
+		}
+		for i := n; i < len(buf); i++ {
+			buf[i] = 0
+		}
+		if _, err := w.active.file.WriteAt(buf, p*pageSize); err != nil {
+			continue
+		}
+		w.active.dirty[p] = true
+	}
+	frozen.close()
+	w.frozen = nil
+	w.recountUnpublishedLocked()
+}
+
+func (w *Writer) buildPack(frozen *writeLayer, base *api.BlockManifest) (*api.BlockManifest, *os.File, string, int64, string, error) {
+	pagesSet := map[int64]bool{}
+	for p := range frozen.dirty {
+		pagesSet[p] = true
+	}
+	for p := range frozen.zero {
+		pagesSet[p] = true
+	}
+	pages := make([]int64, 0, len(pagesSet))
+	for p := range pagesSet {
+		pages = append(pages, p)
+	}
+	sort.Slice(pages, func(i, j int) bool { return pages[i] < pages[j] })
+	groups := []pageGroup{}
+	for _, p := range pages {
+		isZero := frozen.zero[p]
+		if len(groups) > 0 {
+			g := &groups[len(groups)-1]
+			if g.zero == isZero && g.endPage+1 == p {
+				g.endPage = p
+				continue
+			}
+		}
+		groups = append(groups, pageGroup{startPage: p, endPage: p, zero: isZero})
+	}
+
+	packFile, err := os.CreateTemp("", "tnt-pack-*")
 	if err != nil {
-		return err
+		return nil, nil, "", 0, "", err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("upload answered %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	ok := false
+	defer func() {
+		if !ok {
+			name := packFile.Name()
+			packFile.Close()
+			os.Remove(name)
+		}
+	}()
+	bw := bufio.NewWriterSize(packFile, 1<<20)
+	packHash := sha256.New()
+	var packOffset int64
+	uuid, err := randomID("", 8)
+	if err != nil {
+		return nil, nil, "", 0, "", err
 	}
-	return nil
+	packKey := "blocks/" + w.ticket + "/" + uuid + ".pack"
+	newExtents := []api.BlockExtent{}
+	holes := []api.BlockExtent{}
+	const pagesPerChunk = int64(extentChunkSize / pageSize)
+
+	for _, g := range groups {
+		start := g.startPage * pageSize
+		length := (g.endPage - g.startPage + 1) * pageSize
+		holes = append(holes, api.BlockExtent{Start: start, Length: length})
+		if g.zero {
+			newExtents = append(newExtents, api.BlockExtent{Start: start, Length: length, Zero: true})
+			continue
+		}
+		chunkStartPage := g.startPage
+		firstChunk := true
+		for chunkStartPage <= g.endPage {
+			chunkEndPage := chunkStartPage + pagesPerChunk - 1
+			if chunkEndPage > g.endPage {
+				chunkEndPage = g.endPage
+			}
+			chunkLen := (chunkEndPage - chunkStartPage + 1) * pageSize
+			buf := make([]byte, chunkLen)
+			for pi, p := 0, chunkStartPage; p <= chunkEndPage; p, pi = p+1, pi+1 {
+				n, err := frozen.file.ReadAt(buf[pi*int(pageSize):(pi+1)*int(pageSize)], p*pageSize)
+				if err != nil && err != io.EOF {
+					return nil, nil, "", 0, "", fmt.Errorf("read frozen layer: %w", err)
+				}
+				for i := n; i < int(pageSize); i++ {
+					buf[pi*int(pageSize)+i] = 0
+				}
+			}
+			if _, err := bw.Write(buf); err != nil {
+				return nil, nil, "", 0, "", err
+			}
+			packHash.Write(buf)
+			key := packKey
+			_ = firstChunk
+			firstChunk = false
+			newExtents = append(newExtents, api.BlockExtent{
+				Start: chunkStartPage * pageSize, Length: chunkLen,
+				Pack: key, Offset: packOffset, SHA256: sha256Hex(buf),
+			})
+			packOffset += chunkLen
+			chunkStartPage = chunkEndPage + 1
+		}
+	}
+	if err := bw.Flush(); err != nil {
+		return nil, nil, "", 0, "", err
+	}
+	if err := packFile.Sync(); err != nil {
+		return nil, nil, "", 0, "", err
+	}
+	baseExtents := []api.BlockExtent{}
+	if base != nil {
+		baseExtents = append(baseExtents, base.Extents...)
+		sort.SliceStable(baseExtents, func(i, j int) bool { return baseExtents[i].Start < baseExtents[j].Start })
+	}
+	sort.SliceStable(holes, func(i, j int) bool { return holes[i].Start < holes[j].Start })
+	extents := subtractExtents(baseExtents, holes)
+	extents = append(extents, newExtents...)
+	sort.SliceStable(extents, func(i, j int) bool { return extents[i].Start < extents[j].Start })
+	manifest := &api.BlockManifest{Size: w.size, FS: w.fs, Extents: extents}
+	if _, err := packFile.Seek(0, io.SeekStart); err != nil {
+		return nil, nil, "", 0, "", err
+	}
+	packSHA := hex.EncodeToString(packHash.Sum(nil))
+	ok = true
+	if packOffset == 0 {
+		name := packFile.Name()
+		packFile.Close()
+		os.Remove(name)
+		return manifest, nil, "", 0, "", nil
+	}
+	return manifest, packFile, packKey, packOffset, packSHA, nil
 }
 
 // subtractExtents removes the ranges covered by holes from base.
@@ -634,29 +1460,54 @@ func subtractExtents(base, holes []api.BlockExtent) []api.BlockExtent {
 	return out
 }
 
+func httpPutReader(url string, r io.Reader, size int64) error {
+	if url == "" {
+		return fmt.Errorf("no upload URL was signed")
+	}
+	client := &http.Client{Timeout: 2 * time.Minute}
+	req, err := http.NewRequest(http.MethodPut, url, r)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = size
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("upload answered %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return nil
+}
+
+func httpPutBytes(url string, data []byte) error {
+	return httpPutReader(url, bytes.NewReader(data), int64(len(data)))
+}
+
 // Final publishes the last checkpoint and releases the writer.
 func (w *Writer) Final(ctx context.Context) error {
 	w.StopMaintenance()
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if err := w.publishLocked(ctx); err != nil {
+	w.pubMu.Lock()
+	err := w.publishLocked(ctx)
+	w.pubMu.Unlock()
+	if err != nil {
 		_ = w.client.FailBlock(context.Background(), w.block.ID, w.writer, w.ticket)
-		w.cleanupTemp()
+		w.cleanupLayers()
 		return err
 	}
 	if err := w.client.ReleaseBlock(ctx, w.block.ID, w.writer, w.ticket); err != nil {
-		w.cleanupTemp()
+		w.cleanupLayers()
 		return err
 	}
-	w.cleanupTemp()
+	w.cleanupLayers()
 	return nil
 }
 
 // Abort releases the writer without publishing.
 func (w *Writer) Abort(ctx context.Context) {
 	w.StopMaintenance()
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	_ = w.client.FailBlock(context.Background(), w.block.ID, w.writer, w.ticket)
-	w.cleanupTemp()
+	w.cleanupLayers()
 }

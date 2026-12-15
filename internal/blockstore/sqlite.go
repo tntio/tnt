@@ -735,6 +735,23 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 	if err := checkLease(b, writer, ticket, now); err != nil {
 		return api.BlockLease{}, err
 	}
+	// A commit whose reply was lost can be retried by the same ticket. The
+	// manifest key is unique to one checkpoint, so finding it as the head
+	// proves this exact commit already happened.
+	if manifestKey != "" && b.HeadManifestKey == manifestKey && b.WriterID == writer && b.Ticket == ticket {
+		expires := stamp(now.Add(LeaseTTL))
+		if _, err := tx.ExecContext(ctx, `UPDATE blocks SET lease_expires_at = ? WHERE id = ?`, expires, id); err != nil {
+			return api.BlockLease{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return api.BlockLease{}, err
+		}
+		updated, err := s.Get(ctx, id)
+		if err != nil {
+			return api.BlockLease{}, err
+		}
+		return leaseOf(updated), nil
+	}
 	if b.HeadManifestKey != expectedHead {
 		return api.BlockLease{}, api.NewFault(409, api.CodeBlockConflict,
 			"the head of block %q changed while the checkpoint was being published", b.Name)
@@ -1011,4 +1028,17 @@ func boolInt(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+// PruneManifests deletes manifest rows no block's current head refers to.
+// Historical manifests are not versions in tnt; the block's head is the only
+// durable version, so after a checkpoint advances, its old manifest row is
+// pure metadata garbage. ON DELETE CASCADE removes its object rows too.
+func (s *SQLite) PruneManifests(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM block_manifests
+		WHERE key NOT IN (SELECT head_manifest_key FROM blocks WHERE head_manifest_key != '')`)
+	if err != nil {
+		return 0, fmt.Errorf("prune block manifests: %w", err)
+	}
+	return res.RowsAffected()
 }

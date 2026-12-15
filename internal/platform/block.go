@@ -570,6 +570,11 @@ func (s *Server) releaseBoxBlock(boxID string) {
 // blockSweeperTick is how often expired leases are looked at.
 const blockSweeperTick = 5 * time.Second
 
+// blockObjectGrace is how long an unreferenced block object must stay
+// unreferenced before the sweeper deletes it. It is a variable so tests can
+// shorten it without adding a command-line knob.
+var blockObjectGrace = time.Hour
+
 func (s *Server) runBlockSweeper(ctx context.Context) {
 	ticker := time.NewTicker(blockSweeperTick)
 	defer ticker.Stop()
@@ -587,13 +592,17 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 	if s.blocks == nil {
 		return
 	}
-	expired, err := s.blocks.SweepExpired(ctx, time.Now())
+	now := time.Now()
+	expired, err := s.blocks.SweepExpired(ctx, now)
 	if err != nil {
 		s.hub.logf("could not sweep expired block leases: %v", err)
 		return
 	}
 	if expired > 0 {
 		s.hub.logf("released %d expired block lease(s)", expired)
+	}
+	if _, err := s.blocks.PruneManifests(ctx); err != nil {
+		s.hub.logf("could not prune old block manifests: %v", err)
 	}
 	if s.objects == nil {
 		return
@@ -607,14 +616,39 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	present := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		present[key] = true
+	}
+	s.gcMu.Lock()
+	if s.gcSeen == nil {
+		s.gcSeen = map[string]time.Time{}
+	}
+	for key := range s.gcSeen {
+		if live[key] || !present[key] {
+			delete(s.gcSeen, key)
+		}
+	}
 	for _, key := range keys {
 		if live[key] {
+			delete(s.gcSeen, key)
 			continue
 		}
+		first, seen := s.gcSeen[key]
+		if !seen {
+			s.gcSeen[key] = now
+			continue
+		}
+		if now.Sub(first) < blockObjectGrace {
+			continue
+		}
+		delete(s.gcSeen, key)
 		if err := s.objects.Delete(ctx, key); err != nil {
+			s.gcSeen[key] = first
 			s.hub.logf("could not delete unreferenced block object %s: %v", key, err)
 		}
 	}
+	s.gcMu.Unlock()
 }
 
 // decodeOptional is io.ReadAll with a sanity cap for handlers that need

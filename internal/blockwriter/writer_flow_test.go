@@ -1,0 +1,452 @@
+package blockwriter
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"gitea.com/tnthub/tnt/internal/api"
+)
+
+type fakeBlockPlatform struct {
+	mu sync.Mutex
+
+	size      int64
+	head      string
+	writer    string
+	ticket    string
+	manifests map[string]*api.BlockManifest
+	objects   map[string][]byte
+	staged    map[string]bool
+	commits   int
+
+	getRanges int
+	getFulls  int
+
+	dropCommitReplyOnce bool
+	server              *httptest.Server
+}
+
+func newFakeBlockPlatform(t *testing.T, size int64) *fakeBlockPlatform {
+	t.Helper()
+	f := &fakeBlockPlatform{
+		size: size, writer: "w1", ticket: "t1",
+		manifests: map[string]*api.BlockManifest{}, objects: map[string][]byte{},
+		staged: map[string]bool{},
+	}
+	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func (f *fakeBlockPlatform) client() *api.Client {
+	return &api.Client{Endpoint: f.server.URL}
+}
+
+func (f *fakeBlockPlatform) writableLeaseLocked() api.BlockLease {
+	return api.BlockLease{
+		Block:  api.Block{ID: "blk_test", Name: "data", Size: api.FormatBlockSize(f.size), FS: api.BlockFSExt4, State: api.BlockStateAttached},
+		Writer: f.writer, Ticket: f.ticket, Head: f.head,
+	}
+}
+
+func (f *fakeBlockPlatform) handle(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/open") && r.Method == http.MethodPost:
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		open := api.BlockOpen{BlockLease: f.writableLeaseLocked(), Manifest: f.manifests[f.head]}
+		if f.head != "" {
+			open.ManifestURL = f.server.URL + "/obj?key=" + url.QueryEscape(f.head)
+			for key := range manifestPacks(f.manifests[f.head]) {
+				open.Objects = append(open.Objects, api.BlockObject{
+					Key: key, Size: int64(len(f.objects[key])),
+					URL: f.server.URL + "/obj?key=" + url.QueryEscape(key),
+				})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(open)
+	case strings.HasSuffix(r.URL.Path, "/heartbeat") && r.Method == http.MethodPost:
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(api.BlockHeartbeat{LeaseExpiresAt: "2099-01-01T00:00:00Z"})
+	case strings.HasSuffix(r.URL.Path, "/stage") && r.Method == http.MethodPost:
+		var req api.BlockStageRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		out := api.BlockStage{}
+		for _, o := range req.Objects {
+			f.staged[o.Key] = true
+			out.Uploads = append(out.Uploads, api.BlockUpload{Key: o.Key, URL: f.server.URL + "/upload?key=" + url.QueryEscape(o.Key)})
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	case strings.HasSuffix(r.URL.Path, "/commit") && r.Method == http.MethodPost:
+		var req api.BlockCommitRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		f.mu.Lock()
+		if req.Writer != f.writer || req.Ticket != f.ticket {
+			f.mu.Unlock()
+			http.Error(w, `{"code":"block_writer","message":"bad writer"}`, 409)
+			return
+		}
+		if f.head != req.ExpectedHead && f.head != req.ManifestKey {
+			f.mu.Unlock()
+			http.Error(w, `{"code":"block_conflict","message":"head changed"}`, 409)
+			return
+		}
+		raw, ok := f.objects[req.ManifestKey]
+		if !ok {
+			f.mu.Unlock()
+			http.Error(w, `{"code":"bad_request","message":"manifest not uploaded"}`, 400)
+			return
+		}
+		var m api.BlockManifest
+		if err := json.Unmarshal(raw, &m); err != nil {
+			f.mu.Unlock()
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		if f.head != req.ManifestKey {
+			f.manifests[req.ManifestKey] = &m
+			f.head = req.ManifestKey
+			f.commits++
+			for key := range f.staged {
+				delete(f.staged, key)
+			}
+		}
+		lease := f.writableLeaseLocked()
+		drop := f.dropCommitReplyOnce
+		f.dropCommitReplyOnce = false
+		f.mu.Unlock()
+		if drop {
+			http.Error(w, "lost reply", 500)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(lease)
+	case strings.HasSuffix(r.URL.Path, "/release") && r.Method == http.MethodPost:
+		_, _ = w.Write([]byte(`{"released":true}`))
+	case strings.HasSuffix(r.URL.Path, "/fail") && r.Method == http.MethodPost:
+		_, _ = w.Write([]byte(`{"failed":true}`))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// manifestPacks returns the pack keys referred to by a manifest; it is a
+// helper for the fake platform, which does not keep tnt's SQLite object table.
+func manifestPacks(m *api.BlockManifest) map[string]bool {
+	out := map[string]bool{}
+	if m == nil {
+		return out
+	}
+	for _, e := range m.Extents {
+		if !e.Zero && e.Pack != "" {
+			out[e.Pack] = true
+		}
+	}
+	return out
+}
+
+func (f *fakeBlockPlatform) serveObjects(w http.ResponseWriter, r *http.Request) {
+	key := r.URL.Query().Get("key")
+	switch r.Method {
+	case http.MethodPut:
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		f.mu.Lock()
+		f.objects[key] = data
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	case http.MethodGet:
+		f.mu.Lock()
+		data, ok := f.objects[key]
+		f.mu.Unlock()
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if rng := r.Header.Get("Range"); rng != "" {
+			parts := strings.Split(strings.TrimPrefix(rng, "bytes="), "-")
+			start, _ := strconv.ParseInt(parts[0], 10, 64)
+			end, _ := strconv.ParseInt(parts[1], 10, 64)
+			if start < 0 || end >= int64(len(data)) || start > end {
+				http.Error(w, "bad range", 416)
+				return
+			}
+			f.mu.Lock()
+			f.getRanges++
+			f.mu.Unlock()
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(data[start : end+1])
+			return
+		}
+		f.mu.Lock()
+		f.getFulls++
+		f.mu.Unlock()
+		_, _ = w.Write(data)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func newFakeWriter(t *testing.T, size int64) (*Writer, *fakeBlockPlatform) {
+	t.Helper()
+	f := newFakeBlockPlatform(t, size)
+	// Route object requests separately so path matching stays simple.
+	f.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/obj") || strings.HasPrefix(r.URL.Path, "/upload") {
+			f.serveObjects(w, r)
+			return
+		}
+		f.handle(w, r)
+	})
+	w, err := ForBox(context.Background(), f.client(), api.Block{
+		ID: "blk_test", Name: "data", Size: api.FormatBlockSize(size), FS: api.BlockFSExt4,
+	}, "w1", "t1")
+	if err != nil {
+		t.Fatalf("ForBox: %v", err)
+	}
+	t.Cleanup(func() { w.Abort(context.Background()) })
+	return w, f
+}
+
+func TestWriterPublishRangeReadZeroAndPartialWrite(t *testing.T) {
+	const size = int64(1 << 20)
+	w, f := newFakeWriter(t, size)
+	ctx := context.Background()
+
+	// Partial write into a clean zero page must preserve the rest of the page.
+	if _, err := w.WriteAt([]byte("hello"), 5); err != nil {
+		t.Fatalf("partial write: %v", err)
+	}
+	if _, err := w.WriteAt([]byte("world"), pageSize*2+pageSize-2); err != nil {
+		t.Fatalf("cross-page write: %v", err)
+	}
+	// Write several full pages and zero one of them.
+	for page := int64(4); page < 8; page++ {
+		data := make([]byte, pageSize)
+		for i := range data {
+			data[i] = byte(page*10 + int64(i%7))
+		}
+		if _, err := w.WriteAt(data, page*pageSize); err != nil {
+			t.Fatalf("write page %d: %v", page, err)
+		}
+	}
+	if err := w.WriteZeroesAt(5*pageSize, pageSize); err != nil {
+		t.Fatalf("write zeroes: %v", err)
+	}
+	if err := w.Publish(ctx); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if f.commits != 1 {
+		t.Fatalf("commits = %d, want 1", f.commits)
+	}
+
+	read := make([]byte, 16)
+	if _, err := w.ReadAt(read, 0); err != nil {
+		t.Fatalf("read partial: %v", err)
+	}
+	if string(read[5:10]) != "hello" {
+		t.Fatalf("partial page = %q, want hello at offset 5", read)
+	}
+	// The zero page must read back as zero, and the range path must not have
+	// downloaded the whole pack.
+	zero := make([]byte, pageSize)
+	if _, err := w.ReadAt(zero, 5*pageSize); err != nil {
+		t.Fatalf("read zero page: %v", err)
+	}
+	for i, b := range zero {
+		if b != 0 {
+			t.Fatalf("zero page byte %d = %d", i, b)
+		}
+	}
+	f.mu.Lock()
+	ranges, fulls := f.getRanges, f.getFulls
+	f.mu.Unlock()
+	if ranges == 0 {
+		t.Fatalf("reads did not issue Range GETs (ranges=%d fulls=%d)", ranges, fulls)
+	}
+	if fulls != 0 {
+		t.Fatalf("reads issued %d whole-object GETs, want only Range GETs", fulls)
+	}
+
+	// Overwrite one page, publish again, and verify the remaining pages keep
+	// their data through the old pack and the new pack.
+	replacement := make([]byte, pageSize)
+	for i := range replacement {
+		replacement[i] = 0x5A
+	}
+	if _, err := w.WriteAt(replacement, 4*pageSize); err != nil {
+		t.Fatalf("overwrite: %v", err)
+	}
+	if err := w.Publish(ctx); err != nil {
+		t.Fatalf("publish second: %v", err)
+	}
+	if f.commits != 2 {
+		t.Fatalf("commits = %d, want 2", f.commits)
+	}
+	got := make([]byte, pageSize)
+	if _, err := w.ReadAt(got, 4*pageSize); err != nil {
+		t.Fatalf("read replaced page: %v", err)
+	}
+	if got[0] != 0x5A || got[len(got)-1] != 0x5A {
+		t.Fatalf("replaced page data = %q...", got[:4])
+	}
+	older := make([]byte, pageSize)
+	if _, err := w.ReadAt(older, 6*pageSize); err != nil {
+		t.Fatalf("read old page: %v", err)
+	}
+	for i, b := range older {
+		want := byte(6*10 + int64(i%7))
+		if b != want {
+			t.Fatalf("old page byte %d = %d, want %d", i, b, want)
+		}
+	}
+}
+
+func TestWriterRetriesLostCommitReplyByProbingHead(t *testing.T) {
+	const size = int64(1 << 20)
+	w, f := newFakeWriter(t, size)
+	ctx := context.Background()
+	if _, err := w.WriteAt([]byte("durable"), 0); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	f.mu.Lock()
+	f.dropCommitReplyOnce = true
+	f.mu.Unlock()
+	if err := w.Publish(ctx); err != nil {
+		t.Fatalf("publish with lost reply: %v", err)
+	}
+	if f.head == "" {
+		t.Fatal("fake platform did not commit head")
+	}
+	if w.Head() != f.head {
+		t.Fatalf("writer head = %q, platform head = %q", w.Head(), f.head)
+	}
+	got := make([]byte, 7)
+	if _, err := w.ReadAt(got, 0); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(got) != "durable" {
+		t.Fatalf("read back = %q", got)
+	}
+}
+
+func TestWriterCompactionRewritesSparsePacks(t *testing.T) {
+	const size = int64(1 << 20)
+	w, f := newFakeWriter(t, size)
+	ctx := context.Background()
+	fill := func(value byte) []byte {
+		b := make([]byte, pageSize)
+		for i := range b {
+			b[i] = value
+		}
+		return b
+	}
+	for page := int64(0); page < 4; page++ {
+		if _, err := w.WriteAt(fill(byte(0x10+page)), page*pageSize); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	if err := w.Publish(ctx); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	// Overwrite three of the four pages so the old pack becomes sparse
+	// (only one 4 KiB page remains live out of four).
+	for page := int64(1); page < 4; page++ {
+		if _, err := w.WriteAt(fill(0x70+byte(page)), page*pageSize); err != nil {
+			t.Fatalf("write overwrite: %v", err)
+		}
+	}
+	if err := w.Publish(ctx); err != nil {
+		t.Fatalf("publish overwrite: %v", err)
+	}
+	before := w.manifest
+	if before == nil {
+		t.Fatal("no manifest after publish")
+	}
+	oldPacks := map[string]bool{}
+	for _, e := range before.Extents {
+		if !e.Zero {
+			oldPacks[e.Pack] = true
+		}
+	}
+	if len(oldPacks) != 2 {
+		t.Fatalf("packs before compaction = %d, want 2: %+v", len(oldPacks), oldPacks)
+	}
+	if err := w.maybeCompact(ctx); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	after := w.manifest
+	if after == nil {
+		t.Fatal("no manifest after compaction")
+	}
+	newPacks := map[string]bool{}
+	for _, e := range after.Extents {
+		if !e.Zero {
+			newPacks[e.Pack] = true
+		}
+	}
+	// The sparse old pack must be rewritten into a fresh pack; the fully live
+	// second pack may stay as it is.
+	sparse := ""
+	for pack := range oldPacks {
+		live := int64(0)
+		for _, e := range before.Extents {
+			if e.Pack == pack {
+				live += e.Length
+			}
+		}
+		w.mu.Lock()
+		size := w.objectSize[pack]
+		w.mu.Unlock()
+		if size > 0 && live <= size/2 {
+			sparse = pack
+		}
+	}
+	if sparse == "" {
+		t.Fatalf("test did not produce a sparse pack: before=%+v", before.Extents)
+	}
+	if newPacks[sparse] {
+		t.Fatalf("sparse pack %s was not compacted: %+v", sparse, newPacks)
+	}
+	if len(newPacks) != len(oldPacks) {
+		t.Fatalf("pack count after compact = %d, want %d: %+v", len(newPacks), len(oldPacks), newPacks)
+	}
+	if f.commits < 3 {
+		t.Fatalf("compaction did not commit a new manifest: commits=%d", f.commits)
+	}
+	for page := int64(0); page < 4; page++ {
+		got := make([]byte, pageSize)
+		if _, err := w.ReadAt(got, page*pageSize); err != nil {
+			t.Fatalf("read after compact page %d: %v", page, err)
+		}
+		want := byte(0x10 + page)
+		if page >= 1 {
+			want = 0x70 + byte(page)
+		}
+		if got[0] != want || got[len(got)-1] != want {
+			t.Fatalf("page %d = %x, want %x", page, got[0], want)
+		}
+	}
+	_ = f
+}

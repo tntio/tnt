@@ -120,6 +120,12 @@ type Server struct {
 	// no repository is configured.
 	objects    blockstore.ObjectStore
 	repository string
+
+	// gcSeen remembers when an orphaned object was first noticed. Objects
+	// are deleted only after a grace period, so a reader or an in-flight
+	// uploader holding a signed URL is not raced by the sweeper.
+	gcMu   sync.Mutex
+	gcSeen map[string]time.Time
 }
 
 // SetGatewayAddr records where the gateway listens.

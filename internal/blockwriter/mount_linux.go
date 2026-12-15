@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -236,75 +237,135 @@ func (d *nbdDevice) close() {
 	})
 }
 
+func nbdErrno(err error) uint32 {
+	switch {
+	case errors.Is(err, ErrNoSpace), errors.Is(err, syscall.ENOSPC):
+		return 28 // ENOSPC
+	case errors.Is(err, ErrLeaseLost):
+		return 5 // EIO
+	default:
+		return 5 // EIO
+	}
+}
+
 func serveNBD(conn *os.File, w *Writer) {
+	var replyMu sync.Mutex
+	sendReply := func(errno uint32, handle []byte, data []byte) {
+		replyMu.Lock()
+		replyNBD(conn, errno, handle, data)
+		replyMu.Unlock()
+	}
+	type pendingOps struct {
+		mu    sync.Mutex
+		cond  *sync.Cond
+		items map[int64]bool
+	}
+	pending := &pendingOps{items: map[int64]bool{}}
+	pending.cond = sync.NewCond(&pending.mu)
+	finish := func(seq int64) {
+		pending.mu.Lock()
+		delete(pending.items, seq)
+		pending.cond.Broadcast()
+		pending.mu.Unlock()
+	}
+	waitBefore := func(seq int64) {
+		pending.mu.Lock()
+		defer pending.mu.Unlock()
+		for {
+			found := false
+			for s := range pending.items {
+				if s < seq {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return
+			}
+			pending.cond.Wait()
+		}
+	}
+
+	var wg sync.WaitGroup
+	var seq int64
 	header := make([]byte, 28)
 	for {
 		if _, err := io.ReadFull(conn, header); err != nil {
-			return
+			break
 		}
 		magic := binary.BigEndian.Uint32(header[0:4])
 		if magic != nbdRequestMagic {
-			return
+			break
 		}
 		typ := binary.BigEndian.Uint32(header[4:8])
-		handle := header[8:16]
+		handle := append([]byte(nil), header[8:16]...)
 		from := int64(binary.BigEndian.Uint64(header[16:24]))
 		length := int64(binary.BigEndian.Uint32(header[24:28]))
 		cmd := typ & 0xffff
-		var errno uint32
-		var readData []byte
-		switch cmd {
-		case nbdCmdRead:
-			readData = make([]byte, length)
-			if _, err := w.ReadAt(readData, from); err != nil && err != io.EOF {
-				fmt.Fprintf(os.Stderr, "tnt block: read %s: %v\n", w.block.Name, err)
-				errno = 5
-				readData = nil
+		if cmd == nbdCmdDisc {
+			sendReply(0, handle, nil)
+			break
+		}
+		var payload []byte
+		if cmd == nbdCmdWrite {
+			payload = make([]byte, length)
+			if _, err := io.ReadFull(conn, payload); err != nil {
+				break
 			}
-		case nbdCmdWrite:
-			data := make([]byte, length)
-			if _, err := io.ReadFull(conn, data); err != nil {
-				return
-			}
-			if _, err := w.WriteAt(data, from); err != nil {
-				fmt.Fprintf(os.Stderr, "tnt block: write %s: %v\n", w.block.Name, err)
-				errno = 5
-			}
-		case nbdCmdFlush:
-			if err := w.Publish(context.Background()); err != nil {
-				fmt.Fprintf(os.Stderr, "tnt block: checkpoint %s: %v\n", w.block.Name, err)
-				errno = 5
-			}
-		case nbdCmdTrim:
-			// Discard is advisory; leaving the data intact is valid.
-		case nbdCmdWriteZeroes:
-			zeros := make([]byte, 1<<20)
-			for done := int64(0); done < length; {
-				n := int64(len(zeros))
-				if length-done < n {
-					n = length - done
+		}
+		seq++
+		cur := seq
+		pending.mu.Lock()
+		pending.items[cur] = true
+		pending.mu.Unlock()
+		wg.Add(1)
+		go func(cur int64, cmd uint32, handle []byte, from, length int64, payload []byte) {
+			defer wg.Done()
+			var errno uint32
+			var readData []byte
+			switch cmd {
+			case nbdCmdRead:
+				readData = make([]byte, length)
+				if _, err := w.ReadAt(readData, from); err != nil && err != io.EOF {
+					fmt.Fprintf(os.Stderr, "tnt block: read %s: %v\n", w.block.Name, err)
+					errno = nbdErrno(err)
+					readData = nil
 				}
-				if _, err := w.WriteAt(zeros[:n], from+done); err != nil {
-					errno = 5
-					break
+			case nbdCmdWrite:
+				if _, err := w.WriteAt(payload, from); err != nil {
+					fmt.Fprintf(os.Stderr, "tnt block: write %s: %v\n", w.block.Name, err)
+					errno = nbdErrno(err)
 				}
-				done += n
+			case nbdCmdFlush:
+				waitBefore(cur)
+				if err := w.Publish(context.Background()); err != nil {
+					fmt.Fprintf(os.Stderr, "tnt block: checkpoint %s: %v\n", w.block.Name, err)
+					errno = nbdErrno(err)
+				}
+			case nbdCmdTrim:
+				waitBefore(cur)
+				if err := w.WriteZeroesAt(from, length); err != nil {
+					fmt.Fprintf(os.Stderr, "tnt block: discard %s: %v\n", w.block.Name, err)
+					errno = nbdErrno(err)
+				}
+			case nbdCmdWriteZeroes:
+				waitBefore(cur)
+				if err := w.WriteZeroesAt(from, length); err != nil {
+					fmt.Fprintf(os.Stderr, "tnt block: write zeroes %s: %v\n", w.block.Name, err)
+					errno = nbdErrno(err)
+				}
+			default:
+				errno = 22 // EINVAL
 			}
-		case nbdCmdDisc:
-			replyNBD(conn, errno, handle, nil)
-			return
-		default:
-			errno = 22 // EINVAL
-		}
-		if errno == 0 && cmd == nbdCmdWrite {
-			// nothing more to read
-		}
-		if errno == 0 && cmd == nbdCmdRead {
-			replyNBD(conn, 0, handle, readData)
-		} else {
-			replyNBD(conn, errno, handle, nil)
-		}
+			if errno == 0 && cmd == nbdCmdRead {
+				sendReply(0, handle, readData)
+			} else {
+				sendReply(errno, handle, nil)
+			}
+			finish(cur)
+		}(cur, cmd, handle, from, length, payload)
 	}
+	wg.Wait()
 }
 
 func replyNBD(conn *os.File, errno uint32, handle []byte, data []byte) {
