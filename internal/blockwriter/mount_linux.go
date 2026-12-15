@@ -147,7 +147,7 @@ func attachNBD(w *Writer) (*nbdDevice, error) {
 			return nil, fmt.Errorf("set the nbd size: %w", err)
 		}
 		flags := uintptr(nbdFlagHasFlags | nbdFlagSendFlush | nbdFlagSendTrim | nbdFlagSendWriteZeros)
-		if w.readOnly {
+		if w.readOnly && !w.localWrites {
 			flags = uintptr(nbdFlagHasFlags | nbdFlagReadOnly)
 		}
 		_ = ioctl(f.Fd(), nbdSetFlags, flags)
@@ -411,28 +411,35 @@ func formatDevice(device, fs string) error {
 }
 
 func mountDevice(device, fs, mountpoint string, readOnly bool) error {
-	args := []string{"-t", fs}
+	var attempts [][]string
 	if readOnly {
-		// A published head taken while a rw filesystem is still mounted can
-		// have a journal that needs recovery. Replaying it would write to the
-		// block, so a read-only mount skips the journal instead: a clean
-		// unmounted block reads normally, and a live snapshot stays
-		// best-effort without changing anything.
-		opts := "ro"
+		// The read-only mount has a temporary local overlay, so the backing
+		// NBD device is writable for journal replay. The filesystem itself is
+		// mounted read-only; replay writes land only in the discarded overlay.
+		// If a filesystem still refuses, fall back to skipping the journal.
+		opts := []string{"ro"}
 		switch fs {
 		case api.BlockFSExt4:
-			opts = "ro,noload"
+			opts = append(opts, "ro,noload")
 		case api.BlockFSXFS:
-			opts = "ro,norecovery"
+			opts = append(opts, "ro,norecovery")
 		}
-		args = append(args, "-o", opts)
+		for _, o := range opts {
+			attempts = append(attempts, []string{"-t", fs, "-o", o, device, mountpoint})
+		}
+	} else {
+		attempts = append(attempts, []string{"-t", fs, device, mountpoint})
 	}
-	args = append(args, device, mountpoint)
-	cmd := exec.Command("mount", args...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("mount %s at %s: %w: %s", device, mountpoint, err, strings.TrimSpace(string(out)))
+	var lastErr error
+	for _, args := range attempts {
+		cmd := exec.Command("mount", args...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			lastErr = fmt.Errorf("mount %s at %s: %w: %s", device, mountpoint, err, strings.TrimSpace(string(out)))
+			continue
+		}
+		return nil
 	}
-	return nil
+	return lastErr
 }
 
 func unmountDir(mountpoint string) error {
@@ -535,7 +542,7 @@ func mountBlock(ctx context.Context, client *api.Client, block api.Block, mountp
 
 	var w *Writer
 	if readOnly {
-		w, err = ForRead(ctx, client, block)
+		w, err = ForReadMount(ctx, client, block)
 	} else {
 		w, err = ForLocal(ctx, client, block)
 	}
@@ -568,9 +575,7 @@ func mountBlock(ctx context.Context, client *api.Client, block api.Block, mountp
 		cleanupRegistry()
 		return err
 	}
-	if !readOnly {
-		w.StartMaintenance(ctx)
-	}
+	w.StartMaintenance(ctx)
 	if f, ok := out.(interface{ Sync() error }); ok {
 		_ = f.Sync()
 	}

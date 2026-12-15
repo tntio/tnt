@@ -892,6 +892,146 @@ paths:
         "409":
           $ref: "#/components/responses/BadRequest"
 
+  /blocks/{id}/inspect:
+    get:
+      operationId: inspectBlock
+      tags: [blocks]
+      summary: Show a block's published head and metadata
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      responses:
+        "200":
+          description: The block metadata summary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockInspect"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /blocks/{id}/snapshot:
+    get:
+      operationId: snapshotBlock
+      tags: [blocks]
+      summary: Read the current published head with signed read URLs
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      responses:
+        "200":
+          description: The published head snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: No block repository is configured.
+
+  /blocks/{id}/recover:
+    post:
+      operationId: recoverBlock
+      tags: [blocks]
+      summary: Release a stale writer lease
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockRecoverRequest"
+      responses:
+        "200":
+          description: The recovery result.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockRecover"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+        "503":
+          description: No block repository is configured.
+
+  /blocks/{id}/readers:
+    post:
+      operationId: createBlockReader
+      tags: [blocks]
+      summary: Pin a block's published head for read-only use
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      responses:
+        "200":
+          description: The pinned snapshot and its reader id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: No block repository is configured.
+
+  /blocks/{id}/readers/{readerID}:
+    post:
+      operationId: refreshBlockReader
+      tags: [blocks]
+      summary: Extend a reader pin and re-sign its read URLs
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+        - name: readerID
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The pinned snapshot with fresh URLs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: No block repository is configured.
+    delete:
+      operationId: releaseBlockReader
+      tags: [blocks]
+      summary: Drop a reader pin
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+        - name: readerID
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The reader is released.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockReaderReleased"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /fleets:
     get:
       operationId: listFleets
@@ -2223,6 +2363,8 @@ components:
           format: date-time
         head:
           type: string
+        lease_epoch:
+          type: integer
 
     BlockOpen:
       type: object
@@ -2239,6 +2381,8 @@ components:
           format: date-time
         head:
           type: string
+        lease_epoch:
+          type: integer
         manifest:
           $ref: "#/components/schemas/BlockManifest"
         manifest_url:
@@ -2264,6 +2408,10 @@ components:
           type: string
         ticket:
           type: string
+        lease_epoch:
+          type: integer
+        reason:
+          type: string
 
     BlockStageRequest:
       type: object
@@ -2273,6 +2421,8 @@ components:
           type: string
         ticket:
           type: string
+        lease_epoch:
+          type: integer
         objects:
           type: array
           items:
@@ -2304,6 +2454,8 @@ components:
           type: string
         ticket:
           type: string
+        lease_epoch:
+          type: integer
         expected_head:
           type: string
         manifest_key:
@@ -2311,6 +2463,116 @@ components:
         manifest_size:
           type: integer
         manifest_sha256:
+          type: string
+
+    BlockPackInfo:
+      type: object
+      required: [key, size, live_bytes]
+      properties:
+        key:
+          type: string
+        size:
+          type: integer
+        live_bytes:
+          type: integer
+
+    BlockStagedInfo:
+      type: object
+      required: [key, size]
+      properties:
+        key:
+          type: string
+        size:
+          type: integer
+
+    BlockInspect:
+      type: object
+      required: [block, packs, zero_extents, staged, old_manifests, readers]
+      properties:
+        block:
+          $ref: "#/components/schemas/Block"
+        head:
+          type: string
+        head_size:
+          type: integer
+        head_sha256:
+          type: string
+        manifest:
+          $ref: "#/components/schemas/BlockManifest"
+        packs:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockPackInfo"
+        zero_extents:
+          type: integer
+        writer:
+          type: string
+        ticket:
+          type: string
+        lease_expires_at:
+          type: string
+          format: date-time
+        staged:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockStagedInfo"
+        old_manifests:
+          type: integer
+        lease_epoch:
+          type: integer
+        failed_writer:
+          type: string
+        failed_at:
+          type: string
+          format: date-time
+        failed_reason:
+          type: string
+        readers:
+          type: integer
+
+    BlockSnapshot:
+      type: object
+      required: [block]
+      properties:
+        block:
+          $ref: "#/components/schemas/Block"
+        head:
+          type: string
+        manifest:
+          $ref: "#/components/schemas/BlockManifest"
+        manifest_url:
+          type: string
+        objects:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockObject"
+        reader_id:
+          type: string
+
+    BlockRecoverRequest:
+      type: object
+      properties:
+        force:
+          type: boolean
+
+    BlockRecover:
+      type: object
+      required: [block, recovered, dropped_staged]
+      properties:
+        block:
+          $ref: "#/components/schemas/Block"
+        recovered:
+          type: boolean
+        released_writer:
+          type: string
+        dropped_staged:
+          type: integer
+
+    BlockReaderReleased:
+      type: object
+      required: [released]
+      properties:
+        released:
           type: string
 
     BlockDeleted:

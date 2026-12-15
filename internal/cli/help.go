@@ -95,6 +95,9 @@ var helpTopics = map[string]helpKind{
 	"block mount":   helpOfLeaf,
 	"block umount":  helpOfLeaf,
 	"block recover": helpOfLeaf,
+	"block export":  helpOfLeaf,
+	"block compact": helpOfLeaf,
+	"block cache":   helpOfLeaf,
 
 	"fleet create":          helpOfLeaf,
 	"fleet list":            helpOfLeaf,
@@ -379,8 +382,35 @@ a lease that has expired. With --force it also releases a lease that has not
 expired yet; the old writer is fenced out and its unpublished writes are
 discarded.
 
+Recover checks that the head manifest and its packs still exist before it
+releases the lease.
+
 Flags:
   --force   Release the lease even if it has not expired`)
+	case "block export":
+		writeHelp(w, "tnt block export", "Export a block's published head as a raw image.", `  tnt block export <block> <file> [--force]
+
+Export writes the block's current published head as a sparse raw image file
+of the block's virtual size. It takes a reader pin, not the writer lease, so
+it also works while another writer or box is using the block. The destination
+must not exist unless --force is given.
+
+Flags:
+  --force   Overwrite the destination file if it exists`)
+	case "block compact":
+		writeHelp(w, "tnt block compact", "Compact a detached block's packs.", `  tnt block compact <block>
+
+Compact takes a short writer lease, rewrites sparse packs and merges packs
+into a new manifest, commits it and releases the block. The block must be
+detached.`)
+	case "block cache":
+		writeHelp(w, "tnt block cache", "Inspect or clear the shared block range cache.", `  tnt block cache status
+  tnt block cache clear
+  tnt block cache prewarm <block>
+
+Blocks cache immutable 1 MiB pack ranges on disk, shared by every mount
+process on this machine (TNT_BLOCK_CACHE_DIR, default /var/cache/tnt/blocks
+on Linux). Prewarm reads a block's live extents into that cache.`)
 	case "fleet":
 		fleetHelp(w)
 	case "fleet create":
@@ -561,6 +591,9 @@ Commands:
   tnt block mount ... --read-only           Mount without the writer lease
   tnt block umount <mountpoint>             Unmount a block mounted by tnt
   tnt block recover <block> [--force]       Release a stale writer lease
+  tnt block export <block> <file> [--force] Export a raw image
+  tnt block compact <block>                 Compact a detached block's packs
+  tnt block cache status|clear|prewarm      Manage the shared range cache
 `)
 	if system {
 		fmt.Fprint(w, `  tnt block public <block>                  Make one of the system project's blocks public

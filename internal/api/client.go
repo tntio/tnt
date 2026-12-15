@@ -70,6 +70,8 @@ const (
 	pathBlockInspect   = "/blocks/%s/inspect"
 	pathBlockSnapshot  = "/blocks/%s/snapshot"
 	pathBlockRecover   = "/blocks/%s/recover"
+	pathBlockReaders   = "/blocks/%s/readers"
+	pathBlockReader    = "/blocks/%s/readers/%s"
 
 	pathListFleets   = "/fleets"
 	pathCreateFleet  = "/fleets"

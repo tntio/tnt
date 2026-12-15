@@ -36,6 +36,7 @@ const (
 	compactMinPacks    = 32
 	compactBudgetBytes = int64(64 << 20)
 	heartbeatFailLimit = 3
+	readerRefreshEvery = 30 * time.Second
 )
 
 var (
@@ -173,15 +174,18 @@ func (l *writeLayer) close() {
 // Writer is one block's writer: a sparse local write layer over the
 // published head, with checkpoints straight to the object store.
 type Writer struct {
-	client   *api.Client
-	block    api.Block
-	size     int64
-	fs       string
-	readOnly bool
-	writer   string
-	ticket   string
-	head     string
-	lease    api.BlockLease
+	client      *api.Client
+	block       api.Block
+	size        int64
+	fs          string
+	readOnly    bool
+	localWrites bool
+	readerID    string
+	epoch       int64
+	writer      string
+	ticket      string
+	head        string
+	lease       api.BlockLease
 
 	mu         sync.Mutex
 	manifest   *api.BlockManifest
@@ -243,7 +247,7 @@ func ForLocal(ctx context.Context, client *api.Client, block api.Block) (*Writer
 	}
 	w, err := newWriter(ctx, client, lease.Block, lease.Writer, lease.Ticket)
 	if err != nil {
-		_ = client.FailBlock(context.Background(), block.ID, lease.Writer, lease.Ticket)
+		_ = client.FailBlock(context.Background(), block.ID, lease.Writer, lease.Ticket, lease.Epoch, "could not open the block")
 		return nil, err
 	}
 	return w, nil
@@ -252,22 +256,43 @@ func ForLocal(ctx context.Context, client *api.Client, block api.Block) (*Writer
 // ForRead opens a block's published head for reading only. It does not claim
 // a writer lease and does not modify any block metadata.
 func ForRead(ctx context.Context, client *api.Client, block api.Block) (*Writer, error) {
+	return newReadWriter(ctx, client, block, false)
+}
+
+// ForReadMount opens a read-only mount of a block's published head. Kernel
+// filesystem journal replay may write to a temporary local overlay so a live
+// snapshot becomes consistent; the overlay is never uploaded or published.
+func ForReadMount(ctx context.Context, client *api.Client, block api.Block) (*Writer, error) {
+	return newReadWriter(ctx, client, block, true)
+}
+
+func newReadWriter(ctx context.Context, client *api.Client, block api.Block, localWrites bool) (*Writer, error) {
 	size, err := api.ParseBlockSize(block.Size)
 	if err != nil {
 		return nil, err
 	}
+	var active *writeLayer
+	if localWrites {
+		active, err = newWriteLayer(size)
+		if err != nil {
+			return nil, fmt.Errorf("make the read overlay: %w", err)
+		}
+	}
 	w := &Writer{
-		client: client, block: block, size: size, fs: block.FS, readOnly: true,
+		client: client, block: block, size: size, fs: block.FS,
+		readOnly: true, localWrites: localWrites, active: active,
 		objectURLs: map[string]string{}, objectSize: map[string]int64{},
 		verified: map[string]bool{}, durableCh: make(chan struct{}),
 		stop: make(chan struct{}), wake: make(chan struct{}, 1),
 		rangeCache: newRangeCache(rangeCacheSlots),
 		prefetch:   map[rangeKey]bool{}, lastRange: map[string]int64{},
 	}
-	snap, err := client.SnapshotBlock(ctx, block.ID)
+	snap, err := client.CreateReader(ctx, block.ID)
 	if err != nil {
+		w.cleanupLayers()
 		return nil, err
 	}
+	w.readerID = snap.ReaderID
 	w.applySnapshot(snap)
 	return w, nil
 }
@@ -329,7 +354,7 @@ func (w *Writer) recountUnpublishedLocked() {
 // openState fetches the head manifest and signed URLs without touching the
 // writer's current state, so a read URL can be refreshed while writes continue.
 func (w *Writer) openState(ctx context.Context) (*api.BlockOpen, error) {
-	open, err := w.client.OpenBlock(ctx, w.block.ID, w.writer, w.ticket)
+	open, err := w.client.OpenBlock(ctx, w.block.ID, w.writer, w.ticket, w.epoch)
 	if err != nil {
 		return nil, err
 	}
@@ -392,6 +417,7 @@ func (w *Writer) applyOpen(open *api.BlockOpen) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lease = open.BlockLease
+	w.epoch = open.BlockLease.Epoch
 	w.head = open.Head
 	w.manifest = open.Manifest
 	w.objectURLs = urls
@@ -420,9 +446,6 @@ func (w *Writer) signalWake() {
 
 // StartMaintenance starts the heartbeat and background checkpoint loop.
 func (w *Writer) StartMaintenance(ctx context.Context) {
-	if w.readOnly {
-		return
-	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -452,9 +475,29 @@ func (w *Writer) StartMaintenance(ctx context.Context) {
 			if failed != nil {
 				return
 			}
+			if w.readOnly {
+				if time.Since(lastHeartbeat) >= readerRefreshEvery {
+					lastHeartbeat = time.Now()
+					if err := w.refreshURLs(ctx); err != nil {
+						if ctx.Err() != nil {
+							return
+						}
+						consecutiveFailures++
+						if consecutiveFailures >= heartbeatFailLimit {
+							w.mu.Lock()
+							w.setFailedLocked(fmt.Errorf("%w: %v", ErrLeaseLost, err))
+							w.mu.Unlock()
+							return
+						}
+					} else {
+						consecutiveFailures = 0
+					}
+				}
+				continue
+			}
 			if hasLease && time.Since(lastHeartbeat) >= heartbeatEvery {
 				lastHeartbeat = time.Now()
-				if _, err := w.client.HeartbeatBlock(ctx, w.block.ID, w.writer, w.ticket); err != nil {
+				if _, err := w.client.HeartbeatBlock(ctx, w.block.ID, w.writer, w.ticket, w.epoch); err != nil {
 					if ctx.Err() != nil {
 						return
 					}
@@ -504,7 +547,7 @@ func (w *Writer) Refresh(ctx context.Context) error {
 	if w.readOnly {
 		return w.refreshURLs(ctx)
 	}
-	open, err := w.client.OpenBlock(ctx, w.block.ID, w.writer, w.ticket)
+	open, err := w.client.OpenBlock(ctx, w.block.ID, w.writer, w.ticket, w.epoch)
 	if err != nil {
 		return err
 	}
@@ -521,7 +564,13 @@ func (w *Writer) Refresh(ctx context.Context) error {
 
 func (w *Writer) refreshURLs(ctx context.Context) error {
 	if w.readOnly {
-		snap, err := w.client.SnapshotBlock(ctx, w.block.ID)
+		var snap *api.BlockSnapshot
+		var err error
+		if w.readerID != "" {
+			snap, err = w.client.RefreshReader(ctx, w.block.ID, w.readerID)
+		} else {
+			snap, err = w.client.SnapshotBlock(ctx, w.block.ID)
+		}
 		if err != nil {
 			return err
 		}
@@ -536,7 +585,7 @@ func (w *Writer) refreshURLs(ctx context.Context) error {
 		w.mu.Unlock()
 		return nil
 	}
-	open, err := w.client.OpenBlock(ctx, w.block.ID, w.writer, w.ticket)
+	open, err := w.client.OpenBlock(ctx, w.block.ID, w.writer, w.ticket, w.epoch)
 	if err != nil {
 		return err
 	}
@@ -743,6 +792,10 @@ func (w *Writer) fetchRange(pack string, index int64) ([]byte, error) {
 		if end >= size {
 			end = size - 1
 		}
+		want := end - start + 1
+		if data, ok := readDiskRange(pack, index, want); ok {
+			return data, nil
+		}
 		data, err := w.httpGetRange(url, start, end, size)
 		if err != nil {
 			// The signed URL may have expired. Re-sign and try once.
@@ -755,6 +808,7 @@ func (w *Writer) fetchRange(pack string, index int64) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read range %d of pack %s: %w", index, pack, err)
 		}
+		writeDiskRange(pack, index, data)
 		return data, nil
 	})
 }
@@ -942,7 +996,7 @@ func (w *Writer) waitForRoom() error {
 
 // WriteAt writes to the block's virtual disk, into the active write layer.
 func (w *Writer) WriteAt(p []byte, off int64) (int, error) {
-	if w.readOnly {
+	if w.readOnly && !w.localWrites {
 		return 0, syscall.EROFS
 	}
 	if off < 0 || off >= w.size {
@@ -1059,7 +1113,7 @@ func (w *Writer) WriteAt(p []byte, off int64) (int, error) {
 // become sparse zero extents; a partial page is read/modified/written like a
 // normal write so the bytes outside the range are kept.
 func (w *Writer) WriteZeroesAt(off, length int64) error {
-	if w.readOnly {
+	if w.readOnly && !w.localWrites {
 		return syscall.EROFS
 	}
 	if off < 0 || length < 0 || off > w.size-length {
@@ -1169,6 +1223,9 @@ func (w *Writer) WriteZeroesAt(off, length int64) error {
 // new writes continue while a checkpoint is in flight.
 func (w *Writer) Publish(ctx context.Context) error {
 	if w.readOnly {
+		if w.localWrites {
+			return nil
+		}
 		return syscall.EROFS
 	}
 	w.pubMu.Lock()
@@ -1242,7 +1299,7 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 	}
 	objs = append(objs, api.BlockObject{Key: manifestKey, Size: int64(len(manifestJSON)), SHA256: manifestSHA})
 
-	stage, err := w.client.StageBlock(ctx, w.block.ID, w.writer, w.ticket, objs)
+	stage, err := w.client.StageBlock(ctx, w.block.ID, w.writer, w.ticket, w.epoch, objs)
 	if err != nil {
 		w.foldFrozen()
 		return err
@@ -1266,7 +1323,7 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 		return fmt.Errorf("upload manifest: %w", err)
 	}
 	lease, err := w.client.CommitBlock(ctx, w.block.ID, api.BlockCommitRequest{
-		Writer: w.writer, Ticket: w.ticket, ExpectedHead: baseHead,
+		Writer: w.writer, Ticket: w.ticket, Epoch: w.epoch, ExpectedHead: baseHead,
 		ManifestKey: manifestKey, ManifestSize: int64(len(manifestJSON)),
 		ManifestSHA256: manifestSHA,
 	})
@@ -1295,6 +1352,9 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 	}
 	if lease != nil {
 		w.lease = *lease
+		if lease.Epoch != 0 {
+			w.epoch = lease.Epoch
+		}
 	}
 	w.head = manifestKey
 	w.manifest = manifest
@@ -1571,6 +1631,9 @@ func httpPutBytes(url string, data []byte) error {
 func (w *Writer) Final(ctx context.Context) error {
 	if w.readOnly {
 		w.StopMaintenance()
+		if w.readerID != "" {
+			_ = w.client.ReleaseReader(ctx, w.block.ID, w.readerID)
+		}
 		w.cleanupLayers()
 		return nil
 	}
@@ -1579,11 +1642,11 @@ func (w *Writer) Final(ctx context.Context) error {
 	err := w.publishLocked(ctx)
 	w.pubMu.Unlock()
 	if err != nil {
-		_ = w.client.FailBlock(context.Background(), w.block.ID, w.writer, w.ticket)
+		_ = w.client.FailBlock(context.Background(), w.block.ID, w.writer, w.ticket, w.epoch, "final checkpoint failed: "+err.Error())
 		w.cleanupLayers()
 		return err
 	}
-	if err := w.client.ReleaseBlock(ctx, w.block.ID, w.writer, w.ticket); err != nil {
+	if err := w.client.ReleaseBlock(ctx, w.block.ID, w.writer, w.ticket, w.epoch); err != nil {
 		w.cleanupLayers()
 		return err
 	}
@@ -1595,10 +1658,13 @@ func (w *Writer) Final(ctx context.Context) error {
 func (w *Writer) Abort(ctx context.Context) {
 	if w.readOnly {
 		w.StopMaintenance()
+		if w.readerID != "" {
+			_ = w.client.ReleaseReader(context.Background(), w.block.ID, w.readerID)
+		}
 		w.cleanupLayers()
 		return
 	}
 	w.StopMaintenance()
-	_ = w.client.FailBlock(context.Background(), w.block.ID, w.writer, w.ticket)
+	_ = w.client.FailBlock(context.Background(), w.block.ID, w.writer, w.ticket, w.epoch, "writer aborted")
 	w.cleanupLayers()
 }

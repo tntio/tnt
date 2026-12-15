@@ -15,13 +15,44 @@ import (
 	"gitea.com/tnthub/tnt/internal/api"
 )
 
+// CompactResult describes one compaction pass.
+type CompactResult struct {
+	PacksBefore int   `json:"packs_before"`
+	PacksAfter  int   `json:"packs_after"`
+	LiveBytes   int64 `json:"live_bytes"`
+	Changed     bool  `json:"changed"`
+}
+
 // maybeCompact runs one bounded background compaction pass when the manifest
 // has accumulated enough packs or has a sparse pack worth rewriting. The pass
 // never blocks writes: it reads immutable packs and files a new manifest with
 // the latest head, while active writes stay in their local layer.
 func (w *Writer) maybeCompact(ctx context.Context) error {
+	_, err := w.compactPass(ctx, false)
+	return err
+}
+
+// Compact takes a short writer lease, forces one compaction pass and releases
+// the block. The block must be detached.
+func Compact(ctx context.Context, client *api.Client, block api.Block) (CompactResult, error) {
+	w, err := ForLocal(ctx, client, block)
+	if err != nil {
+		return CompactResult{}, err
+	}
+	res, err := w.compactPass(ctx, true)
+	if err != nil {
+		w.Abort(context.Background())
+		return res, err
+	}
+	if err := w.Final(ctx); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, error) {
 	if w.readOnly {
-		return nil
+		return CompactResult{}, nil
 	}
 	w.pubMu.Lock()
 	defer w.pubMu.Unlock()
@@ -30,11 +61,11 @@ func (w *Writer) maybeCompact(ctx context.Context) error {
 	if w.failed != nil {
 		err := w.failed
 		w.mu.Unlock()
-		return err
+		return CompactResult{}, err
 	}
 	if w.frozen != nil || w.manifest == nil {
 		w.mu.Unlock()
-		return nil
+		return CompactResult{}, nil
 	}
 	base := w.manifest
 	baseHead := w.head
@@ -45,15 +76,18 @@ func (w *Writer) maybeCompact(ctx context.Context) error {
 	w.mu.Unlock()
 
 	live := map[string]int64{}
+	var liveTotal int64
 	for _, e := range base.Extents {
 		if e.Zero {
 			continue
 		}
 		live[e.Pack] += e.Length
+		liveTotal += e.Length
 	}
 	packCount := len(live)
+	stats := CompactResult{PacksBefore: packCount, PacksAfter: packCount, LiveBytes: liveTotal}
 	if packCount == 0 {
-		return nil
+		return stats, nil
 	}
 	selected := map[string]bool{}
 	var selectedBytes int64
@@ -74,28 +108,40 @@ func (w *Writer) maybeCompact(ctx context.Context) error {
 		}
 		return packList[i] < packList[j]
 	})
-	// First reclaim sparse packs: a pack whose live bytes are at most half its
-	// stored size has at least half of its bytes dead.
-	for _, pack := range packList {
-		size, ok := sizes[pack]
-		if !ok || size <= 0 {
-			continue
-		}
-		if live[pack]*2 <= size {
-			add(pack, live[pack])
-		}
-	}
-	// If there are still many packs, merge the smallest ones within budget.
-	if packCount-len(selected) > compactMinPacks {
+	if force {
+		// An explicit compact rewrites every pack that fits the budget, even
+		// when the manifest is below the background thresholds.
 		for _, pack := range packList {
-			if packCount-len(selected) <= compactMinPacks {
+			n := live[pack]
+			if selectedBytes+n > compactBudgetBytes {
 				break
 			}
-			add(pack, live[pack])
+			add(pack, n)
+		}
+	} else {
+		// First reclaim sparse packs: a pack whose live bytes are at most half its
+		// stored size has at least half of its bytes dead.
+		for _, pack := range packList {
+			size, ok := sizes[pack]
+			if !ok || size <= 0 {
+				continue
+			}
+			if live[pack]*2 <= size {
+				add(pack, live[pack])
+			}
+		}
+		// If there are still many packs, merge the smallest ones within budget.
+		if packCount-len(selected) > compactMinPacks {
+			for _, pack := range packList {
+				if packCount-len(selected) <= compactMinPacks {
+					break
+				}
+				add(pack, live[pack])
+			}
 		}
 	}
 	if len(selected) == 0 {
-		return nil
+		return stats, nil
 	}
 	// A merge needs to touch at least two packs unless it is reclaiming a
 	// sparse pack.
@@ -107,19 +153,19 @@ func (w *Writer) maybeCompact(ctx context.Context) error {
 		}
 	}
 	if len(selected) < 2 && !anySparse {
-		return nil
+		return stats, nil
 	}
 
 	uuid, err := randomID("", 8)
 	if err != nil {
-		return err
+		return stats, err
 	}
 	packKey := "blocks/" + w.ticket + "/" + uuid + ".pack"
 	manifestKey := "blocks/" + w.ticket + "/" + uuid + ".manifest"
 
 	packFile, err := os.CreateTemp("", "tnt-compact-*")
 	if err != nil {
-		return err
+		return stats, err
 	}
 	cleanup := func() {
 		if packFile != nil {
@@ -144,15 +190,15 @@ func (w *Writer) maybeCompact(ctx context.Context) error {
 		}
 		for at := int64(0); at < e.Length; {
 			if err := ctx.Err(); err != nil {
-				return err
+				return stats, err
 			}
 			n := minInt64(extentChunkSize, e.Length-at)
 			buf := make([]byte, n)
 			if err := w.readPackRange(e.Pack, e.Offset+at, n, buf); err != nil {
-				return err
+				return stats, err
 			}
 			if _, err := bw.Write(buf); err != nil {
-				return err
+				return stats, err
 			}
 			packHash.Write(buf)
 			newExtents = append(newExtents, api.BlockExtent{
@@ -164,19 +210,19 @@ func (w *Writer) maybeCompact(ctx context.Context) error {
 		}
 	}
 	if err := bw.Flush(); err != nil {
-		return err
+		return stats, err
 	}
 	if err := packFile.Sync(); err != nil {
-		return err
+		return stats, err
 	}
 	if _, err := packFile.Seek(0, io.SeekStart); err != nil {
-		return err
+		return stats, err
 	}
 	sort.SliceStable(newExtents, func(i, j int) bool { return newExtents[i].Start < newExtents[j].Start })
 	manifest := &api.BlockManifest{Size: base.Size, FS: base.FS, Extents: newExtents}
 	manifestJSON, err := json.Marshal(manifest)
 	if err != nil {
-		return err
+		return stats, err
 	}
 	manifestSHA := sha256Hex(manifestJSON)
 	packSHA := hex.EncodeToString(packHash.Sum(nil))
@@ -186,9 +232,9 @@ func (w *Writer) maybeCompact(ctx context.Context) error {
 	}
 	objs = append(objs, api.BlockObject{Key: manifestKey, Size: int64(len(manifestJSON)), SHA256: manifestSHA})
 
-	stage, err := w.client.StageBlock(ctx, w.block.ID, w.writer, w.ticket, objs)
+	stage, err := w.client.StageBlock(ctx, w.block.ID, w.writer, w.ticket, w.epoch, objs)
 	if err != nil {
-		return err
+		return stats, err
 	}
 	uploads := map[string]string{}
 	for _, u := range stage.Uploads {
@@ -196,14 +242,14 @@ func (w *Writer) maybeCompact(ctx context.Context) error {
 	}
 	if packOffset > 0 {
 		if err := httpPutReader(uploads[packKey], packFile, packOffset); err != nil {
-			return fmt.Errorf("upload compacted pack: %w", err)
+			return stats, fmt.Errorf("upload compacted pack: %w", err)
 		}
 	}
 	if err := httpPutBytes(uploads[manifestKey], manifestJSON); err != nil {
-		return fmt.Errorf("upload compacted manifest: %w", err)
+		return stats, fmt.Errorf("upload compacted manifest: %w", err)
 	}
 	lease, err := w.client.CommitBlock(ctx, w.block.ID, api.BlockCommitRequest{
-		Writer: w.writer, Ticket: w.ticket, ExpectedHead: baseHead,
+		Writer: w.writer, Ticket: w.ticket, Epoch: w.epoch, ExpectedHead: baseHead,
 		ManifestKey: manifestKey, ManifestSize: int64(len(manifestJSON)),
 		ManifestSHA256: manifestSHA,
 	})
@@ -220,12 +266,15 @@ func (w *Writer) maybeCompact(ctx context.Context) error {
 		}
 	}
 	if !committed {
-		return err
+		return stats, err
 	}
 	w.mu.Lock()
 	if w.head == baseHead && w.frozen == nil {
 		if lease != nil {
 			w.lease = *lease
+			if lease.Epoch != 0 {
+				w.epoch = lease.Epoch
+			}
 		}
 		w.head = manifestKey
 		w.manifest = manifest
@@ -242,5 +291,18 @@ func (w *Writer) maybeCompact(ctx context.Context) error {
 		w.verified = map[string]bool{}
 	}
 	w.mu.Unlock()
-	return nil
+
+	after := map[string]int64{}
+	var afterTotal int64
+	for _, e := range manifest.Extents {
+		if e.Zero {
+			continue
+		}
+		after[e.Pack] += e.Length
+		afterTotal += e.Length
+	}
+	stats.PacksAfter = len(after)
+	stats.LiveBytes = afterTotal
+	stats.Changed = true
+	return stats, nil
 }

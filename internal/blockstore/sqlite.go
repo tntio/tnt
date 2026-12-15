@@ -60,7 +60,8 @@ func (s *SQLite) DB() *sql.DB { return s.db }
 const blockColumns = `bl.id, bl.name, bl.project_id, bl.size_bytes, bl.fs, bl.public,
 	COALESCE(bl.parent_id, ''), COALESCE(bl.box_id, ''), COALESCE(bx.name, ''),
 	bl.state, bl.lineage_id, bl.head_manifest_key, bl.writer_id, bl.ticket,
-	COALESCE(bl.lease_expires_at, ''), bl.created_at`
+	COALESCE(bl.lease_expires_at, ''), bl.lease_epoch, bl.failed_writer_id,
+	bl.failed_ticket, COALESCE(bl.failed_at, ''), bl.failed_reason, bl.created_at`
 
 const blockFrom = ` FROM blocks bl LEFT JOIN boxes bx ON bx.id = bl.box_id`
 
@@ -73,7 +74,9 @@ func scanBlock(row rowScanner) (Block, error) {
 	var public int
 	err := row.Scan(&b.ID, &b.Name, &b.ProjectID, &b.SizeBytes, &b.FS, &public,
 		&b.ParentID, &b.BoxID, &b.BoxName, &b.State, &b.LineageID,
-		&b.HeadManifestKey, &b.WriterID, &b.Ticket, &b.LeaseExpiresAt, &b.CreatedAt)
+		&b.HeadManifestKey, &b.WriterID, &b.Ticket, &b.LeaseExpiresAt,
+		&b.LeaseEpoch, &b.FailedWriterID, &b.FailedTicket, &b.FailedAt,
+		&b.FailedReason, &b.CreatedAt)
 	if err != nil {
 		return Block{}, err
 	}
@@ -131,8 +134,11 @@ func (s *SQLite) expireTx(tx *sql.Tx, now time.Time) error {
 			continue
 		}
 		if _, err := tx.Exec(`UPDATE blocks SET state = ?, writer_id = '', ticket = '',
-			lease_expires_at = NULL WHERE id = ? AND lease_expires_at IS NOT NULL
-			AND lease_expires_at <= ?`, api.BlockStateDetached, cutoff, l.id); err != nil {
+			lease_expires_at = NULL, lease_epoch = lease_epoch + 1,
+			failed_writer_id = writer_id, failed_ticket = ticket,
+			failed_at = ?, failed_reason = 'lease expired'
+			WHERE id = ? AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?`,
+			api.BlockStateDetached, cutoff, l.id, cutoff); err != nil {
 			return err
 		}
 		if l.ticket != "" {
@@ -372,8 +378,9 @@ func (s *SQLite) UnbindBox(ctx context.Context, boxID string) error {
 		state = CASE WHEN writer_id = ? THEN ? ELSE state END,
 		writer_id = CASE WHEN writer_id = ? THEN '' ELSE writer_id END,
 		ticket = CASE WHEN writer_id = ? THEN '' ELSE ticket END,
-		lease_expires_at = CASE WHEN writer_id = ? THEN NULL ELSE lease_expires_at END
-		WHERE box_id = ? OR writer_id = ?`, writer, api.BlockStateDetached, writer, writer, writer, boxID, writer); err != nil {
+		lease_expires_at = CASE WHEN writer_id = ? THEN NULL ELSE lease_expires_at END,
+		lease_epoch = CASE WHEN writer_id = ? THEN lease_epoch + 1 ELSE lease_epoch END
+		WHERE box_id = ? OR writer_id = ?`, writer, api.BlockStateDetached, writer, writer, writer, writer, boxID, writer); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -416,7 +423,7 @@ func leaseOf(b Block) api.BlockLease {
 			Box: b.BoxName, CreatedAt: b.CreatedAt,
 		},
 		Writer: b.WriterID, Ticket: b.Ticket, LeaseExpiresAt: b.LeaseExpiresAt,
-		Head: b.HeadManifestKey,
+		Epoch: b.LeaseEpoch, Head: b.HeadManifestKey,
 	}
 }
 
@@ -459,7 +466,9 @@ func (s *SQLite) Claim(ctx context.Context, projectID string, id, writer string)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM block_staged WHERE block_id = ?`, id); err != nil {
 		return api.BlockLease{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = ?, ticket = ?, lease_expires_at = ? WHERE id = ?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = ?, ticket = ?, lease_expires_at = ?,
+		lease_epoch = lease_epoch + 1, failed_writer_id = '', failed_ticket = '', failed_at = NULL, failed_reason = ''
+		WHERE id = ?`,
 		api.BlockStateAttached, writer, ticket, expires, id); err != nil {
 		return api.BlockLease{}, err
 	}
@@ -503,7 +512,9 @@ func (s *SQLite) ClaimForBox(ctx context.Context, boxID, writer string) (Block, 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM block_staged WHERE block_id = ?`, b.ID); err != nil {
 		return Block{}, "", err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = ?, ticket = ?, lease_expires_at = ? WHERE id = ?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = ?, ticket = ?, lease_expires_at = ?,
+		lease_epoch = lease_epoch + 1, failed_writer_id = '', failed_ticket = '', failed_at = NULL, failed_reason = ''
+		WHERE id = ?`,
 		api.BlockStateAttached, writer, ticket, expires, b.ID); err != nil {
 		return Block{}, "", err
 	}
@@ -537,7 +548,8 @@ func (s *SQLite) ReleaseBox(ctx context.Context, boxID string) error {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '', lease_expires_at = NULL WHERE id = ?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '', lease_expires_at = NULL,
+		lease_epoch = lease_epoch + 1 WHERE id = ?`,
 		api.BlockStateDetached, id); err != nil {
 		return err
 	}
@@ -877,14 +889,14 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 }
 
 func (s *SQLite) Release(ctx context.Context, id, writer, ticket string) error {
-	return s.clearLease(ctx, id, writer, ticket)
+	return s.clearLease(ctx, id, writer, ticket, false, "")
 }
 
-func (s *SQLite) Fail(ctx context.Context, id, writer, ticket string) error {
-	return s.clearLease(ctx, id, writer, ticket)
+func (s *SQLite) Fail(ctx context.Context, id, writer, ticket, reason string) error {
+	return s.clearLease(ctx, id, writer, ticket, true, reason)
 }
 
-func (s *SQLite) clearLease(ctx context.Context, id, writer, ticket string) error {
+func (s *SQLite) clearLease(ctx context.Context, id, writer, ticket string, failed bool, reason string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -905,9 +917,22 @@ func (s *SQLite) clearLease(ctx context.Context, id, writer, ticket string) erro
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '', lease_expires_at = NULL WHERE id = ?`,
-		api.BlockStateDetached, id); err != nil {
-		return err
+	if failed {
+		if strings.TrimSpace(reason) == "" {
+			reason = "writer failed"
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '',
+			lease_expires_at = NULL, lease_epoch = lease_epoch + 1,
+			failed_writer_id = ?, failed_ticket = ?, failed_at = ?, failed_reason = ? WHERE id = ?`,
+			api.BlockStateDetached, writer, ticket, stamp(time.Now()), reason, id); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '',
+			lease_expires_at = NULL, lease_epoch = lease_epoch + 1 WHERE id = ?`,
+			api.BlockStateDetached, id); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -940,8 +965,13 @@ func (s *SQLite) Recover(ctx context.Context, id string, force bool) (RecoverRes
 		}
 		dropped, _ = res.RowsAffected()
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '', lease_expires_at = NULL WHERE id = ?`,
-		api.BlockStateDetached, id); err != nil {
+	reason := "lease released by recover"
+	if !force {
+		reason = "lease expired"
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '', lease_expires_at = NULL,
+		lease_epoch = lease_epoch + 1, failed_writer_id = ?, failed_ticket = ?, failed_at = ?, failed_reason = ? WHERE id = ?`,
+		api.BlockStateDetached, b.WriterID, b.Ticket, stamp(time.Now()), reason, id); err != nil {
 		return RecoverResult{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1107,10 +1137,145 @@ func (s *SQLite) Inspect(ctx context.Context, id string) (Inspect, error) {
 		return Inspect{}, err
 	}
 	out.OldManifests = old
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM block_readers WHERE block_id = ?`, id).Scan(&out.Readers); err != nil {
+		return Inspect{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return Inspect{}, err
 	}
 	return out, nil
+}
+
+func loadManifestTx(ctx context.Context, tx *sql.Tx, manifestKey string) (*api.BlockManifest, int64, string, []api.BlockObject, error) {
+	var raw, sha string
+	var size int64
+	if err := tx.QueryRowContext(ctx, `SELECT json, size, sha256 FROM block_manifests WHERE key = ?`, manifestKey).Scan(&raw, &size, &sha); err != nil {
+		return nil, 0, "", nil, err
+	}
+	var m api.BlockManifest
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return nil, 0, "", nil, fmt.Errorf("parse manifest %s: %w", manifestKey, err)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256 FROM block_manifest_objects WHERE manifest_key = ? ORDER BY object_key`, manifestKey)
+	if err != nil {
+		return nil, 0, "", nil, err
+	}
+	defer rows.Close()
+	objects := []api.BlockObject{}
+	for rows.Next() {
+		var o api.BlockObject
+		if err := rows.Scan(&o.Key, &o.Size, &o.SHA256); err != nil {
+			return nil, 0, "", nil, err
+		}
+		objects = append(objects, o)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, "", nil, err
+	}
+	return &m, size, sha, objects, nil
+}
+
+// OpenReader creates a read-only pin for the block's current published head.
+func (s *SQLite) OpenReader(ctx context.Context, blockID string, ttl time.Duration) (Reader, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Reader{}, err
+	}
+	defer tx.Rollback()
+	b, err := getBlockTx(tx, blockID)
+	if err != nil {
+		return Reader{}, err
+	}
+	if ttl <= 0 {
+		ttl = 2 * time.Minute
+	}
+	id, err := randomToken("rdr_", 8)
+	if err != nil {
+		return Reader{}, err
+	}
+	now := time.Now()
+	reader := Reader{
+		ID: id, BlockID: blockID, HeadManifestKey: b.HeadManifestKey,
+		CreatedAt: stamp(now), ExpiresAt: stamp(now.Add(ttl)),
+		Objects: []api.BlockObject{},
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO block_readers (id, block_id, head_manifest_key, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?)`, reader.ID, reader.BlockID, reader.HeadManifestKey, reader.CreatedAt, reader.ExpiresAt); err != nil {
+		return Reader{}, err
+	}
+	if reader.HeadManifestKey != "" {
+		m, size, sha, objects, err := loadManifestTx(ctx, tx, reader.HeadManifestKey)
+		if err != nil {
+			return Reader{}, fmt.Errorf("read the head manifest of block %s: %w", b.Name, err)
+		}
+		reader.Manifest, reader.Size, reader.SHA256, reader.Objects = m, size, sha, objects
+	}
+	if err := tx.Commit(); err != nil {
+		return Reader{}, err
+	}
+	return reader, nil
+}
+
+// RefreshReader extends a reader pin and returns its manifest data again.
+func (s *SQLite) RefreshReader(ctx context.Context, blockID, readerID string, ttl time.Duration) (Reader, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Reader{}, err
+	}
+	defer tx.Rollback()
+	var reader Reader
+	err = tx.QueryRowContext(ctx, `SELECT id, block_id, head_manifest_key, created_at, expires_at
+		FROM block_readers WHERE id = ? AND block_id = ?`, readerID, blockID).
+		Scan(&reader.ID, &reader.BlockID, &reader.HeadManifestKey, &reader.CreatedAt, &reader.ExpiresAt)
+	if err == sql.ErrNoRows {
+		return Reader{}, api.NewFault(404, "block_reader_not_found",
+			"the block reader %q does not exist or has expired", readerID)
+	}
+	if err != nil {
+		return Reader{}, err
+	}
+	now := time.Now()
+	if reader.ExpiresAt <= stamp(now) {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM block_readers WHERE id = ?`, readerID)
+		_ = tx.Commit()
+		return Reader{}, api.NewFault(404, "block_reader_not_found",
+			"the block reader %q does not exist or has expired", readerID)
+	}
+	if ttl <= 0 {
+		ttl = 2 * time.Minute
+	}
+	reader.ExpiresAt = stamp(now.Add(ttl))
+	if _, err := tx.ExecContext(ctx, `UPDATE block_readers SET expires_at = ? WHERE id = ?`, reader.ExpiresAt, readerID); err != nil {
+		return Reader{}, err
+	}
+	reader.Objects = []api.BlockObject{}
+	if reader.HeadManifestKey != "" {
+		m, size, sha, objects, err := loadManifestTx(ctx, tx, reader.HeadManifestKey)
+		if err != nil {
+			return Reader{}, fmt.Errorf("read the pinned manifest of block %s: %w", blockID, err)
+		}
+		reader.Manifest, reader.Size, reader.SHA256, reader.Objects = m, size, sha, objects
+	}
+	if err := tx.Commit(); err != nil {
+		return Reader{}, err
+	}
+	return reader, nil
+}
+
+// ReleaseReader drops a reader pin.
+func (s *SQLite) ReleaseReader(ctx context.Context, blockID, readerID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM block_readers WHERE id = ? AND block_id = ?`, readerID, blockID)
+	return err
+}
+
+// SweepExpiredReaders deletes reader pins whose lease has expired.
+func (s *SQLite) SweepExpiredReaders(ctx context.Context, now time.Time) (int, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM block_readers WHERE expires_at <= ?`, stamp(now))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 func (s *SQLite) SweepExpired(ctx context.Context, now time.Time) (int, error) {
@@ -1144,8 +1309,10 @@ func (s *SQLite) SweepExpired(ctx context.Context, now time.Time) (int, error) {
 				return 0, err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '', lease_expires_at = NULL WHERE id = ?`,
-			api.BlockStateDetached, e.id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '', lease_expires_at = NULL,
+			lease_epoch = lease_epoch + 1, failed_writer_id = writer_id, failed_ticket = ticket,
+			failed_at = ?, failed_reason = 'lease expired' WHERE id = ?`,
+			api.BlockStateDetached, cutoff, e.id); err != nil {
 			return 0, err
 		}
 	}
@@ -1157,7 +1324,8 @@ func (s *SQLite) SweepExpired(ctx context.Context, now time.Time) (int, error) {
 
 func (s *SQLite) LiveObjectKeys(ctx context.Context) (map[string]bool, error) {
 	keys := map[string]bool{}
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT head_manifest_key FROM blocks WHERE head_manifest_key != ''`)
+	rows, err := s.db.QueryContext(ctx, `SELECT head_manifest_key FROM blocks WHERE head_manifest_key != ''
+		UNION SELECT head_manifest_key FROM block_readers WHERE head_manifest_key != ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -1173,7 +1341,8 @@ func (s *SQLite) LiveObjectKeys(ctx context.Context) (map[string]bool, error) {
 		return nil, err
 	}
 	rows, err = s.db.QueryContext(ctx, `SELECT DISTINCT mo.object_key FROM block_manifest_objects mo
-		JOIN (SELECT DISTINCT head_manifest_key AS h FROM blocks WHERE head_manifest_key != '') heads
+		JOIN (SELECT head_manifest_key AS h FROM blocks WHERE head_manifest_key != ''
+			UNION SELECT head_manifest_key FROM block_readers WHERE head_manifest_key != '') heads
 		ON heads.h = mo.manifest_key`)
 	if err != nil {
 		return nil, err
@@ -1237,7 +1406,11 @@ func boolInt(v bool) int {
 // pure metadata garbage. ON DELETE CASCADE removes its object rows too.
 func (s *SQLite) PruneManifests(ctx context.Context) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM block_manifests
-		WHERE key NOT IN (SELECT head_manifest_key FROM blocks WHERE head_manifest_key != '')`)
+		WHERE key NOT IN (
+			SELECT head_manifest_key FROM blocks WHERE head_manifest_key != ''
+			UNION
+			SELECT head_manifest_key FROM block_readers WHERE head_manifest_key != ''
+		)`)
 	if err != nil {
 		return 0, fmt.Errorf("prune block manifests: %w", err)
 	}

@@ -185,6 +185,8 @@ type BlockLease struct {
 	// Head is the manifest key of the published head, empty for an
 	// empty block.
 	Head string `json:"head,omitempty"`
+	// Epoch is the block's writer lease epoch when this lease was granted.
+	Epoch int64 `json:"lease_epoch,omitempty"`
 }
 
 // BlockObject is one object the platform signed a URL for.
@@ -233,6 +235,11 @@ type BlockInspect struct {
 	LeaseExpiresAt string            `json:"lease_expires_at,omitempty"`
 	Staged         []BlockStagedInfo `json:"staged"`
 	OldManifests   int               `json:"old_manifests"`
+	LeaseEpoch     int64             `json:"lease_epoch,omitempty"`
+	FailedWriter   string            `json:"failed_writer,omitempty"`
+	FailedAt       string            `json:"failed_at,omitempty"`
+	FailedReason   string            `json:"failed_reason,omitempty"`
+	Readers        int               `json:"readers"`
 }
 
 // BlockSnapshot is a read-only view of a block's published head with
@@ -243,6 +250,8 @@ type BlockSnapshot struct {
 	Manifest    *BlockManifest `json:"manifest,omitempty"`
 	ManifestURL string         `json:"manifest_url,omitempty"`
 	Objects     []BlockObject  `json:"objects,omitempty"`
+	// ReaderID names a pin that keeps this head and its packs alive.
+	ReaderID string `json:"reader_id,omitempty"`
 }
 
 // BlockRecoverRequest asks the platform to release a writer lease.
@@ -262,6 +271,7 @@ type BlockRecover struct {
 type BlockStageRequest struct {
 	Writer  string        `json:"writer"`
 	Ticket  string        `json:"ticket"`
+	Epoch   int64         `json:"lease_epoch,omitempty"`
 	Objects []BlockObject `json:"objects"`
 }
 
@@ -280,6 +290,7 @@ type BlockStage struct {
 type BlockCommitRequest struct {
 	Writer         string `json:"writer"`
 	Ticket         string `json:"ticket"`
+	Epoch          int64  `json:"lease_epoch,omitempty"`
 	ExpectedHead   string `json:"expected_head"`
 	ManifestKey    string `json:"manifest_key"`
 	ManifestSize   int64  `json:"manifest_size"`
@@ -290,6 +301,8 @@ type BlockCommitRequest struct {
 type BlockWriterRequest struct {
 	Writer string `json:"writer"`
 	Ticket string `json:"ticket"`
+	Epoch  int64  `json:"lease_epoch,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // BlockHeartbeat is the answer to heartbeat.
@@ -398,8 +411,8 @@ func (c *Client) ClaimBlock(ctx context.Context, id, writer string) (*BlockLease
 	return &lease, nil
 }
 
-func (c *Client) HeartbeatBlock(ctx context.Context, id, writer, ticket string) (*BlockHeartbeat, error) {
-	body, err := json.Marshal(BlockWriterRequest{Writer: writer, Ticket: ticket})
+func (c *Client) HeartbeatBlock(ctx context.Context, id, writer, ticket string, epoch int64) (*BlockHeartbeat, error) {
+	body, err := json.Marshal(BlockWriterRequest{Writer: writer, Ticket: ticket, Epoch: epoch})
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
@@ -410,8 +423,8 @@ func (c *Client) HeartbeatBlock(ctx context.Context, id, writer, ticket string) 
 	return &hb, nil
 }
 
-func (c *Client) OpenBlock(ctx context.Context, id, writer, ticket string) (*BlockOpen, error) {
-	body, err := json.Marshal(BlockWriterRequest{Writer: writer, Ticket: ticket})
+func (c *Client) OpenBlock(ctx context.Context, id, writer, ticket string, epoch int64) (*BlockOpen, error) {
+	body, err := json.Marshal(BlockWriterRequest{Writer: writer, Ticket: ticket, Epoch: epoch})
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
@@ -422,8 +435,8 @@ func (c *Client) OpenBlock(ctx context.Context, id, writer, ticket string) (*Blo
 	return &open, nil
 }
 
-func (c *Client) StageBlock(ctx context.Context, id, writer, ticket string, objects []BlockObject) (*BlockStage, error) {
-	body, err := json.Marshal(BlockStageRequest{Writer: writer, Ticket: ticket, Objects: objects})
+func (c *Client) StageBlock(ctx context.Context, id, writer, ticket string, epoch int64, objects []BlockObject) (*BlockStage, error) {
+	body, err := json.Marshal(BlockStageRequest{Writer: writer, Ticket: ticket, Epoch: epoch, Objects: objects})
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
@@ -446,16 +459,16 @@ func (c *Client) CommitBlock(ctx context.Context, id string, req BlockCommitRequ
 	return &lease, nil
 }
 
-func (c *Client) ReleaseBlock(ctx context.Context, id, writer, ticket string) error {
-	body, err := json.Marshal(BlockWriterRequest{Writer: writer, Ticket: ticket})
+func (c *Client) ReleaseBlock(ctx context.Context, id, writer, ticket string, epoch int64) error {
+	body, err := json.Marshal(BlockWriterRequest{Writer: writer, Ticket: ticket, Epoch: epoch})
 	if err != nil {
 		return fmt.Errorf("encode request: %w", err)
 	}
 	return c.do(ctx, http.MethodPost, fmt.Sprintf(pathBlockRelease, url.PathEscape(id)), body, nil)
 }
 
-func (c *Client) FailBlock(ctx context.Context, id, writer, ticket string) error {
-	body, err := json.Marshal(BlockWriterRequest{Writer: writer, Ticket: ticket})
+func (c *Client) FailBlock(ctx context.Context, id, writer, ticket string, epoch int64, reason string) error {
+	body, err := json.Marshal(BlockWriterRequest{Writer: writer, Ticket: ticket, Epoch: epoch, Reason: reason})
 	if err != nil {
 		return fmt.Errorf("encode request: %w", err)
 	}
@@ -492,6 +505,29 @@ func (c *Client) RecoverBlock(ctx context.Context, id string, force bool) (*Bloc
 		return nil, err
 	}
 	return &out, nil
+}
+
+// CreateReader pins the block's current published head for reading.
+func (c *Client) CreateReader(ctx context.Context, id string) (*BlockSnapshot, error) {
+	var out BlockSnapshot
+	if err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathBlockReaders, url.PathEscape(id)), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RefreshReader extends a reader pin and re-signs its read URLs.
+func (c *Client) RefreshReader(ctx context.Context, id, readerID string) (*BlockSnapshot, error) {
+	var out BlockSnapshot
+	if err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathBlockReader, url.PathEscape(id), url.PathEscape(readerID)), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReleaseReader drops a reader pin.
+func (c *Client) ReleaseReader(ctx context.Context, id, readerID string) error {
+	return c.do(ctx, http.MethodDelete, fmt.Sprintf(pathBlockReader, url.PathEscape(id), url.PathEscape(readerID)), nil, nil)
 }
 
 // SortBlocks orders a list deterministically.

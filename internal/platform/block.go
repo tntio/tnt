@@ -97,6 +97,22 @@ func (s *Server) routeBlock(w http.ResponseWriter, r *http.Request, rest string)
 		s.snapshotBlock(w, r, id)
 	case len(parts) == 2 && parts[1] == "recover" && r.Method == http.MethodPost:
 		s.recoverBlock(w, r, id)
+	case len(parts) == 2 && parts[1] == "readers" && r.Method == http.MethodPost:
+		s.createBlockReader(w, r, id)
+	case len(parts) == 3 && parts[1] == "readers" && r.Method == http.MethodPost:
+		readerID, uerr := url.PathUnescape(parts[2])
+		if uerr != nil {
+			writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "the reader id is not valid")
+			return
+		}
+		s.refreshBlockReader(w, r, id, readerID)
+	case len(parts) == 3 && parts[1] == "readers" && r.Method == http.MethodDelete:
+		readerID, uerr := url.PathUnescape(parts[2])
+		if uerr != nil {
+			writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "the reader id is not valid")
+			return
+		}
+		s.releaseBlockReader(w, r, id, readerID)
 	default:
 		writeError(r, w, http.StatusNotFound, "not_found",
 			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
@@ -209,6 +225,11 @@ func (s *Server) inspectBlock(w http.ResponseWriter, r *http.Request, id string)
 		LeaseExpiresAt: b.LeaseExpiresAt,
 		Staged:         ins.Staged,
 		OldManifests:   ins.OldManifests,
+		LeaseEpoch:     b.LeaseEpoch,
+		FailedWriter:   b.FailedWriterID,
+		FailedAt:       b.FailedAt,
+		FailedReason:   b.FailedReason,
+		Readers:        ins.Readers,
 	}
 	if out.Packs == nil {
 		out.Packs = []api.BlockPackInfo{}
@@ -262,6 +283,161 @@ func (s *Server) snapshotBlock(w http.ResponseWriter, r *http.Request, id string
 	writeJSON(w, http.StatusOK, out)
 }
 
+const blockReaderTTL = 2 * time.Minute
+
+func (s *Server) readerSnapshot(project store.Project, b blockstore.Block, reader blockstore.Reader) (api.BlockSnapshot, *api.Fault) {
+	out := api.BlockSnapshot{
+		Block:    s.blockView(project, b),
+		Head:     reader.HeadManifestKey,
+		Manifest: reader.Manifest,
+		ReaderID: reader.ID,
+	}
+	if reader.Manifest == nil {
+		return out, nil
+	}
+	if s.objects == nil {
+		return api.BlockSnapshot{}, api.NewFault(503, api.CodeBlockRepository, "the block repository is not configured")
+	}
+	mURL, err := s.objects.PresignGet(reader.HeadManifestKey, presignTTL)
+	if err != nil {
+		return api.BlockSnapshot{}, api.NewFault(500, "internal_error", "%v", err)
+	}
+	out.ManifestURL = mURL
+	for _, o := range reader.Objects {
+		u, err := s.objects.PresignGet(o.Key, presignTTL)
+		if err != nil {
+			return api.BlockSnapshot{}, api.NewFault(500, "internal_error", "%v", err)
+		}
+		o.URL = u
+		out.Objects = append(out.Objects, o)
+	}
+	return out, nil
+}
+
+func (s *Server) createBlockReader(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	b, err := s.blocks.Get(r.Context(), id)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	if b.ProjectID != project.ID && !b.Public {
+		writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("block %q does not exist", id))
+		return
+	}
+	reader, err := s.blocks.OpenReader(r.Context(), id, blockReaderTTL)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	out, fault := s.readerSnapshot(project, b, reader)
+	if fault != nil {
+		_ = s.blocks.ReleaseReader(r.Context(), id, reader.ID)
+		writeError(r, w, fault.Status, fault.Code, fault.Message)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) refreshBlockReader(w http.ResponseWriter, r *http.Request, id, readerID string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	b, err := s.blocks.Get(r.Context(), id)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	if b.ProjectID != project.ID && !b.Public {
+		writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("block %q does not exist", id))
+		return
+	}
+	reader, err := s.blocks.RefreshReader(r.Context(), id, readerID, blockReaderTTL)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	out, fault := s.readerSnapshot(project, b, reader)
+	if fault != nil {
+		writeError(r, w, fault.Status, fault.Code, fault.Message)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) releaseBlockReader(w http.ResponseWriter, r *http.Request, id, readerID string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	b, err := s.blocks.Get(r.Context(), id)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	if b.ProjectID != project.ID && !b.Public {
+		writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("block %q does not exist", id))
+		return
+	}
+	if err := s.blocks.ReleaseReader(r.Context(), id, readerID); err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"released": readerID})
+}
+
+func (s *Server) verifyBlockRecoverable(ctx context.Context, b blockstore.Block) *api.Fault {
+	if b.HeadManifestKey == "" {
+		return nil
+	}
+	if s.objects == nil {
+		return api.NewFault(503, api.CodeBlockRepository, "the block repository is not configured")
+	}
+	snap, err := s.blocks.Snapshot(ctx, b.ID)
+	if err != nil {
+		return api.NewFault(409, "block_integrity", "block %q is not recoverable: %v", b.Name, err)
+	}
+	if snap.Head == "" || snap.Manifest == nil {
+		return api.NewFault(409, "block_integrity", "block %q is not recoverable: the head manifest is missing", b.Name)
+	}
+	present := map[string]bool{}
+	for _, o := range snap.Objects {
+		present[o.Key] = true
+	}
+	for _, e := range snap.Manifest.Extents {
+		if e.Zero {
+			continue
+		}
+		if e.Pack == "" || !present[e.Pack] {
+			return api.NewFault(409, "block_integrity",
+				"block %q is not recoverable: the manifest refers to pack %q with no object record", b.Name, e.Pack)
+		}
+	}
+	expected := map[string]int64{snap.Head: snap.Size}
+	for _, o := range snap.Objects {
+		expected[o.Key] = o.Size
+	}
+	for key, size := range expected {
+		got, err := s.objects.Head(ctx, key)
+		if err != nil {
+			return api.NewFault(409, "block_integrity",
+				"block %q is not recoverable: object %q is missing or unreadable: %v", b.Name, key, err)
+		}
+		if size > 0 && got != size {
+			return api.NewFault(409, "block_integrity",
+				"block %q is not recoverable: object %q has size %d, expected %d", b.Name, key, got, size)
+		}
+	}
+	return nil
+}
+
 func (s *Server) recoverBlock(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
@@ -285,6 +461,10 @@ func (s *Server) recoverBlock(w http.ResponseWriter, r *http.Request, id string)
 	var req api.BlockRecoverRequest
 	if err := decodeBody(r, &req); err != nil {
 		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+	if fault := s.verifyBlockRecoverable(r.Context(), b); fault != nil {
+		writeError(r, w, fault.Status, fault.Code, fault.Message)
 		return
 	}
 	res, err := s.blocks.Recover(r.Context(), id, req.Force)
@@ -386,7 +566,7 @@ func (s *Server) claimBlock(w http.ResponseWriter, r *http.Request, id string) {
 
 // writerBlock loads the block and checks that the caller may speak for
 // this writer.
-func (s *Server) writerBlock(r *http.Request, project store.Project, id, writer, ticket string) (blockstore.Block, *api.Fault) {
+func (s *Server) writerBlock(r *http.Request, project store.Project, id, writer, ticket string, epoch int64) (blockstore.Block, *api.Fault) {
 	b, err := s.blocks.Get(r.Context(), id)
 	if err != nil {
 		f, ok := api.AsFault(err)
@@ -408,6 +588,10 @@ func (s *Server) writerBlock(r *http.Request, project store.Project, id, writer,
 					"the writer does not hold the block %q", b.Name)
 			}
 		}
+		if epoch != 0 && b.LeaseEpoch != 0 && epoch != b.LeaseEpoch {
+			return blockstore.Block{}, api.NewFault(409, api.CodeBlockWriter,
+				"the writer lease epoch of block %q is stale", b.Name)
+		}
 		return b, nil
 	}
 	if b.ProjectID != project.ID {
@@ -416,6 +600,10 @@ func (s *Server) writerBlock(r *http.Request, project store.Project, id, writer,
 				"public block %q can only be forked", b.Name)
 		}
 		return blockstore.Block{}, api.NewFault(404, api.CodeBlockNotFound, "block %q does not exist", id)
+	}
+	if epoch != 0 && b.LeaseEpoch != 0 && epoch != b.LeaseEpoch {
+		return blockstore.Block{}, api.NewFault(409, api.CodeBlockWriter,
+			"the writer lease epoch of block %q is stale", b.Name)
 	}
 	return b, nil
 }
@@ -431,7 +619,7 @@ func (s *Server) heartbeatBlock(w http.ResponseWriter, r *http.Request, id strin
 		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
 		return
 	}
-	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket); fault != nil {
+	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket, req.Epoch); fault != nil {
 		writeError(r, w, fault.Status, fault.Code, fault.Message)
 		return
 	}
@@ -454,7 +642,7 @@ func (s *Server) openBlock(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
 		return
 	}
-	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket); fault != nil {
+	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket, req.Epoch); fault != nil {
 		writeError(r, w, fault.Status, fault.Code, fault.Message)
 		return
 	}
@@ -510,7 +698,7 @@ func (s *Server) stageBlock(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "too many objects staged at once")
 		return
 	}
-	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket); fault != nil {
+	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket, req.Epoch); fault != nil {
 		writeError(r, w, fault.Status, fault.Code, fault.Message)
 		return
 	}
@@ -547,7 +735,7 @@ func (s *Server) commitBlock(w http.ResponseWriter, r *http.Request, id string) 
 		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
 		return
 	}
-	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket); fault != nil {
+	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket, req.Epoch); fault != nil {
 		writeError(r, w, fault.Status, fault.Code, fault.Message)
 		return
 	}
@@ -638,13 +826,13 @@ func (s *Server) clearBlockLease(w http.ResponseWriter, r *http.Request, id stri
 		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
 		return
 	}
-	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket); fault != nil {
+	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket, req.Epoch); fault != nil {
 		writeError(r, w, fault.Status, fault.Code, fault.Message)
 		return
 	}
 	var err error
 	if fail {
-		err = s.blocks.Fail(r.Context(), id, req.Writer, req.Ticket)
+		err = s.blocks.Fail(r.Context(), id, req.Writer, req.Ticket, req.Reason)
 	} else {
 		err = s.blocks.Release(r.Context(), id, req.Writer, req.Ticket)
 	}
@@ -726,6 +914,11 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 	}
 	if expired > 0 {
 		s.hub.logf("released %d expired block lease(s)", expired)
+	}
+	if readers, err := s.blocks.SweepExpiredReaders(ctx, now); err != nil {
+		s.hub.logf("could not sweep expired block readers: %v", err)
+	} else if readers > 0 {
+		s.hub.logf("released %d expired block reader(s)", readers)
 	}
 	if _, err := s.blocks.PruneManifests(ctx); err != nil {
 		s.hub.logf("could not prune old block manifests: %v", err)

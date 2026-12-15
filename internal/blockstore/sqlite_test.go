@@ -412,3 +412,131 @@ func TestSnapshotAndInspectShowHeadWithoutChangingBlock(t *testing.T) {
 		t.Fatalf("snapshot changed the block: %+v", got)
 	}
 }
+
+func TestReaderPinKeepsManifestAndObjectsAlive(t *testing.T) {
+	ctx := context.Background()
+	bs, projectID := openTestStore(t)
+	const size = int64(1 << 20)
+	b, err := bs.Create(ctx, projectID, "data", size, api.BlockFSExt4)
+	if err != nil {
+		t.Fatalf("create block: %v", err)
+	}
+	lease, err := bs.Claim(ctx, projectID, b.ID, "client_test")
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	writer, ticket := lease.Writer, lease.Ticket
+	p1 := "blocks/" + ticket + "/p1.pack"
+	p1data := make([]byte, api.BlockExtentSize)
+	p1data[0] = 0x11
+	m1, raw1, sha1 := stageVersion(t, bs, b.ID, writer, ticket, "m1", size,
+		[]api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: p1, Offset: 0, SHA256: sum(p1data)}},
+		map[string][]byte{p1: p1data})
+	staged, _ := bs.Staged(ctx, b.ID, ticket)
+	if _, err := bs.Commit(ctx, b.ID, writer, ticket, "", m1, int64(len(raw1)), sha1, raw1, staged); err != nil {
+		t.Fatalf("commit m1: %v", err)
+	}
+
+	reader, err := bs.OpenReader(ctx, b.ID, time.Minute)
+	if err != nil {
+		t.Fatalf("open reader: %v", err)
+	}
+	if reader.HeadManifestKey != m1 || reader.Manifest == nil || len(reader.Objects) != 1 || reader.Objects[0].Key != p1 {
+		t.Fatalf("reader = %+v", reader)
+	}
+
+	p2 := "blocks/" + ticket + "/p2.pack"
+	p2data := make([]byte, api.BlockExtentSize)
+	p2data[0] = 0x22
+	m2, raw2, sha2 := stageVersion(t, bs, b.ID, writer, ticket, "m2", size,
+		[]api.BlockExtent{{Start: api.BlockExtentSize, Length: api.BlockExtentSize, Pack: p2, Offset: 0, SHA256: sum(p2data)}},
+		map[string][]byte{p2: p2data})
+	staged, _ = bs.Staged(ctx, b.ID, ticket)
+	if _, err := bs.Commit(ctx, b.ID, writer, ticket, m1, m2, int64(len(raw2)), sha2, raw2, staged); err != nil {
+		t.Fatalf("commit m2: %v", err)
+	}
+	// m1 is no longer the head, but the reader pins it.
+	if n, err := bs.PruneManifests(ctx); err != nil || n != 0 {
+		t.Fatalf("PruneManifests with reader = %d, %v; want 0", n, err)
+	}
+	live, err := bs.LiveObjectKeys(ctx)
+	if err != nil {
+		t.Fatalf("LiveObjectKeys: %v", err)
+	}
+	if !live[m1] || !live[p1] || !live[m2] || !live[p2] {
+		t.Fatalf("live keys with reader = %v", live)
+	}
+	refreshed, err := bs.RefreshReader(ctx, b.ID, reader.ID, time.Minute)
+	if err != nil {
+		t.Fatalf("refresh reader: %v", err)
+	}
+	if refreshed.HeadManifestKey != m1 || len(refreshed.Objects) != 1 || refreshed.Objects[0].Key != p1 {
+		t.Fatalf("refreshed reader = %+v", refreshed)
+	}
+	if err := bs.ReleaseReader(ctx, b.ID, reader.ID); err != nil {
+		t.Fatalf("release reader: %v", err)
+	}
+	if n, err := bs.PruneManifests(ctx); err != nil || n != 1 {
+		t.Fatalf("PruneManifests after release = %d, %v; want 1", n, err)
+	}
+	live, _ = bs.LiveObjectKeys(ctx)
+	if live[m1] || live[p1] {
+		t.Fatalf("old head still live after release: %v", live)
+	}
+
+	// An expired reader is swept and cannot be refreshed.
+	r2, err := bs.OpenReader(ctx, b.ID, time.Minute)
+	if err != nil {
+		t.Fatalf("open reader 2: %v", err)
+	}
+	if _, err := bs.DB().Exec(`UPDATE block_readers SET expires_at = ? WHERE id = ?`,
+		time.Now().UTC().Add(-time.Minute).Format(time.RFC3339), r2.ID); err != nil {
+		t.Fatalf("expire reader: %v", err)
+	}
+	if _, err := bs.RefreshReader(ctx, b.ID, r2.ID, time.Minute); err == nil {
+		t.Fatal("refreshing an expired reader succeeded")
+	}
+	if n, err := bs.SweepExpiredReaders(ctx, time.Now()); err != nil || n != 0 {
+		// RefreshReader already deleted the expired row.
+		t.Fatalf("SweepExpiredReaders after expired refresh = %d, %v", n, err)
+	}
+}
+
+func TestFailRecordsWriterAndLeaseEpochAdvances(t *testing.T) {
+	ctx := context.Background()
+	bs, projectID := openTestStore(t)
+	const size = int64(1 << 20)
+	b, err := bs.Create(ctx, projectID, "data", size, api.BlockFSExt4)
+	if err != nil {
+		t.Fatalf("create block: %v", err)
+	}
+	lease, err := bs.Claim(ctx, projectID, b.ID, "client_test")
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if lease.Epoch != 1 {
+		t.Fatalf("first lease epoch = %d, want 1", lease.Epoch)
+	}
+	if err := bs.Fail(ctx, b.ID, lease.Writer, lease.Ticket, "heartbeat lost"); err != nil {
+		t.Fatalf("fail: %v", err)
+	}
+	got, err := bs.Get(ctx, b.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.State != api.BlockStateDetached || got.WriterID != "" || got.FailedWriterID != lease.Writer ||
+		got.FailedReason != "heartbeat lost" || got.FailedAt == "" || got.LeaseEpoch != 2 {
+		t.Fatalf("block after fail = %+v", got)
+	}
+	lease2, err := bs.Claim(ctx, projectID, b.ID, "client_test2")
+	if err != nil {
+		t.Fatalf("claim again: %v", err)
+	}
+	if lease2.Epoch != 3 {
+		t.Fatalf("second lease epoch = %d, want 3", lease2.Epoch)
+	}
+	got, _ = bs.Get(ctx, b.ID)
+	if got.FailedWriterID != "" || got.FailedReason != "" {
+		t.Fatalf("claim did not clear failed writer: %+v", got)
+	}
+}

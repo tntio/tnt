@@ -29,6 +29,11 @@ type Block struct {
 	WriterID        string
 	Ticket          string
 	LeaseExpiresAt  string
+	LeaseEpoch      int64
+	FailedWriterID  string
+	FailedTicket    string
+	FailedAt        string
+	FailedReason    string
 	CreatedAt       string
 }
 
@@ -70,6 +75,20 @@ type Inspect struct {
 	ZeroExtents  int
 	Staged       []api.BlockStagedInfo
 	OldManifests int
+	Readers      int
+}
+
+// Reader is a read-only pin on a published head.
+type Reader struct {
+	ID              string
+	BlockID         string
+	HeadManifestKey string
+	CreatedAt       string
+	ExpiresAt       string
+	Manifest        *api.BlockManifest
+	Size            int64
+	SHA256          string
+	Objects         []api.BlockObject
 }
 
 // RecoverResult says what recovering a writer lease did.
@@ -101,7 +120,11 @@ type Metadata interface {
 	Staged(ctx context.Context, id, ticket string) ([]StagedObject, error)
 	Commit(ctx context.Context, id, writer, ticket, expectedHead string, manifestKey string, manifestSize int64, manifestSHA string, manifestJSON []byte, objects []StagedObject) (api.BlockLease, error)
 	Release(ctx context.Context, id, writer, ticket string) error
-	Fail(ctx context.Context, id, writer, ticket string) error
+	Fail(ctx context.Context, id, writer, ticket, reason string) error
+	OpenReader(ctx context.Context, blockID string, ttl time.Duration) (Reader, error)
+	RefreshReader(ctx context.Context, blockID, readerID string, ttl time.Duration) (Reader, error)
+	ReleaseReader(ctx context.Context, blockID, readerID string) error
+	SweepExpiredReaders(ctx context.Context, now time.Time) (int, error)
 	Recover(ctx context.Context, id string, force bool) (RecoverResult, error)
 	Snapshot(ctx context.Context, id string) (Snapshot, error)
 	Inspect(ctx context.Context, id string) (Inspect, error)

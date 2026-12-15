@@ -7,12 +7,13 @@ import (
 	"text/tabwriter"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockwriter"
 )
 
 // runBlock dispatches the block subcommands.
 func runBlock(ctx context.Context, g *globals, args []string, env *Env) int {
 	if len(args) == 0 {
-		fmt.Fprintln(env.Stderr, "tnt block: expected a subcommand (create, fork, list, show, inspect, delete, public, mount, umount, recover)")
+		fmt.Fprintln(env.Stderr, "tnt block: expected a subcommand (create, fork, list, show, inspect, delete, public, mount, umount, recover, export, compact, cache)")
 		return ExitUsage
 	}
 	if err := rejectServerFlags(g); err != nil {
@@ -46,6 +47,12 @@ func runBlock(ctx context.Context, g *globals, args []string, env *Env) int {
 		return blockUmount(ctx, g, rest, env)
 	case "recover":
 		return blockRecover(ctx, g, rest, env)
+	case "export":
+		return blockExport(ctx, g, rest, env)
+	case "compact":
+		return blockCompact(ctx, g, rest, env)
+	case "cache":
+		return blockCache(ctx, g, rest, env)
 	default:
 		fmt.Fprintf(env.Stderr, "tnt block: unknown subcommand %q\n", sub)
 		return ExitUsage
@@ -298,6 +305,15 @@ func blockInspect(ctx context.Context, g *globals, args []string, env *Env) int 
 	if ins.Writer != "" && ins.LeaseExpiresAt != "" {
 		fmt.Fprintf(env.Stdout, "Lease expires: %s\n", ins.LeaseExpiresAt)
 	}
+	if ins.LeaseEpoch > 0 {
+		fmt.Fprintf(env.Stdout, "Lease epoch: %d\n", ins.LeaseEpoch)
+	}
+	if ins.FailedWriter != "" {
+		fmt.Fprintf(env.Stdout, "Failed writer: %s at %s (%s)\n", ins.FailedWriter, ins.FailedAt, ins.FailedReason)
+	}
+	if ins.Readers > 0 {
+		fmt.Fprintf(env.Stdout, "Readers:     %d\n", ins.Readers)
+	}
 	fmt.Fprintf(env.Stdout, "Staged:      %d objects\n", len(ins.Staged))
 	if ins.OldManifests > 0 {
 		fmt.Fprintf(env.Stdout, "Old manifests: %d\n", ins.OldManifests)
@@ -416,4 +432,157 @@ func blockRecover(ctx context.Context, g *globals, args []string, env *Env) int 
 	fmt.Fprintf(env.Stdout, "Recovered %s (released writer %s, dropped %d staged objects)\n",
 		block.Name, res.ReleasedWriter, res.DroppedStaged)
 	return ExitOK
+}
+
+func blockExport(ctx context.Context, g *globals, args []string, env *Env) int {
+	if !rejectBlockCommon(env, "tnt block export", g) {
+		return ExitUsage
+	}
+	if len(args) != 2 {
+		fmt.Fprintln(env.Stderr, "tnt block export: usage: tnt block export <block> <file>")
+		return ExitUsage
+	}
+	conn, err := g.connect(ctx, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt block export: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+	block, err := resolveBlock(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt block export", err)
+		return ExitError
+	}
+	res, err := blockwriter.Export(ctx, conn.client, block, args[1], g.force)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt block export: %v\n", err)
+		return ExitError
+	}
+	if g.output == "json" {
+		return reportJSON(env, map[string]any{
+			"block":   block.Name,
+			"file":    args[1],
+			"size":    res.Size,
+			"written": res.Written,
+		})
+	}
+	fmt.Fprintf(env.Stdout, "Exported %s to %s (%s virtual, %s written)\n",
+		block.Name, args[1], api.FormatBlockSize(res.Size), formatByteCount(res.Written))
+	return ExitOK
+}
+
+func blockCompact(ctx context.Context, g *globals, args []string, env *Env) int {
+	if !rejectBlockCommon(env, "tnt block compact", g) {
+		return ExitUsage
+	}
+	if len(args) != 1 {
+		fmt.Fprintln(env.Stderr, "tnt block compact: expected exactly one block name")
+		return ExitUsage
+	}
+	conn, err := g.connect(ctx, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt block compact: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+	block, err := resolveBlock(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt block compact", err)
+		return ExitError
+	}
+	res, err := blockwriter.Compact(ctx, conn.client, block)
+	if err != nil {
+		reportAPIError(env, "tnt block compact", err)
+		return ExitError
+	}
+	if g.output == "json" {
+		return reportJSON(env, map[string]any{
+			"block":        block.Name,
+			"packs_before": res.PacksBefore,
+			"packs_after":  res.PacksAfter,
+			"live_bytes":   res.LiveBytes,
+			"changed":      res.Changed,
+		})
+	}
+	fmt.Fprintf(env.Stdout, "Compacted %s (packs: %d -> %d, live bytes: %d)\n",
+		block.Name, res.PacksBefore, res.PacksAfter, res.LiveBytes)
+	return ExitOK
+}
+
+func blockCache(ctx context.Context, g *globals, args []string, env *Env) int {
+	if !rejectBlockCommon(env, "tnt block cache", g) {
+		return ExitUsage
+	}
+	if len(args) == 0 {
+		fmt.Fprintln(env.Stderr, "tnt block cache: expected status, clear or prewarm")
+		return ExitUsage
+	}
+	switch args[0] {
+	case "status":
+		if len(args) != 1 {
+			fmt.Fprintln(env.Stderr, "tnt block cache status: expected no arguments")
+			return ExitUsage
+		}
+		info, err := blockwriter.BlockCacheStatus()
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "tnt block cache status: %v\n", err)
+			return ExitError
+		}
+		if g.output == "json" {
+			return reportJSON(env, info)
+		}
+		fmt.Fprintf(env.Stdout, "Cache: %s\nEntries: %d\nSize: %s\n",
+			info.Dir, info.Entries, formatByteCount(info.Bytes))
+		return ExitOK
+	case "clear":
+		if len(args) != 1 {
+			fmt.Fprintln(env.Stderr, "tnt block cache clear: expected no arguments")
+			return ExitUsage
+		}
+		info, err := blockwriter.ClearBlockCache()
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "tnt block cache clear: %v\n", err)
+			return ExitError
+		}
+		if g.output == "json" {
+			return reportJSON(env, info)
+		}
+		fmt.Fprintf(env.Stdout, "Cleared %d entries (%s) from %s\n",
+			info.Entries, formatByteCount(info.Bytes), info.Dir)
+		return ExitOK
+	case "prewarm":
+		if len(args) != 2 {
+			fmt.Fprintln(env.Stderr, "tnt block cache prewarm: usage: tnt block cache prewarm <block>")
+			return ExitUsage
+		}
+		conn, err := g.connect(ctx, env)
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "tnt block cache prewarm: %v\n", err)
+			return ExitError
+		}
+		defer conn.close()
+		block, err := resolveBlock(ctx, conn.client, args[1])
+		if err != nil {
+			reportAPIError(env, "tnt block cache prewarm", err)
+			return ExitError
+		}
+		res, err := blockwriter.Prewarm(ctx, conn.client, block)
+		if err != nil {
+			reportAPIError(env, "tnt block cache prewarm", err)
+			return ExitError
+		}
+		if g.output == "json" {
+			return reportJSON(env, map[string]any{
+				"block": block.Name,
+				"packs": res.Packs,
+				"bytes": res.Bytes,
+			})
+		}
+		fmt.Fprintf(env.Stdout, "Prewarmed %s (%d packs, %s cached)\n",
+			block.Name, res.Packs, formatByteCount(res.Bytes))
+		return ExitOK
+	default:
+		fmt.Fprintf(env.Stderr, "tnt block cache: unknown subcommand %q\n", args[0])
+		return ExitUsage
+	}
 }

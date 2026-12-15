@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,18 +81,18 @@ func (f *fakeBlockPlatform) handle(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/snapshot") && r.Method == http.MethodGet:
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		block := api.Block{ID: "blk_test", Name: "data", Size: api.FormatBlockSize(f.size), FS: api.BlockFSExt4}
-		snap := api.BlockSnapshot{Block: block, Head: f.head, Manifest: f.manifests[f.head]}
-		if f.head != "" {
-			snap.ManifestURL = f.server.URL + "/obj?key=" + url.QueryEscape(f.head)
-			for key := range manifestPacks(f.manifests[f.head]) {
-				snap.Objects = append(snap.Objects, api.BlockObject{
-					Key: key, Size: int64(len(f.objects[key])),
-					URL: f.server.URL + "/obj?key=" + url.QueryEscape(key),
-				})
-			}
-		}
-		_ = json.NewEncoder(w).Encode(snap)
+		_ = json.NewEncoder(w).Encode(f.snapshotLocked(""))
+	case strings.HasSuffix(r.URL.Path, "/readers") && r.Method == http.MethodPost:
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(f.snapshotLocked("rdr_test"))
+	case strings.Contains(r.URL.Path, "/readers/") && r.Method == http.MethodPost:
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		readerID := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		_ = json.NewEncoder(w).Encode(f.snapshotLocked(readerID))
+	case strings.Contains(r.URL.Path, "/readers/") && r.Method == http.MethodDelete:
+		_, _ = w.Write([]byte(`{"released":true}`))
 	case strings.HasSuffix(r.URL.Path, "/heartbeat") && r.Method == http.MethodPost:
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -164,7 +166,22 @@ func (f *fakeBlockPlatform) handle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// manifestPacks returns the pack keys referred to by a manifest; it is a
+func (f *fakeBlockPlatform) snapshotLocked(readerID string) api.BlockSnapshot {
+	block := api.Block{ID: "blk_test", Name: "data", Size: api.FormatBlockSize(f.size), FS: api.BlockFSExt4}
+	snap := api.BlockSnapshot{Block: block, Head: f.head, Manifest: f.manifests[f.head], ReaderID: readerID}
+	if f.head != "" {
+		snap.ManifestURL = f.server.URL + "/obj?key=" + url.QueryEscape(f.head)
+		for key := range manifestPacks(f.manifests[f.head]) {
+			snap.Objects = append(snap.Objects, api.BlockObject{
+				Key: key, Size: int64(len(f.objects[key])),
+				URL: f.server.URL + "/obj?key=" + url.QueryEscape(key),
+			})
+		}
+	}
+	return snap
+}
+
+// manifestPacks returns the pack keys referenced by a manifest; it is a
 // helper for the fake platform, which does not keep tnt's SQLite object table.
 func manifestPacks(m *api.BlockManifest) map[string]bool {
 	out := map[string]bool{}
@@ -524,5 +541,80 @@ func TestReaderReadsPublishedHeadWithoutLeaseOrWrites(t *testing.T) {
 	}
 	if err := r.Final(ctx); err != nil {
 		t.Fatalf("reader final: %v", err)
+	}
+}
+
+func TestExportAndForcedCompact(t *testing.T) {
+	const size = int64(1 << 20)
+	f := newFakeBlockPlatform(t, size)
+	f.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/obj") || strings.HasPrefix(r.URL.Path, "/upload") {
+			f.serveObjects(w, r)
+			return
+		}
+		f.handle(w, r)
+	})
+	ctx := context.Background()
+	block := api.Block{ID: "blk_test", Name: "data", Size: api.FormatBlockSize(size), FS: api.BlockFSExt4}
+	wo, err := ForBox(ctx, f.client(), block, "w1", "t1")
+	if err != nil {
+		t.Fatalf("ForBox: %v", err)
+	}
+	pageA := make([]byte, pageSize)
+	pageB := make([]byte, pageSize)
+	for i := range pageA {
+		pageA[i] = byte(0xA0 + i%13)
+		pageB[i] = byte(0xB0 + i%11)
+	}
+	if _, err := wo.WriteAt(pageA, 0); err != nil {
+		t.Fatalf("write A: %v", err)
+	}
+	if err := wo.Publish(ctx); err != nil {
+		t.Fatalf("publish A: %v", err)
+	}
+	if _, err := wo.WriteAt(pageB, 4*pageSize); err != nil {
+		t.Fatalf("write B: %v", err)
+	}
+	if err := wo.Publish(ctx); err != nil {
+		t.Fatalf("publish B: %v", err)
+	}
+
+	// The two publishes left two packs; an explicit compact merges them.
+	res, err := wo.compactPass(ctx, true)
+	if err != nil {
+		t.Fatalf("forced compact: %v", err)
+	}
+	if !res.Changed || res.PacksBefore != 2 || res.PacksAfter != 1 {
+		t.Fatalf("compact result = %+v, want 2 -> 1", res)
+	}
+
+	dest := filepath.Join(t.TempDir(), "out.raw")
+	exported, err := Export(ctx, f.client(), block, dest, false)
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	if exported.Size != size || exported.Written != 2*pageSize {
+		t.Fatalf("export result = %+v", exported)
+	}
+	raw, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatalf("read export: %v", err)
+	}
+	if int64(len(raw)) != size {
+		t.Fatalf("export size = %d, want %d", len(raw), size)
+	}
+	if string(raw[:pageSize]) != string(pageA) || string(raw[4*pageSize:5*pageSize]) != string(pageB) {
+		t.Fatal("exported page contents do not match")
+	}
+	for i := int64(pageSize); i < 4*pageSize; i++ {
+		if raw[i] != 0 {
+			t.Fatalf("hole byte %d = %x, want 0", i, raw[i])
+		}
+	}
+	if _, err := Export(ctx, f.client(), block, dest, false); err == nil {
+		t.Fatal("export without --force overwrote an existing file")
+	}
+	if _, err := Export(ctx, f.client(), block, dest, true); err != nil {
+		t.Fatalf("export with --force: %v", err)
 	}
 }
