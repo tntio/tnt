@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
@@ -172,14 +173,15 @@ func (l *writeLayer) close() {
 // Writer is one block's writer: a sparse local write layer over the
 // published head, with checkpoints straight to the object store.
 type Writer struct {
-	client *api.Client
-	block  api.Block
-	size   int64
-	fs     string
-	writer string
-	ticket string
-	head   string
-	lease  api.BlockLease
+	client   *api.Client
+	block    api.Block
+	size     int64
+	fs       string
+	readOnly bool
+	writer   string
+	ticket   string
+	head     string
+	lease    api.BlockLease
 
 	mu         sync.Mutex
 	manifest   *api.BlockManifest
@@ -244,6 +246,29 @@ func ForLocal(ctx context.Context, client *api.Client, block api.Block) (*Writer
 		_ = client.FailBlock(context.Background(), block.ID, lease.Writer, lease.Ticket)
 		return nil, err
 	}
+	return w, nil
+}
+
+// ForRead opens a block's published head for reading only. It does not claim
+// a writer lease and does not modify any block metadata.
+func ForRead(ctx context.Context, client *api.Client, block api.Block) (*Writer, error) {
+	size, err := api.ParseBlockSize(block.Size)
+	if err != nil {
+		return nil, err
+	}
+	w := &Writer{
+		client: client, block: block, size: size, fs: block.FS, readOnly: true,
+		objectURLs: map[string]string{}, objectSize: map[string]int64{},
+		verified: map[string]bool{}, durableCh: make(chan struct{}),
+		stop: make(chan struct{}), wake: make(chan struct{}, 1),
+		rangeCache: newRangeCache(rangeCacheSlots),
+		prefetch:   map[rangeKey]bool{}, lastRange: map[string]int64{},
+	}
+	snap, err := client.SnapshotBlock(ctx, block.ID)
+	if err != nil {
+		return nil, err
+	}
+	w.applySnapshot(snap)
 	return w, nil
 }
 
@@ -337,6 +362,31 @@ func mustMarshalManifest(m *api.BlockManifest) []byte {
 	return raw
 }
 
+func snapshotObjects(snap *api.BlockSnapshot) (map[string]string, map[string]int64) {
+	urls := map[string]string{}
+	sizes := map[string]int64{}
+	if snap == nil {
+		return urls, sizes
+	}
+	for _, o := range snap.Objects {
+		if o.URL != "" {
+			urls[o.Key] = o.URL
+		}
+		sizes[o.Key] = o.Size
+	}
+	return urls, sizes
+}
+
+func (w *Writer) applySnapshot(snap *api.BlockSnapshot) {
+	urls, sizes := snapshotObjects(snap)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.head = snap.Head
+	w.manifest = snap.Manifest
+	w.objectURLs = urls
+	w.objectSize = sizes
+}
+
 func (w *Writer) applyOpen(open *api.BlockOpen) {
 	urls, sizes := w.urlsFromOpen(open)
 	w.mu.Lock()
@@ -370,6 +420,9 @@ func (w *Writer) signalWake() {
 
 // StartMaintenance starts the heartbeat and background checkpoint loop.
 func (w *Writer) StartMaintenance(ctx context.Context) {
+	if w.readOnly {
+		return
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -448,6 +501,9 @@ func (w *Writer) StopMaintenance() {
 
 // Refresh re-signs the read URLs before they expire.
 func (w *Writer) Refresh(ctx context.Context) error {
+	if w.readOnly {
+		return w.refreshURLs(ctx)
+	}
 	open, err := w.client.OpenBlock(ctx, w.block.ID, w.writer, w.ticket)
 	if err != nil {
 		return err
@@ -464,6 +520,22 @@ func (w *Writer) Refresh(ctx context.Context) error {
 }
 
 func (w *Writer) refreshURLs(ctx context.Context) error {
+	if w.readOnly {
+		snap, err := w.client.SnapshotBlock(ctx, w.block.ID)
+		if err != nil {
+			return err
+		}
+		urls, sizes := snapshotObjects(snap)
+		w.mu.Lock()
+		for k, v := range urls {
+			w.objectURLs[k] = v
+		}
+		for k, v := range sizes {
+			w.objectSize[k] = v
+		}
+		w.mu.Unlock()
+		return nil
+	}
 	open, err := w.client.OpenBlock(ctx, w.block.ID, w.writer, w.ticket)
 	if err != nil {
 		return err
@@ -870,6 +942,9 @@ func (w *Writer) waitForRoom() error {
 
 // WriteAt writes to the block's virtual disk, into the active write layer.
 func (w *Writer) WriteAt(p []byte, off int64) (int, error) {
+	if w.readOnly {
+		return 0, syscall.EROFS
+	}
 	if off < 0 || off >= w.size {
 		return 0, fmt.Errorf("write outside the block")
 	}
@@ -984,6 +1059,9 @@ func (w *Writer) WriteAt(p []byte, off int64) (int, error) {
 // become sparse zero extents; a partial page is read/modified/written like a
 // normal write so the bytes outside the range are kept.
 func (w *Writer) WriteZeroesAt(off, length int64) error {
+	if w.readOnly {
+		return syscall.EROFS
+	}
 	if off < 0 || length < 0 || off > w.size-length {
 		return fmt.Errorf("zero range outside the block")
 	}
@@ -1090,6 +1168,9 @@ func (w *Writer) WriteZeroesAt(off, length int64) error {
 // and the commit run without holding the read/write locks, so NBD reads and
 // new writes continue while a checkpoint is in flight.
 func (w *Writer) Publish(ctx context.Context) error {
+	if w.readOnly {
+		return syscall.EROFS
+	}
 	w.pubMu.Lock()
 	defer w.pubMu.Unlock()
 	return w.publishLocked(ctx)
@@ -1488,6 +1569,11 @@ func httpPutBytes(url string, data []byte) error {
 
 // Final publishes the last checkpoint and releases the writer.
 func (w *Writer) Final(ctx context.Context) error {
+	if w.readOnly {
+		w.StopMaintenance()
+		w.cleanupLayers()
+		return nil
+	}
 	w.StopMaintenance()
 	w.pubMu.Lock()
 	err := w.publishLocked(ctx)
@@ -1507,6 +1593,11 @@ func (w *Writer) Final(ctx context.Context) error {
 
 // Abort releases the writer without publishing.
 func (w *Writer) Abort(ctx context.Context) {
+	if w.readOnly {
+		w.StopMaintenance()
+		w.cleanupLayers()
+		return
+	}
 	w.StopMaintenance()
 	_ = w.client.FailBlock(context.Background(), w.block.ID, w.writer, w.ticket)
 	w.cleanupLayers()

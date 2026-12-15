@@ -50,6 +50,36 @@ type Opened struct {
 	Objects  []api.BlockObject
 }
 
+// Snapshot is the published head of a block, without a writer lease.
+type Snapshot struct {
+	Block    Block
+	Head     string
+	Manifest *api.BlockManifest
+	Size     int64
+	SHA256   string
+	Objects  []api.BlockObject
+}
+
+// Inspect is the metadata summary of one block.
+type Inspect struct {
+	Block        Block
+	Manifest     *api.BlockManifest
+	Size         int64
+	SHA256       string
+	Packs        []api.BlockPackInfo
+	ZeroExtents  int
+	Staged       []api.BlockStagedInfo
+	OldManifests int
+}
+
+// RecoverResult says what recovering a writer lease did.
+type RecoverResult struct {
+	Block          Block
+	Recovered      bool
+	ReleasedWriter string
+	DroppedStaged  int
+}
+
 // Metadata is the narrow block-metadata contract.
 type Metadata interface {
 	ListVisible(ctx context.Context, projectID string) ([]Block, error)
@@ -72,6 +102,9 @@ type Metadata interface {
 	Commit(ctx context.Context, id, writer, ticket, expectedHead string, manifestKey string, manifestSize int64, manifestSHA string, manifestJSON []byte, objects []StagedObject) (api.BlockLease, error)
 	Release(ctx context.Context, id, writer, ticket string) error
 	Fail(ctx context.Context, id, writer, ticket string) error
+	Recover(ctx context.Context, id string, force bool) (RecoverResult, error)
+	Snapshot(ctx context.Context, id string) (Snapshot, error)
+	Inspect(ctx context.Context, id string) (Inspect, error)
 	SweepExpired(ctx context.Context, now time.Time) (int, error)
 	LiveObjectKeys(ctx context.Context) (map[string]bool, error)
 	AllBlocks(ctx context.Context) ([]Block, error)

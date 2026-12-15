@@ -9,6 +9,6 @@ import (
 	"gitea.com/tnthub/tnt/internal/blockwriter"
 )
 
-func startBlockMountDaemon(ctx context.Context, conn *platformConn, block api.Block, mountpoint string, env *Env) error {
+func startBlockMountDaemon(ctx context.Context, conn *platformConn, block api.Block, mountpoint string, readOnly bool, env *Env) error {
 	return blockwriter.CheckHost()
 }

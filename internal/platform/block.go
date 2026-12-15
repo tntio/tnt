@@ -91,6 +91,12 @@ func (s *Server) routeBlock(w http.ResponseWriter, r *http.Request, rest string)
 		s.releaseBlock(w, r, id)
 	case len(parts) == 2 && parts[1] == "fail" && r.Method == http.MethodPost:
 		s.failBlock(w, r, id)
+	case len(parts) == 2 && parts[1] == "inspect" && r.Method == http.MethodGet:
+		s.inspectBlock(w, r, id)
+	case len(parts) == 2 && parts[1] == "snapshot" && r.Method == http.MethodGet:
+		s.snapshotBlock(w, r, id)
+	case len(parts) == 2 && parts[1] == "recover" && r.Method == http.MethodPost:
+		s.recoverBlock(w, r, id)
 	default:
 		writeError(r, w, http.StatusNotFound, "not_found",
 			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
@@ -172,6 +178,126 @@ func (s *Server) getBlock(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.blockView(project, b))
+}
+
+func (s *Server) inspectBlock(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	ins, err := s.blocks.Inspect(r.Context(), id)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	b := ins.Block
+	if b.ProjectID != project.ID && !b.Public {
+		writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("block %q does not exist", id))
+		return
+	}
+	out := api.BlockInspect{
+		Block:          s.blockView(project, b),
+		Head:           b.HeadManifestKey,
+		HeadSize:       ins.Size,
+		HeadSHA256:     ins.SHA256,
+		Manifest:       ins.Manifest,
+		Packs:          ins.Packs,
+		ZeroExtents:    ins.ZeroExtents,
+		Writer:         b.WriterID,
+		Ticket:         b.Ticket,
+		LeaseExpiresAt: b.LeaseExpiresAt,
+		Staged:         ins.Staged,
+		OldManifests:   ins.OldManifests,
+	}
+	if out.Packs == nil {
+		out.Packs = []api.BlockPackInfo{}
+	}
+	if out.Staged == nil {
+		out.Staged = []api.BlockStagedInfo{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) snapshotBlock(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	snap, err := s.blocks.Snapshot(r.Context(), id)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	b := snap.Block
+	if b.ProjectID != project.ID && !b.Public {
+		writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("block %q does not exist", id))
+		return
+	}
+	out := api.BlockSnapshot{Block: s.blockView(project, b), Head: snap.Head}
+	if snap.Manifest != nil {
+		if s.objects == nil {
+			writeError(r, w, http.StatusServiceUnavailable, api.CodeBlockRepository,
+				"the block repository is not configured")
+			return
+		}
+		mURL, err := s.objects.PresignGet(snap.Head, presignTTL)
+		if err != nil {
+			writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+			return
+		}
+		out.Manifest = snap.Manifest
+		out.ManifestURL = mURL
+		for _, o := range snap.Objects {
+			u, err := s.objects.PresignGet(o.Key, presignTTL)
+			if err != nil {
+				writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+				return
+			}
+			o.URL = u
+			out.Objects = append(out.Objects, o)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) recoverBlock(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	b, err := s.blocks.Get(r.Context(), id)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	if b.ProjectID != project.ID {
+		if b.Public {
+			writeError(r, w, http.StatusForbidden, api.CodeBlockPublic,
+				fmt.Sprintf("public block %q can only be forked", b.Name))
+		} else {
+			writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("block %q does not exist", id))
+		}
+		return
+	}
+	var req api.BlockRecoverRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+	res, err := s.blocks.Recover(r.Context(), id, req.Force)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.BlockRecover{
+		Block:          s.blockView(project, res.Block),
+		Recovered:      res.Recovered,
+		ReleasedWriter: res.ReleasedWriter,
+		DroppedStaged:  res.DroppedStaged,
+	})
 }
 
 func (s *Server) deleteBlock(w http.ResponseWriter, r *http.Request, id string) {

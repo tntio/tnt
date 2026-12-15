@@ -37,7 +37,7 @@ func blockMount(ctx context.Context, g *globals, args []string, env *Env) int {
 		reportAPIError(env, "tnt block mount", err)
 		return ExitError
 	}
-	if err := startBlockMountDaemon(ctx, conn, block, args[1], env); err != nil {
+	if err := startBlockMountDaemon(ctx, conn, block, args[1], g.readOnly, env); err != nil {
 		reportAPIError(env, "tnt block mount", err)
 		return ExitError
 	}

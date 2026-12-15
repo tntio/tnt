@@ -38,6 +38,7 @@ const (
 	nbdSetFlags      = 0xab0a
 
 	nbdFlagHasFlags       = 1 << 0
+	nbdFlagReadOnly       = 1 << 1
 	nbdFlagSendFlush      = 1 << 2
 	nbdFlagSendTrim       = 1 << 5
 	nbdFlagSendWriteZeros = 1 << 6
@@ -146,6 +147,9 @@ func attachNBD(w *Writer) (*nbdDevice, error) {
 			return nil, fmt.Errorf("set the nbd size: %w", err)
 		}
 		flags := uintptr(nbdFlagHasFlags | nbdFlagSendFlush | nbdFlagSendTrim | nbdFlagSendWriteZeros)
+		if w.readOnly {
+			flags = uintptr(nbdFlagHasFlags | nbdFlagReadOnly)
+		}
 		_ = ioctl(f.Fd(), nbdSetFlags, flags)
 		_ = ioctl(f.Fd(), nbdSetTimeout, 30)
 
@@ -241,6 +245,8 @@ func nbdErrno(err error) uint32 {
 	switch {
 	case errors.Is(err, ErrNoSpace), errors.Is(err, syscall.ENOSPC):
 		return 28 // ENOSPC
+	case errors.Is(err, syscall.EROFS):
+		return 30 // EROFS
 	case errors.Is(err, ErrLeaseLost):
 		return 5 // EIO
 	default:
@@ -338,9 +344,11 @@ func serveNBD(conn *os.File, w *Writer) {
 				}
 			case nbdCmdFlush:
 				waitBefore(cur)
-				if err := w.Publish(context.Background()); err != nil {
-					fmt.Fprintf(os.Stderr, "tnt block: checkpoint %s: %v\n", w.block.Name, err)
-					errno = nbdErrno(err)
+				if !w.readOnly {
+					if err := w.Publish(context.Background()); err != nil {
+						fmt.Fprintf(os.Stderr, "tnt block: checkpoint %s: %v\n", w.block.Name, err)
+						errno = nbdErrno(err)
+					}
 				}
 			case nbdCmdTrim:
 				waitBefore(cur)
@@ -402,8 +410,25 @@ func formatDevice(device, fs string) error {
 	return nil
 }
 
-func mountDevice(device, fs, mountpoint string) error {
-	cmd := exec.Command("mount", "-t", fs, device, mountpoint)
+func mountDevice(device, fs, mountpoint string, readOnly bool) error {
+	args := []string{"-t", fs}
+	if readOnly {
+		// A published head taken while a rw filesystem is still mounted can
+		// have a journal that needs recovery. Replaying it would write to the
+		// block, so a read-only mount skips the journal instead: a clean
+		// unmounted block reads normally, and a live snapshot stays
+		// best-effort without changing anything.
+		opts := "ro"
+		switch fs {
+		case api.BlockFSExt4:
+			opts = "ro,noload"
+		case api.BlockFSXFS:
+			opts = "ro,norecovery"
+		}
+		args = append(args, "-o", opts)
+	}
+	args = append(args, device, mountpoint)
+	cmd := exec.Command("mount", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("mount %s at %s: %w: %s", device, mountpoint, err, strings.TrimSpace(string(out)))
 	}
@@ -446,6 +471,16 @@ func MountLogPath(mountpoint string) string {
 // or `tnt block umount` asks it to stop. The CLI runs this in a detached
 // daemon process; the command that started it returns once the mount is up.
 func Mount(ctx context.Context, client *api.Client, block api.Block, mountpoint string, out io.Writer) error {
+	return mountBlock(ctx, client, block, mountpoint, out, false)
+}
+
+// MountReadOnly mounts a block's published head read-only without taking
+// its writer lease.
+func MountReadOnly(ctx context.Context, client *api.Client, block api.Block, mountpoint string, out io.Writer) error {
+	return mountBlock(ctx, client, block, mountpoint, out, true)
+}
+
+func mountBlock(ctx context.Context, client *api.Client, block api.Block, mountpoint string, out io.Writer, readOnly bool) error {
 	if err := CheckHost(); err != nil {
 		return err
 	}
@@ -498,10 +533,20 @@ func Mount(ctx context.Context, client *api.Client, block api.Block, mountpoint 
 		acceptWG.Wait()
 	}
 
-	w, err := ForLocal(ctx, client, block)
+	var w *Writer
+	if readOnly {
+		w, err = ForRead(ctx, client, block)
+	} else {
+		w, err = ForLocal(ctx, client, block)
+	}
 	if err != nil {
 		cleanupRegistry()
 		return err
+	}
+	if readOnly && w.Empty() {
+		w.Abort(context.Background())
+		cleanupRegistry()
+		return fmt.Errorf("block %q has no published filesystem to mount read-only", block.Name)
 	}
 	dev, err := attachNBD(w)
 	if err != nil {
@@ -509,7 +554,7 @@ func Mount(ctx context.Context, client *api.Client, block api.Block, mountpoint 
 		cleanupRegistry()
 		return err
 	}
-	if w.Empty() {
+	if !readOnly && w.Empty() {
 		if err := formatDevice(dev.path, w.fs); err != nil {
 			dev.close()
 			w.Abort(context.Background())
@@ -517,13 +562,15 @@ func Mount(ctx context.Context, client *api.Client, block api.Block, mountpoint 
 			return err
 		}
 	}
-	if err := mountDevice(dev.path, w.fs, mountpoint); err != nil {
+	if err := mountDevice(dev.path, w.fs, mountpoint, readOnly); err != nil {
 		dev.close()
 		w.Abort(context.Background())
 		cleanupRegistry()
 		return err
 	}
-	w.StartMaintenance(ctx)
+	if !readOnly {
+		w.StartMaintenance(ctx)
+	}
 	if f, ok := out.(interface{ Sync() error }); ok {
 		_ = f.Sync()
 	}
@@ -652,7 +699,7 @@ func MountRoot(ctx context.Context, client *api.Client, mountpoint string, spec 
 			return nil, err
 		}
 	}
-	if err := mountDevice(dev.path, w.fs, mountpoint); err != nil {
+	if err := mountDevice(dev.path, w.fs, mountpoint, false); err != nil {
 		dev.close()
 		w.Abort(context.Background())
 		return nil, err

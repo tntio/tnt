@@ -85,14 +85,16 @@ var helpTopics = map[string]helpKind{
 	"box unpublish":    helpOfLeaf,
 	"box ssh":          helpOfLeaf,
 
-	"block create": helpOfLeaf,
-	"block fork":   helpOfLeaf,
-	"block list":   helpOfLeaf,
-	"block show":   helpOfLeaf,
-	"block delete": helpOfLeaf,
-	"block public": helpOfLeaf,
-	"block mount":  helpOfLeaf,
-	"block umount": helpOfLeaf,
+	"block create":  helpOfLeaf,
+	"block fork":    helpOfLeaf,
+	"block list":    helpOfLeaf,
+	"block show":    helpOfLeaf,
+	"block inspect": helpOfLeaf,
+	"block delete":  helpOfLeaf,
+	"block public":  helpOfLeaf,
+	"block mount":   helpOfLeaf,
+	"block umount":  helpOfLeaf,
+	"block recover": helpOfLeaf,
 
 	"fleet create":          helpOfLeaf,
 	"fleet list":            helpOfLeaf,
@@ -337,6 +339,12 @@ or a public one.`)
 Columns: NAME ID SIZE FS STATE ACCESS.`)
 	case "block show":
 		writeHelp(w, "tnt block show", "Show one block.", `  tnt block show <block>`)
+	case "block inspect":
+		writeHelp(w, "tnt block inspect", "Show a block's published head and metadata.", `  tnt block inspect <block>
+
+This is a read-only view: it does not access the object store, take a writer
+lease or change the block. It shows the head manifest, extents, packs,
+writer lease and staged objects.`)
 	case "block delete":
 		writeHelp(w, "tnt block delete", "Delete a block.", `  tnt block delete <block>
 
@@ -347,14 +355,32 @@ A block bound to a box or attached to a writer cannot be deleted.`)
 Public blocks are visible to every project, and can only be forked. This
 command is for the system project only.`)
 	case "block mount":
-		writeHelp(w, "tnt block mount", "Mount a block on this Linux machine.", `  tnt block mount <block> <mountpoint>
+		writeHelp(w, "tnt block mount", "Mount a block on this Linux machine.", `  tnt block mount <block> <mountpoint> [--read-only]
 
 The command starts a background daemon, waits until the filesystem is
 mounted, then returns. The daemon stays as the block's writer until
 tnt block umount unmounts it, publishes the final checkpoint and releases
-the block.`)
+the block.
+
+Flags:
+  --read-only   Mount the block without taking the writer lease
+
+With --read-only the block is mounted read-only from its current published
+head. It does not claim the block, so it can also be mounted while another
+writer or box is using it, and unmounting leaves the block untouched.`)
 	case "block umount":
 		writeHelp(w, "tnt block umount", "Unmount a block mounted by tnt.", `  tnt block umount <mountpoint>`)
+	case "block recover":
+		writeHelp(w, "tnt block recover", "Release a stale writer lease on a block.", `  tnt block recover <block> [--force]
+
+Recover releases the block's writer lease and drops the writer's staged
+uploads while keeping the published head. Without --force it only releases
+a lease that has expired. With --force it also releases a lease that has not
+expired yet; the old writer is fenced out and its unpublished writes are
+discarded.
+
+Flags:
+  --force   Release the lease even if it has not expired`)
 	case "fleet":
 		fleetHelp(w)
 	case "fleet create":
@@ -529,9 +555,12 @@ Commands:
   tnt block fork <name> --from <block>      Fork a block from a parent
   tnt block list                            List your blocks and public blocks
   tnt block show <block>                    Show one block
+  tnt block inspect <block>                 Show a block's head and metadata
   tnt block delete <block>                  Delete a block
   tnt block mount <block> <mountpoint>      Mount a block on Linux (root)
+  tnt block mount ... --read-only           Mount without the writer lease
   tnt block umount <mountpoint>             Unmount a block mounted by tnt
+  tnt block recover <block> [--force]       Release a stale writer lease
 `)
 	if system {
 		fmt.Fprint(w, `  tnt block public <block>                  Make one of the system project's blocks public

@@ -21,6 +21,11 @@ func Mount(ctx context.Context, client *api.Client, block api.Block, mountpoint 
 	return CheckHost()
 }
 
+// MountReadOnly is not available outside Linux.
+func MountReadOnly(ctx context.Context, client *api.Client, block api.Block, mountpoint string, out io.Writer) error {
+	return CheckHost()
+}
+
 // Umount is not available outside Linux.
 func Umount(ctx context.Context, mountpoint string) error {
 	return CheckHost()

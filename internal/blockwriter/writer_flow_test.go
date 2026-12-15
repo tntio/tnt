@@ -3,6 +3,7 @@ package blockwriter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"gitea.com/tnthub/tnt/internal/api"
@@ -74,6 +76,21 @@ func (f *fakeBlockPlatform) handle(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		_ = json.NewEncoder(w).Encode(open)
+	case strings.HasSuffix(r.URL.Path, "/snapshot") && r.Method == http.MethodGet:
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		block := api.Block{ID: "blk_test", Name: "data", Size: api.FormatBlockSize(f.size), FS: api.BlockFSExt4}
+		snap := api.BlockSnapshot{Block: block, Head: f.head, Manifest: f.manifests[f.head]}
+		if f.head != "" {
+			snap.ManifestURL = f.server.URL + "/obj?key=" + url.QueryEscape(f.head)
+			for key := range manifestPacks(f.manifests[f.head]) {
+				snap.Objects = append(snap.Objects, api.BlockObject{
+					Key: key, Size: int64(len(f.objects[key])),
+					URL: f.server.URL + "/obj?key=" + url.QueryEscape(key),
+				})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(snap)
 	case strings.HasSuffix(r.URL.Path, "/heartbeat") && r.Method == http.MethodPost:
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -449,4 +466,63 @@ func TestWriterCompactionRewritesSparsePacks(t *testing.T) {
 		}
 	}
 	_ = f
+}
+
+func TestReaderReadsPublishedHeadWithoutLeaseOrWrites(t *testing.T) {
+	const size = int64(1 << 20)
+	f := newFakeBlockPlatform(t, size)
+	f.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/obj") || strings.HasPrefix(r.URL.Path, "/upload") {
+			f.serveObjects(w, r)
+			return
+		}
+		f.handle(w, r)
+	})
+	ctx := context.Background()
+	// Publish one full page through the normal writer.
+	wo, err := ForBox(ctx, f.client(), api.Block{
+		ID: "blk_test", Name: "data", Size: api.FormatBlockSize(size), FS: api.BlockFSExt4,
+	}, "w1", "t1")
+	if err != nil {
+		t.Fatalf("ForBox: %v", err)
+	}
+	data := make([]byte, pageSize)
+	for i := range data {
+		data[i] = byte(0x30 + i%31)
+	}
+	if _, err := wo.WriteAt(data, pageSize*3); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := wo.Publish(ctx); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	commits := f.commits
+
+	r, err := ForRead(ctx, f.client(), api.Block{
+		ID: "blk_test", Name: "data", Size: api.FormatBlockSize(size), FS: api.BlockFSExt4,
+	})
+	if err != nil {
+		t.Fatalf("ForRead: %v", err)
+	}
+	got := make([]byte, pageSize)
+	if _, err := r.ReadAt(got, pageSize*3); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	for i := range got {
+		if got[i] != data[i] {
+			t.Fatalf("byte %d = %d, want %d", i, got[i], data[i])
+		}
+	}
+	if _, err := r.WriteAt([]byte("x"), 0); !errors.Is(err, syscall.EROFS) {
+		t.Fatalf("read-only write err = %v, want EROFS", err)
+	}
+	if err := r.WriteZeroesAt(0, pageSize); !errors.Is(err, syscall.EROFS) {
+		t.Fatalf("read-only zero err = %v, want EROFS", err)
+	}
+	if f.commits != commits {
+		t.Fatalf("reader committed: %d -> %d", commits, f.commits)
+	}
+	if err := r.Final(ctx); err != nil {
+		t.Fatalf("reader final: %v", err)
+	}
 }

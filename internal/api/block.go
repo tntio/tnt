@@ -206,6 +206,58 @@ type BlockOpen struct {
 	Objects []BlockObject `json:"objects,omitempty"`
 }
 
+// BlockPackInfo describes one pack object a manifest refers to.
+type BlockPackInfo struct {
+	Key       string `json:"key"`
+	Size      int64  `json:"size"`
+	LiveBytes int64  `json:"live_bytes"`
+}
+
+// BlockStagedInfo describes one object a writer staged for upload.
+type BlockStagedInfo struct {
+	Key  string `json:"key"`
+	Size int64  `json:"size"`
+}
+
+// BlockInspect is the read-only metadata view of one block.
+type BlockInspect struct {
+	Block          Block             `json:"block"`
+	Head           string            `json:"head,omitempty"`
+	HeadSize       int64             `json:"head_size,omitempty"`
+	HeadSHA256     string            `json:"head_sha256,omitempty"`
+	Manifest       *BlockManifest    `json:"manifest,omitempty"`
+	Packs          []BlockPackInfo   `json:"packs"`
+	ZeroExtents    int               `json:"zero_extents"`
+	Writer         string            `json:"writer,omitempty"`
+	Ticket         string            `json:"ticket,omitempty"`
+	LeaseExpiresAt string            `json:"lease_expires_at,omitempty"`
+	Staged         []BlockStagedInfo `json:"staged"`
+	OldManifests   int               `json:"old_manifests"`
+}
+
+// BlockSnapshot is a read-only view of a block's published head with
+// signed read URLs for its packs. It takes no writer lease.
+type BlockSnapshot struct {
+	Block       Block          `json:"block"`
+	Head        string         `json:"head,omitempty"`
+	Manifest    *BlockManifest `json:"manifest,omitempty"`
+	ManifestURL string         `json:"manifest_url,omitempty"`
+	Objects     []BlockObject  `json:"objects,omitempty"`
+}
+
+// BlockRecoverRequest asks the platform to release a writer lease.
+type BlockRecoverRequest struct {
+	Force bool `json:"force"`
+}
+
+// BlockRecover is the answer to recovering a block's writer lease.
+type BlockRecover struct {
+	Block          Block  `json:"block"`
+	Recovered      bool   `json:"recovered"`
+	ReleasedWriter string `json:"released_writer,omitempty"`
+	DroppedStaged  int    `json:"dropped_staged"`
+}
+
 // BlockStageRequest records the objects a writer is about to upload.
 type BlockStageRequest struct {
 	Writer  string        `json:"writer"`
@@ -408,6 +460,38 @@ func (c *Client) FailBlock(ctx context.Context, id, writer, ticket string) error
 		return fmt.Errorf("encode request: %w", err)
 	}
 	return c.do(ctx, http.MethodPost, fmt.Sprintf(pathBlockFail, url.PathEscape(id)), body, nil)
+}
+
+// InspectBlock returns the metadata view of a block without touching it.
+func (c *Client) InspectBlock(ctx context.Context, id string) (*BlockInspect, error) {
+	var out BlockInspect
+	if err := c.do(ctx, http.MethodGet, fmt.Sprintf(pathBlockInspect, url.PathEscape(id)), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SnapshotBlock returns the current published head and signed read URLs
+// without claiming a writer lease.
+func (c *Client) SnapshotBlock(ctx context.Context, id string) (*BlockSnapshot, error) {
+	var out BlockSnapshot
+	if err := c.do(ctx, http.MethodGet, fmt.Sprintf(pathBlockSnapshot, url.PathEscape(id)), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RecoverBlock releases a stale writer lease, or any lease when force is set.
+func (c *Client) RecoverBlock(ctx context.Context, id string, force bool) (*BlockRecover, error) {
+	body, err := json.Marshal(BlockRecoverRequest{Force: force})
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	var out BlockRecover
+	if err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathBlockRecover, url.PathEscape(id)), body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // SortBlocks orders a list deterministically.

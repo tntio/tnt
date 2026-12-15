@@ -21,11 +21,12 @@ import (
 )
 
 const (
-	blockDaemonChildEnv  = "TNT_BLOCK_DAEMON_CHILD"
-	blockDaemonBlockEnv  = "TNT_BLOCK_DAEMON_BLOCK"
-	blockDaemonMountEnv  = "TNT_BLOCK_DAEMON_MOUNT"
-	blockDaemonReadyFD   = 3
-	blockDaemonReadyLine = "\t"
+	blockDaemonChildEnv    = "TNT_BLOCK_DAEMON_CHILD"
+	blockDaemonBlockEnv    = "TNT_BLOCK_DAEMON_BLOCK"
+	blockDaemonMountEnv    = "TNT_BLOCK_DAEMON_MOUNT"
+	blockDaemonReadOnlyEnv = "TNT_BLOCK_DAEMON_READ_ONLY"
+	blockDaemonReadyFD     = 3
+	blockDaemonReadyLine   = "\t"
 )
 
 // The mount daemon is the same executable started again with a marker in
@@ -42,7 +43,7 @@ func init() {
 // startBlockMountDaemon starts the detached mount daemon and waits for it
 // to finish mounting (or report why it could not). Once it is mounted the
 // daemon stays in the background, like juicefs mount.
-func startBlockMountDaemon(ctx context.Context, conn *platformConn, block api.Block, mountpoint string, env *Env) error {
+func startBlockMountDaemon(ctx context.Context, conn *platformConn, block api.Block, mountpoint string, readOnly bool, env *Env) error {
 	abs, err := filepath.Abs(mountpoint)
 	if err != nil {
 		return err
@@ -69,14 +70,18 @@ func startBlockMountDaemon(ctx context.Context, conn *platformConn, block api.Bl
 	defer readyR.Close()
 
 	seed := base64.RawURLEncoding.EncodeToString(conn.credential.Key.Seed())
-	childEnv := envWith(os.Environ(), map[string]string{
+	overrides := map[string]string{
 		blockDaemonChildEnv: "1",
 		blockDaemonBlockEnv: block.ID,
 		blockDaemonMountEnv: abs,
 		"TNT_BASE_URL":      conn.client.Endpoint,
 		"TNT_PROJECT_ID":    conn.credential.ID,
 		"TNT_PROJECT_KEY":   seed,
-	})
+	}
+	if readOnly {
+		overrides[blockDaemonReadOnlyEnv] = "1"
+	}
+	childEnv := envWith(os.Environ(), overrides)
 
 	cmd := exec.Command(exe)
 	// Keep the original command line in argv so ps shows
@@ -84,6 +89,9 @@ func startBlockMountDaemon(ctx context.Context, conn *platformConn, block api.Bl
 	// name. The child is still recognized by the environment marker and
 	// runs the daemon before main.
 	cmd.Args = []string{exe, "block", "mount", block.Name, abs}
+	if readOnly {
+		cmd.Args = append(cmd.Args, "--read-only")
+	}
 	cmd.Env = childEnv
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -220,6 +228,9 @@ func runBlockMountDaemonErr(out *daemonReadyWriter) error {
 	block, err := resolveBlock(ctx, client, blockID)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(os.Getenv(blockDaemonReadOnlyEnv)) == "1" {
+		return blockwriter.MountReadOnly(ctx, client, block, mountpoint, out)
 	}
 	return blockwriter.Mount(ctx, client, block, mountpoint, out)
 }

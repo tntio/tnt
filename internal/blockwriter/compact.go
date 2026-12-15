@@ -20,6 +20,9 @@ import (
 // never blocks writes: it reads immutable packs and files a new manifest with
 // the latest head, while active writes stay in their local layer.
 func (w *Writer) maybeCompact(ctx context.Context) error {
+	if w.readOnly {
+		return nil
+	}
 	w.pubMu.Lock()
 	defer w.pubMu.Unlock()
 

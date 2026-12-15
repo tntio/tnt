@@ -67,6 +67,9 @@ const (
 	pathBlockCommit    = "/blocks/%s/commit"
 	pathBlockRelease   = "/blocks/%s/release"
 	pathBlockFail      = "/blocks/%s/fail"
+	pathBlockInspect   = "/blocks/%s/inspect"
+	pathBlockSnapshot  = "/blocks/%s/snapshot"
+	pathBlockRecover   = "/blocks/%s/recover"
 
 	pathListFleets   = "/fleets"
 	pathCreateFleet  = "/fleets"

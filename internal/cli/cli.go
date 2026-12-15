@@ -200,6 +200,12 @@ type globals struct {
 	fromSet  bool
 	block    string
 	blockSet bool
+	// readOnly mounts a block read-only without taking its writer lease.
+	readOnly    bool
+	readOnlySet bool
+	// force allows `tnt block recover` to release an unexpired lease.
+	force    bool
+	forceSet bool
 	// blockRepository is the object store the platform keeps block
 	// bytes in. It belongs to `tnt server`.
 	blockRepository    string
@@ -390,6 +396,12 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 			}
 			g.blockRepository = v
 			g.blockRepositorySet = true
+		case "--read-only":
+			g.readOnly = true
+			g.readOnlySet = true
+		case "--force":
+			g.force = true
+			g.forceSet = true
 		case "--stdio":
 			g.stdio = true
 			g.stdioSet = true
@@ -662,6 +674,8 @@ func foreignFlag(g *globals, group string, rest []string) (string, string) {
 	boxCreate := group == "box" && sub == "create"
 	blockCreate := group == "block" && sub == "create"
 	blockFork := group == "block" && sub == "fork"
+	blockMount := group == "block" && sub == "mount"
+	blockRecover := group == "block" && sub == "recover"
 
 	for _, f := range []struct {
 		given   bool
@@ -683,6 +697,8 @@ func foreignFlag(g *globals, group string, rest []string) (string, string) {
 		{g.fsSet, "--fs", "tnt block create", blockCreate},
 		{g.fromSet, "--from", "tnt block fork", blockFork},
 		{g.blockSet, "--block", "tnt box create", boxCreate},
+		{g.readOnlySet, "--read-only", "tnt block mount", blockMount},
+		{g.forceSet, "--force", "tnt block recover", blockRecover},
 	} {
 		if f.given && !f.allowed {
 			return f.name, f.owner

@@ -12,7 +12,7 @@ import (
 // runBlock dispatches the block subcommands.
 func runBlock(ctx context.Context, g *globals, args []string, env *Env) int {
 	if len(args) == 0 {
-		fmt.Fprintln(env.Stderr, "tnt block: expected a subcommand (create, fork, list, show, delete, public, mount, umount)")
+		fmt.Fprintln(env.Stderr, "tnt block: expected a subcommand (create, fork, list, show, inspect, delete, public, mount, umount, recover)")
 		return ExitUsage
 	}
 	if err := rejectServerFlags(g); err != nil {
@@ -30,6 +30,8 @@ func runBlock(ctx context.Context, g *globals, args []string, env *Env) int {
 		return blockList(ctx, g, rest, env)
 	case "show":
 		return blockShow(ctx, g, rest, env)
+	case "inspect":
+		return blockInspect(ctx, g, rest, env)
 	case "delete", "rm":
 		return blockDelete(ctx, g, rest, env)
 	case "public":
@@ -42,6 +44,8 @@ func runBlock(ctx context.Context, g *globals, args []string, env *Env) int {
 		return blockMount(ctx, g, rest, env)
 	case "umount", "unmount":
 		return blockUmount(ctx, g, rest, env)
+	case "recover":
+		return blockRecover(ctx, g, rest, env)
 	default:
 		fmt.Fprintf(env.Stderr, "tnt block: unknown subcommand %q\n", sub)
 		return ExitUsage
@@ -222,6 +226,101 @@ func blockShow(ctx context.Context, g *globals, args []string, env *Env) int {
 	return ExitOK
 }
 
+func blockInspect(ctx context.Context, g *globals, args []string, env *Env) int {
+	if !rejectBlockCommon(env, "tnt block inspect", g) {
+		return ExitUsage
+	}
+	if len(args) != 1 {
+		fmt.Fprintln(env.Stderr, "tnt block inspect: expected exactly one block name")
+		return ExitUsage
+	}
+	conn, err := g.connect(ctx, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt block inspect: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+	block, err := resolveBlock(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt block inspect", err)
+		return ExitError
+	}
+	ins, err := conn.client.InspectBlock(ctx, block.ID)
+	if err != nil {
+		reportAPIError(env, "tnt block inspect", err)
+		return ExitError
+	}
+	if g.output == "json" {
+		return reportJSON(env, ins)
+	}
+	none := "(none)"
+	parent := ins.Block.Parent
+	if parent == "" {
+		parent = none
+	}
+	box := ins.Block.Box
+	if box == "" {
+		box = none
+	}
+	head := ins.Head
+	if head == "" {
+		head = none
+	}
+	extents, packed := 0, 0
+	if ins.Manifest != nil {
+		extents = len(ins.Manifest.Extents)
+		packed = extents - ins.ZeroExtents
+	}
+	var liveBytes int64
+	for _, pack := range ins.Packs {
+		liveBytes += pack.LiveBytes
+	}
+	writer := ins.Writer
+	if writer == "" {
+		writer = none
+	}
+	fmt.Fprintf(env.Stdout, "Name:        %s\n", ins.Block.Name)
+	fmt.Fprintf(env.Stdout, "ID:          %s\n", ins.Block.ID)
+	fmt.Fprintf(env.Stdout, "Size:        %s\n", ins.Block.Size)
+	fmt.Fprintf(env.Stdout, "FS:          %s\n", ins.Block.FS)
+	fmt.Fprintf(env.Stdout, "State:       %s\n", ins.Block.State)
+	fmt.Fprintf(env.Stdout, "Access:      %s\n", ins.Block.Access)
+	fmt.Fprintf(env.Stdout, "Parent:      %s\n", parent)
+	fmt.Fprintf(env.Stdout, "Box:         %s\n", box)
+	fmt.Fprintf(env.Stdout, "Head:        %s\n", head)
+	fmt.Fprintf(env.Stdout, "Head size:   %d bytes\n", ins.HeadSize)
+	if ins.HeadSHA256 != "" {
+		fmt.Fprintf(env.Stdout, "Head SHA256: %s\n", ins.HeadSHA256)
+	}
+	fmt.Fprintf(env.Stdout, "Extents:     %d (%d zero, %d packed)\n", extents, ins.ZeroExtents, packed)
+	fmt.Fprintf(env.Stdout, "Live packs:  %d (%s)\n", len(ins.Packs), formatByteCount(liveBytes))
+	fmt.Fprintf(env.Stdout, "Writer:      %s\n", writer)
+	if ins.Writer != "" && ins.LeaseExpiresAt != "" {
+		fmt.Fprintf(env.Stdout, "Lease expires: %s\n", ins.LeaseExpiresAt)
+	}
+	fmt.Fprintf(env.Stdout, "Staged:      %d objects\n", len(ins.Staged))
+	if ins.OldManifests > 0 {
+		fmt.Fprintf(env.Stdout, "Old manifests: %d\n", ins.OldManifests)
+	}
+	return ExitOK
+}
+
+func formatByteCount(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%dB", n)
+	}
+	value := float64(n)
+	unit := "B"
+	for _, u := range []string{"K", "M", "G", "T"} {
+		if value < 1024 {
+			break
+		}
+		value /= 1024
+		unit = u
+	}
+	return fmt.Sprintf("%.1f%s", value, unit)
+}
+
 func blockDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 	if !rejectBlockCommon(env, "tnt block delete", g) {
 		return ExitUsage
@@ -280,5 +379,41 @@ func blockPublic(ctx context.Context, g *globals, args []string, env *Env) int {
 		return reportJSON(env, updated)
 	}
 	fmt.Fprintf(env.Stdout, "Block %s is public\n", updated.Name)
+	return ExitOK
+}
+
+func blockRecover(ctx context.Context, g *globals, args []string, env *Env) int {
+	if !rejectBlockCommon(env, "tnt block recover", g) {
+		return ExitUsage
+	}
+	if len(args) != 1 {
+		fmt.Fprintln(env.Stderr, "tnt block recover: expected exactly one block name")
+		return ExitUsage
+	}
+	conn, err := g.connect(ctx, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt block recover: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+	block, err := resolveBlock(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt block recover", err)
+		return ExitError
+	}
+	res, err := conn.client.RecoverBlock(ctx, block.ID, g.force)
+	if err != nil {
+		reportAPIError(env, "tnt block recover", err)
+		return ExitError
+	}
+	if g.output == "json" {
+		return reportJSON(env, res)
+	}
+	if !res.Recovered {
+		fmt.Fprintf(env.Stdout, "Block %s has no writer to recover.\n", block.Name)
+		return ExitOK
+	}
+	fmt.Fprintf(env.Stdout, "Recovered %s (released writer %s, dropped %d staged objects)\n",
+		block.Name, res.ReleasedWriter, res.DroppedStaged)
 	return ExitOK
 }

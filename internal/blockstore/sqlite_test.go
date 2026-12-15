@@ -288,3 +288,127 @@ func TestPruneManifestsDropsOldHeads(t *testing.T) {
 		t.Fatalf("old manifest object rows still present")
 	}
 }
+
+func TestRecoverReleasesLeaseAndDropsStagedObjects(t *testing.T) {
+	ctx := context.Background()
+	bs, projectID := openTestStore(t)
+	const size = int64(1 << 20)
+	b, err := bs.Create(ctx, projectID, "data", size, api.BlockFSExt4)
+	if err != nil {
+		t.Fatalf("create block: %v", err)
+	}
+	lease, err := bs.Claim(ctx, projectID, b.ID, "client_test")
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	writer, ticket := lease.Writer, lease.Ticket
+	if _, err := bs.Stage(ctx, b.ID, writer, ticket, []api.BlockObject{
+		{Key: "blocks/" + ticket + "/p1.pack", Size: 4096, SHA256: sum(make([]byte, 4096))},
+	}); err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+	if _, err := bs.Recover(ctx, b.ID, false); err == nil {
+		t.Fatal("recover without force released an unexpired lease")
+	}
+	res, err := bs.Recover(ctx, b.ID, true)
+	if err != nil {
+		t.Fatalf("force recover: %v", err)
+	}
+	if !res.Recovered || res.ReleasedWriter != writer || res.DroppedStaged != 1 {
+		t.Fatalf("recover result = %+v", res)
+	}
+	got, err := bs.Get(ctx, b.ID)
+	if err != nil {
+		t.Fatalf("get block: %v", err)
+	}
+	if got.State != api.BlockStateDetached || got.WriterID != "" || got.Ticket != "" || got.LeaseExpiresAt != "" {
+		t.Fatalf("block after recover = %+v", got)
+	}
+	staged, err := bs.Staged(ctx, b.ID, ticket)
+	if err != nil {
+		t.Fatalf("staged: %v", err)
+	}
+	if len(staged) != 0 {
+		t.Fatalf("staged objects remain after recover: %+v", staged)
+	}
+
+	// An expired lease is released without --force.
+	lease2, err := bs.Claim(ctx, projectID, b.ID, "client_test2")
+	if err != nil {
+		t.Fatalf("claim again: %v", err)
+	}
+	if _, err := bs.DB().Exec(`UPDATE blocks SET lease_expires_at = ? WHERE id = ?`,
+		time.Now().UTC().Add(-time.Minute).Format(time.RFC3339), b.ID); err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+	res2, err := bs.Recover(ctx, b.ID, false)
+	if err != nil {
+		t.Fatalf("recover expired lease: %v", err)
+	}
+	if !res2.Recovered || res2.ReleasedWriter != lease2.Writer {
+		t.Fatalf("recover expired result = %+v", res2)
+	}
+	res3, err := bs.Recover(ctx, b.ID, false)
+	if err != nil || res3.Recovered {
+		t.Fatalf("recover idle block = %+v, %v; want not recovered", res3, err)
+	}
+}
+
+func TestSnapshotAndInspectShowHeadWithoutChangingBlock(t *testing.T) {
+	ctx := context.Background()
+	bs, projectID := openTestStore(t)
+	const size = int64(1 << 20)
+	b, err := bs.Create(ctx, projectID, "data", size, api.BlockFSExt4)
+	if err != nil {
+		t.Fatalf("create block: %v", err)
+	}
+	lease, err := bs.Claim(ctx, projectID, b.ID, "client_test")
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	writer, ticket := lease.Writer, lease.Ticket
+	packKey := "blocks/" + ticket + "/p1.pack"
+	packData := make([]byte, api.BlockExtentSize)
+	packData[0] = 0x42
+	extents := []api.BlockExtent{
+		{Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0, SHA256: sum(packData)},
+		{Start: api.BlockExtentSize, Length: api.BlockExtentSize, Zero: true},
+	}
+	m1, raw, sha := stageVersion(t, bs, b.ID, writer, ticket, "m1", size, extents, map[string][]byte{packKey: packData})
+	staged, err := bs.Staged(ctx, b.ID, ticket)
+	if err != nil {
+		t.Fatalf("staged: %v", err)
+	}
+	if _, err := bs.Commit(ctx, b.ID, writer, ticket, "", m1, int64(len(raw)), sha, raw, staged); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	ins, err := bs.Inspect(ctx, b.ID)
+	if err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+	if ins.Manifest == nil || len(ins.Manifest.Extents) != 2 || ins.ZeroExtents != 1 {
+		t.Fatalf("inspect manifest = %+v, zero = %d", ins.Manifest, ins.ZeroExtents)
+	}
+	if len(ins.Packs) != 1 || ins.Packs[0].Key != packKey || ins.Packs[0].Size != int64(len(packData)) || ins.Packs[0].LiveBytes != api.BlockExtentSize {
+		t.Fatalf("inspect packs = %+v", ins.Packs)
+	}
+	if ins.Block.WriterID != writer || ins.Block.Ticket != ticket || len(ins.Staged) != 0 {
+		t.Fatalf("inspect block = %+v staged=%+v", ins.Block, ins.Staged)
+	}
+
+	snap, err := bs.Snapshot(ctx, b.ID)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if snap.Head != m1 || snap.Manifest == nil || len(snap.Objects) != 1 || snap.Objects[0].Key != packKey {
+		t.Fatalf("snapshot = head %q manifest=%+v objects=%+v", snap.Head, snap.Manifest, snap.Objects)
+	}
+	got, err := bs.Get(ctx, b.ID)
+	if err != nil {
+		t.Fatalf("get block: %v", err)
+	}
+	if got.WriterID != writer || got.Ticket != ticket || got.State != api.BlockStateAttached {
+		t.Fatalf("snapshot changed the block: %+v", got)
+	}
+}

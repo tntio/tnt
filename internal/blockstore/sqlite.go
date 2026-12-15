@@ -912,6 +912,207 @@ func (s *SQLite) clearLease(ctx context.Context, id, writer, ticket string) erro
 	return tx.Commit()
 }
 
+// Recover releases the block's writer lease (and drops its staged objects).
+// Without force it refuses a lease that has not expired.
+func (s *SQLite) Recover(ctx context.Context, id string, force bool) (RecoverResult, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return RecoverResult{}, err
+	}
+	defer tx.Rollback()
+	b, err := getBlockTx(tx, id)
+	if err != nil {
+		return RecoverResult{}, err
+	}
+	if b.WriterID == "" {
+		return RecoverResult{Block: b}, nil
+	}
+	if !force && b.LeaseExpiresAt != "" && b.LeaseExpiresAt > stamp(time.Now()) {
+		return RecoverResult{}, api.NewFault(409, api.CodeBlockConflict,
+			"block %q is attached by writer %q, lease expires at %s; pass --force to release the lease",
+			b.Name, b.WriterID, b.LeaseExpiresAt)
+	}
+	dropped := int64(0)
+	if b.Ticket != "" {
+		res, err := tx.ExecContext(ctx, `DELETE FROM block_staged WHERE block_id = ? AND ticket = ?`, id, b.Ticket)
+		if err != nil {
+			return RecoverResult{}, err
+		}
+		dropped, _ = res.RowsAffected()
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '', lease_expires_at = NULL WHERE id = ?`,
+		api.BlockStateDetached, id); err != nil {
+		return RecoverResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return RecoverResult{}, err
+	}
+	out := RecoverResult{
+		Block:          b,
+		Recovered:      true,
+		ReleasedWriter: b.WriterID,
+		DroppedStaged:  int(dropped),
+	}
+	out.Block.State = api.BlockStateDetached
+	out.Block.WriterID = ""
+	out.Block.Ticket = ""
+	out.Block.LeaseExpiresAt = ""
+	return out, nil
+}
+
+// Snapshot reads the published head and its referenced objects without a
+// writer lease or any state change.
+func (s *SQLite) Snapshot(ctx context.Context, id string) (Snapshot, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	defer tx.Rollback()
+	b, err := getBlockTx(tx, id)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	snap := Snapshot{Block: b, Head: b.HeadManifestKey}
+	if b.HeadManifestKey == "" {
+		if err := tx.Commit(); err != nil {
+			return Snapshot{}, err
+		}
+		return snap, nil
+	}
+	var raw, sha string
+	var size int64
+	if err := tx.QueryRowContext(ctx, `SELECT json, size, sha256 FROM block_manifests WHERE key = ?`, b.HeadManifestKey).Scan(&raw, &size, &sha); err != nil {
+		return Snapshot{}, fmt.Errorf("read the head manifest of block %s: %w", b.Name, err)
+	}
+	var m api.BlockManifest
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return Snapshot{}, fmt.Errorf("parse the head manifest of block %s: %w", b.Name, err)
+	}
+	snap.Manifest = &m
+	snap.Size = size
+	snap.SHA256 = sha
+	rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256 FROM block_manifest_objects WHERE manifest_key = ? ORDER BY object_key`, b.HeadManifestKey)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	for rows.Next() {
+		var o api.BlockObject
+		if err := rows.Scan(&o.Key, &o.Size, &o.SHA256); err != nil {
+			rows.Close()
+			return Snapshot{}, err
+		}
+		snap.Objects = append(snap.Objects, o)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return Snapshot{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return Snapshot{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Snapshot{}, err
+	}
+	return snap, nil
+}
+
+// Inspect returns the metadata summary of a block.
+func (s *SQLite) Inspect(ctx context.Context, id string) (Inspect, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Inspect{}, err
+	}
+	defer tx.Rollback()
+	b, err := getBlockTx(tx, id)
+	if err != nil {
+		return Inspect{}, err
+	}
+	out := Inspect{Block: b, Packs: []api.BlockPackInfo{}, Staged: []api.BlockStagedInfo{}}
+	if b.HeadManifestKey != "" {
+		var raw, sha string
+		var size int64
+		if err := tx.QueryRowContext(ctx, `SELECT json, size, sha256 FROM block_manifests WHERE key = ?`, b.HeadManifestKey).Scan(&raw, &size, &sha); err != nil {
+			return Inspect{}, fmt.Errorf("read the head manifest of block %s: %w", b.Name, err)
+		}
+		var m api.BlockManifest
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			return Inspect{}, fmt.Errorf("parse the head manifest of block %s: %w", b.Name, err)
+		}
+		out.Manifest = &m
+		out.Size = size
+		out.SHA256 = sha
+		live := map[string]int64{}
+		for _, e := range m.Extents {
+			if e.Zero {
+				out.ZeroExtents++
+				continue
+			}
+			live[e.Pack] += e.Length
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT object_key, size FROM block_manifest_objects WHERE manifest_key = ? ORDER BY object_key`, b.HeadManifestKey)
+		if err != nil {
+			return Inspect{}, err
+		}
+		seen := map[string]bool{}
+		for rows.Next() {
+			var p api.BlockPackInfo
+			if err := rows.Scan(&p.Key, &p.Size); err != nil {
+				rows.Close()
+				return Inspect{}, err
+			}
+			p.LiveBytes = live[p.Key]
+			seen[p.Key] = true
+			out.Packs = append(out.Packs, p)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return Inspect{}, err
+		}
+		if err := rows.Close(); err != nil {
+			return Inspect{}, err
+		}
+		for key, bytes := range live {
+			if !seen[key] {
+				out.Packs = append(out.Packs, api.BlockPackInfo{Key: key, LiveBytes: bytes})
+			}
+		}
+		sort.Slice(out.Packs, func(i, j int) bool { return out.Packs[i].Key < out.Packs[j].Key })
+	}
+	stagedRows, err := tx.QueryContext(ctx, `SELECT object_key, size FROM block_staged WHERE block_id = ? ORDER BY object_key`, id)
+	if err != nil {
+		return Inspect{}, err
+	}
+	for stagedRows.Next() {
+		var o api.BlockStagedInfo
+		if err := stagedRows.Scan(&o.Key, &o.Size); err != nil {
+			stagedRows.Close()
+			return Inspect{}, err
+		}
+		out.Staged = append(out.Staged, o)
+	}
+	if err := stagedRows.Err(); err != nil {
+		stagedRows.Close()
+		return Inspect{}, err
+	}
+	if err := stagedRows.Close(); err != nil {
+		return Inspect{}, err
+	}
+	var old int
+	if b.HeadManifestKey != "" {
+		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM block_manifests WHERE block_id = ? AND key != ?`, id, b.HeadManifestKey).Scan(&old)
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM block_manifests WHERE block_id = ?`, id).Scan(&old)
+	}
+	if err != nil {
+		return Inspect{}, err
+	}
+	out.OldManifests = old
+	if err := tx.Commit(); err != nil {
+		return Inspect{}, err
+	}
+	return out, nil
+}
+
 func (s *SQLite) SweepExpired(ctx context.Context, now time.Time) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
