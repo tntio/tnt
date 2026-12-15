@@ -2,6 +2,7 @@ package platform
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
 	"gitea.com/tnthub/tnt/internal/sign"
@@ -86,7 +88,39 @@ func newProject(t *testing.T, s *Server) string {
 		t.Fatalf("create project: no id in %v", out)
 	}
 	saveTestProject(t, s.store.Path(), name, testProject{id: id, key: key})
+	if system, _ := out["system"].(bool); system && s.blocks != nil {
+		seedTestRootfs(t, s, id)
+	}
 	return name
+}
+
+// seedTestRootfs gives the system project a public rootfs block so that
+// boxes created without --block have a root to fork.
+func seedTestRootfs(t *testing.T, s *Server, projectID string) {
+	t.Helper()
+	existing, err := s.blocks.PublicByName(context.Background(), "rootfs")
+	if err == nil && len(existing) > 0 {
+		return
+	}
+	b, err := s.blocks.Create(context.Background(), projectID, "rootfs", 10<<30, "ext4")
+	if err != nil {
+		t.Fatalf("create rootfs block: %v", err)
+	}
+	if _, err := s.blocks.SetPublic(context.Background(), projectID, true, b.ID, true); err != nil {
+		t.Fatalf("publish rootfs block: %v", err)
+	}
+	seedTestHead(t, s, b.ID)
+}
+
+func seedTestHead(t *testing.T, s *Server, blockID string) {
+	t.Helper()
+	manifest := `{"size":10737418240,"fs":"ext4","extents":[]}`
+	if _, err := s.blocks.DB().Exec(`UPDATE blocks SET head_manifest_key = 'seed:rootfs' WHERE id = ?`, blockID); err != nil {
+		t.Fatalf("seed rootfs head: %v", err)
+	}
+	if _, err := s.blocks.DB().Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, json, size, sha256, created_at) VALUES ('seed:rootfs', ?, ?, ?, '', ?)`, blockID, manifest, len(manifest), time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("seed rootfs manifest: %v", err)
+	}
 }
 
 // newFleet creates a fleet owned by the token and returns its name.

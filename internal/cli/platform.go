@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"os"
 	"strings"
 
 	"gitea.com/tnthub/tnt/internal/api"
@@ -103,6 +104,11 @@ func (g *globals) openPlatform(ctx context.Context, env *Env) (*platformConn, er
 	}
 
 	srv := platform.NewLocalServer(env.statePath())
+	if repo := strings.TrimSpace(os.Getenv("TNT_BLOCK_REPOSITORY")); repo != "" {
+		if err := srv.SetBlockRepository(repo); err != nil {
+			return nil, err
+		}
+	}
 	ln, err := srv.Listen(platform.LoopbackAddr)
 	if err != nil {
 		return nil, err

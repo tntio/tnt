@@ -50,6 +50,31 @@ func resolveBox(ctx context.Context, client *api.Client, identity string) (api.B
 	return api.Box{}, fmt.Errorf("no box matches %q", identity)
 }
 
+// resolveBlock finds the block an identity names.
+//
+// The blocks it looks at are the caller's own and the public blocks:
+// private blocks of other projects are not there to be named.
+func resolveBlock(ctx context.Context, client *api.Client, identity string) (api.Block, error) {
+	blocks, err := client.ListBlocks(ctx)
+	if err != nil {
+		return api.Block{}, err
+	}
+	candidates := make([]api.Identity, 0, len(blocks))
+	for _, block := range blocks {
+		candidates = append(candidates, api.Identity{ID: block.ID, Name: block.Name})
+	}
+	found, err := api.Resolve(identity, candidates)
+	if err != nil {
+		return api.Block{}, identityError("block", "blocks", identity, err)
+	}
+	for _, block := range blocks {
+		if block.ID == found.ID {
+			return block, nil
+		}
+	}
+	return api.Block{}, fmt.Errorf("no block matches %q", identity)
+}
+
 // resolveFleet finds the fleet an identity names.
 //
 // The fleets it looks at are the ones the caller may use.

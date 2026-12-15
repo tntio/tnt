@@ -48,6 +48,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -124,6 +125,28 @@ const (
 // same way: the platform server accepts it with and without.
 const ControlPath = "/nodes/connect"
 
+// BlockStart says how a box's root block is mounted.
+type BlockStart struct {
+	ID     string
+	Name   string
+	FS     string
+	Size   int64
+	Empty  bool
+	Writer string
+	Ticket string
+}
+
+// BlockHandle is a mounted root block on a node.
+type BlockHandle interface {
+	Rootfs() string
+	Close(ctx context.Context) error
+}
+
+// BlockMounter mounts a box's root block on a node.
+type BlockMounter interface {
+	MountRoot(ctx context.Context, boxID, mountpoint string, spec BlockStart) (BlockHandle, error)
+}
+
 // Message is any frame on the control channel.
 //
 // The frames are few and the channel is JSON, so one struct carries them
@@ -188,6 +211,15 @@ type Message struct {
 	// Box is the box's name, for display.
 	Box  string `json:"box,omitempty"`
 	Port int    `json:"port,omitempty"`
+
+	// start/assign: the box's root block, when it has one.
+	BlockID     string `json:"block_id,omitempty"`
+	BlockName   string `json:"block_name,omitempty"`
+	BlockFS     string `json:"block_fs,omitempty"`
+	BlockSize   int64  `json:"block_size,omitempty"`
+	BlockEmpty  bool   `json:"block_empty,omitempty"`
+	BlockWriter string `json:"block_writer,omitempty"`
+	BlockTicket string `json:"block_ticket,omitempty"`
 
 	// state: what state the box is in.
 	State string `json:"state,omitempty"`

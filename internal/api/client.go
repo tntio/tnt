@@ -55,6 +55,19 @@ const (
 	pathBoxStart       = "/boxes/%s/start"
 	pathBoxStop        = "/boxes/%s/stop"
 
+	// The blocks are addressed by id as well.
+	pathListBlocks     = "/blocks"
+	pathCreateBlock    = "/blocks"
+	pathBlock          = "/blocks/%s"
+	pathBlockFork      = "/blocks/%s/fork"
+	pathBlockClaim     = "/blocks/%s/claim"
+	pathBlockHeartbeat = "/blocks/%s/heartbeat"
+	pathBlockOpen      = "/blocks/%s/open"
+	pathBlockStage     = "/blocks/%s/stage"
+	pathBlockCommit    = "/blocks/%s/commit"
+	pathBlockRelease   = "/blocks/%s/release"
+	pathBlockFail      = "/blocks/%s/fail"
+
 	pathListFleets   = "/fleets"
 	pathCreateFleet  = "/fleets"
 	pathFleet        = "/fleets/%s"

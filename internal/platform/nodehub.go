@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -12,6 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockstore"
 	"gitea.com/tnthub/tnt/internal/node"
 	"gitea.com/tnthub/tnt/internal/store"
 )
@@ -44,6 +46,7 @@ var upgrader = websocket.Upgrader{
 // is told to publish that port to the gateway.
 type NodeHub struct {
 	store  *store.Store
+	blocks blockstore.Metadata
 	logger *log.Logger
 
 	mu sync.Mutex
@@ -219,14 +222,28 @@ func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int, kind st
 		h.mu.Unlock()
 	}()
 
-	raw, err := node.Encode(node.Message{
+	msg := node.Message{
 		Type:  node.TypeAssign,
 		ID:    publishID,
 		BoxID: boxID,
 		Box:   box,
 		Port:  port,
 		Kind:  kind,
-	})
+	}
+	if kind != api.PublishKindShell {
+		if blk, ticket, berr := h.ensureBoxBlockClaim(boxID); berr != nil {
+			return berr
+		} else if blk.ID != "" {
+			msg.BlockID = blk.ID
+			msg.BlockName = blk.Name
+			msg.BlockFS = blk.FS
+			msg.BlockSize = blk.SizeBytes
+			msg.BlockEmpty = blk.HeadManifestKey == ""
+			msg.BlockWriter = "box:" + boxID
+			msg.BlockTicket = ticket
+		}
+	}
+	raw, err := node.Encode(msg)
 	if err != nil {
 		return err
 	}
@@ -347,6 +364,11 @@ func (h *NodeHub) registerPublicPublishes(nodeID, boxID string) {
 // have to wait for it to boot, and the machine says what happened when
 // it is done.
 func (h *NodeHub) Start(nodeID, boxID, box string) error {
+	return h.StartWithBlock(nodeID, boxID, box, nil)
+}
+
+// StartWithBlock asks a machine to boot a box with its root block.
+func (h *NodeHub) StartWithBlock(nodeID, boxID, box string, block *node.BlockStart) error {
 	conn, ok := h.connection(nodeID)
 	if !ok {
 		return fmt.Errorf("the machine carrying this box is not connected")
@@ -354,11 +376,21 @@ func (h *NodeHub) Start(nodeID, boxID, box string) error {
 
 	conn.markPending(boxID)
 
-	raw, err := node.Encode(node.Message{
+	msg := node.Message{
 		Type:  node.TypeStart,
 		BoxID: boxID,
 		Box:   box,
-	})
+	}
+	if block != nil {
+		msg.BlockID = block.ID
+		msg.BlockName = block.Name
+		msg.BlockFS = block.FS
+		msg.BlockSize = block.Size
+		msg.BlockEmpty = block.Empty
+		msg.BlockWriter = block.Writer
+		msg.BlockTicket = block.Ticket
+	}
+	raw, err := node.Encode(msg)
 	if err != nil {
 		return err
 	}
@@ -366,6 +398,44 @@ func (h *NodeHub) Start(nodeID, boxID, box string) error {
 		return fmt.Errorf("tell the machine to start the box: %w", err)
 	}
 	return nil
+}
+
+// releaseBoxBlock releases the writer lease a box holds on its root block.
+func (h *NodeHub) releaseBoxBlock(boxID string) {
+	if h.blocks == nil {
+		return
+	}
+	_ = h.blocks.ReleaseBox(context.Background(), boxID)
+}
+
+// ClaimBoxBlock claims the root block bound to a box for a machine start.
+func (h *NodeHub) ClaimBoxBlock(boxID string) (blockstore.Block, string, error) {
+	if h.blocks == nil {
+		return blockstore.Block{}, "", nil
+	}
+	return h.blocks.ClaimForBox(context.Background(), boxID, "box:"+boxID)
+}
+
+// ensureBoxBlockClaim makes sure a box's root block is claimed by this
+// box's writer: if it is already held by the box, the lease is reused;
+// otherwise it is claimed. A block attached elsewhere is an error.
+func (h *NodeHub) ensureBoxBlockClaim(boxID string) (blockstore.Block, string, error) {
+	if h.blocks == nil {
+		return blockstore.Block{}, "", nil
+	}
+	b, found, err := h.blocks.BlockForBox(context.Background(), boxID)
+	if err != nil || !found {
+		return blockstore.Block{}, "", err
+	}
+	writer := "box:" + boxID
+	if b.WriterID == writer && b.Ticket != "" {
+		return b, b.Ticket, nil
+	}
+	claimed, ticket, err := h.blocks.ClaimForBox(context.Background(), boxID, writer)
+	if err != nil {
+		return blockstore.Block{}, "", err
+	}
+	return claimed, ticket, nil
 }
 
 // Sleep tells a machine to put a box to sleep.
@@ -639,6 +709,9 @@ func (h *NodeHub) serve(conn *websocket.Conn, nc *nodeConn) {
 			if err := h.store.ReportState(nc.id, msg.BoxID, msg.State, msg.Message); err != nil {
 				h.logf("could not record the state of the box %s: %v", msg.BoxID, err)
 			}
+			if msg.State == api.BoxStateSuspend || msg.State == api.BoxStateError {
+				h.releaseBoxBlock(msg.BoxID)
+			}
 			// A box that just came up has names to register. It is
 			// done on its own: this is the read loop, and the
 			// machine's answer comes back on the same connection.
@@ -702,6 +775,7 @@ func (h *NodeHub) reconcileRunning(nc *nodeConn, reported []string) {
 			h.logf("could not take the box %s back from the machine %s: %v", box.Name, nc.host, err)
 			continue
 		}
+		h.releaseBoxBlock(box.ID)
 		h.logf("the box %s is not on the machine %s any more — it is put to sleep", box.Name, nc.host)
 	}
 

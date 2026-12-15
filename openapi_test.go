@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -111,6 +112,19 @@ var serverRoutes = []string{
 	"DELETE /boxes/{id}/publishes/{id}",
 	"GET /boxes/{id}/events",
 	"GET /boxes/{id}/connections",
+	"GET /blocks",
+	"POST /blocks",
+	"GET /blocks/{id}",
+	"PATCH /blocks/{id}",
+	"DELETE /blocks/{id}",
+	"POST /blocks/{id}/fork",
+	"POST /blocks/{id}/claim",
+	"POST /blocks/{id}/heartbeat",
+	"POST /blocks/{id}/open",
+	"POST /blocks/{id}/stage",
+	"POST /blocks/{id}/commit",
+	"POST /blocks/{id}/release",
+	"POST /blocks/{id}/fail",
 	"GET /nodes/connect",
 }
 
@@ -168,6 +182,12 @@ func TestOpenAPIMatchesTheServer(t *testing.T) {
 	selfID := ""
 	projectID := ""
 	nodeID := ""
+	// Blocks: the rootfs is seeded as a public block so boxes without
+	// --block have a root; the other block is exercised by the calls.
+	rootfsBlockID := ""
+	dataBlockID := ""
+	forkBlockID := ""
+	blockTicket := ""
 
 	ops := []op{
 		{
@@ -197,6 +217,7 @@ func TestOpenAPIMatchesTheServer(t *testing.T) {
 						t.Fatalf("解析 project 失败: %v\n%s", err, body)
 					}
 					project = &testKey{id: created.ID, key: key}
+					seedOpenAPIRootfs(t, statePath, created.ID)
 				}
 				return status, body
 			},
@@ -231,6 +252,140 @@ func TestOpenAPIMatchesTheServer(t *testing.T) {
 			method: "POST", path: "/projects/{id}/certificates", want: 201,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
 				return request(t, http.MethodPost, base+"/projects/"+projectID+"/certificates", project, nil)
+			},
+		},
+		{
+			method: "POST", path: "/blocks", want: 201,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				status, body := request(t, http.MethodPost, base+"/blocks", project, map[string]string{"name": "rootfs"})
+				if status == http.StatusCreated {
+					var made struct {
+						ID string `json:"id"`
+					}
+					if err := json.Unmarshal(body, &made); err == nil {
+						rootfsBlockID = made.ID
+					}
+				}
+				return status, body
+			},
+		},
+		{
+			method: "PATCH", path: "/blocks/{id}", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				status, body := request(t, http.MethodPatch, base+"/blocks/"+rootfsBlockID, project, map[string]bool{"public": true})
+				if status == http.StatusOK {
+					seedOpenAPIHead(t, statePath, rootfsBlockID)
+				}
+				return status, body
+			},
+		},
+		{
+			method: "POST", path: "/blocks", want: 201,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				status, body := request(t, http.MethodPost, base+"/blocks", project, map[string]string{"name": "data"})
+				if status == http.StatusCreated {
+					var made struct {
+						ID string `json:"id"`
+					}
+					if err := json.Unmarshal(body, &made); err == nil {
+						dataBlockID = made.ID
+					}
+				}
+				return status, body
+			},
+		},
+		{
+			method: "GET", path: "/blocks", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodGet, base+"/blocks", project, nil)
+			},
+		},
+		{
+			method: "GET", path: "/blocks/{id}", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodGet, base+"/blocks/"+dataBlockID, project, nil)
+			},
+		},
+		{
+			method: "POST", path: "/blocks/{id}/fork", want: 201,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				status, body := request(t, http.MethodPost, base+"/blocks/"+dataBlockID+"/fork", project, map[string]string{"name": "forked"})
+				if status == http.StatusCreated {
+					var made struct {
+						ID string `json:"id"`
+					}
+					if err := json.Unmarshal(body, &made); err == nil {
+						forkBlockID = made.ID
+					}
+				}
+				return status, body
+			},
+		},
+		{
+			method: "POST", path: "/blocks/{id}/claim", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				status, body := request(t, http.MethodPost, base+"/blocks/"+dataBlockID+"/claim", project, map[string]string{"writer": "w-test"})
+				if status == http.StatusOK {
+					var lease struct {
+						Ticket string `json:"ticket"`
+					}
+					if err := json.Unmarshal(body, &lease); err == nil {
+						blockTicket = lease.Ticket
+					}
+				}
+				return status, body
+			},
+		},
+		{
+			method: "POST", path: "/blocks/{id}/heartbeat", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodPost, base+"/blocks/"+dataBlockID+"/heartbeat", project, map[string]string{"writer": "w-test", "ticket": blockTicket})
+			},
+		},
+		{
+			method: "POST", path: "/blocks/{id}/open", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodPost, base+"/blocks/"+dataBlockID+"/open", project, map[string]string{"writer": "w-test", "ticket": blockTicket})
+			},
+		},
+		{
+			method: "POST", path: "/blocks/{id}/stage", want: 503,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodPost, base+"/blocks/"+dataBlockID+"/stage", project, map[string]any{
+					"writer": "w-test", "ticket": blockTicket, "objects": []map[string]any{{"key": "blocks/x/p/y.pack", "size": 1}},
+				})
+			},
+		},
+		{
+			method: "POST", path: "/blocks/{id}/commit", want: 503,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodPost, base+"/blocks/"+dataBlockID+"/commit", project, map[string]any{
+					"writer": "w-test", "ticket": blockTicket, "expected_head": "", "manifest_key": "blocks/x/p/y.manifest", "manifest_size": 1, "manifest_sha256": "",
+				})
+			},
+		},
+		{
+			method: "POST", path: "/blocks/{id}/release", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodPost, base+"/blocks/"+dataBlockID+"/release", project, map[string]string{"writer": "w-test", "ticket": blockTicket})
+			},
+		},
+		{
+			method: "POST", path: "/blocks/{id}/fail", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodPost, base+"/blocks/"+dataBlockID+"/fail", project, map[string]string{"writer": "w-test", "ticket": blockTicket})
+			},
+		},
+		{
+			method: "DELETE", path: "/blocks/{id}", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodDelete, base+"/blocks/"+forkBlockID, project, nil)
+			},
+		},
+		{
+			method: "DELETE", path: "/blocks/{id}", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodDelete, base+"/blocks/"+dataBlockID, project, nil)
 			},
 		},
 		{
@@ -585,6 +740,49 @@ func startNode(t *testing.T, base string, project *testKey, fleet, host string) 
 // exist.
 func isNoSuchEndpoint(body []byte) bool {
 	return strings.Contains(string(body), "no such endpoint")
+}
+
+// seedOpenAPIRootfs gives the system project a public rootfs block so
+// boxes created without --block have a root to fork.
+func seedOpenAPIRootfs(t *testing.T, statePath, projectID string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+statePath)
+	if err != nil {
+		t.Fatalf("open state db: %v", err)
+	}
+	defer db.Close()
+	manifest := `{"size":10737418240,"fs":"ext4","extents":[]}`
+	id := "blk_000000000001"
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := db.Exec(`INSERT OR IGNORE INTO blocks
+		(id, name, project_id, size_bytes, fs, public, parent_id, box_id, state,
+		 lineage_id, head_manifest_key, writer_id, ticket, lease_expires_at, created_at)
+		VALUES (?, 'rootfs', ?, 10737418240, 'ext4', 1, NULL, NULL, 'detached', ?, 'seed:rootfs', '', '', NULL, ?)`,
+		id, projectID, id, now); err != nil {
+		t.Fatalf("seed rootfs block: %v", err)
+	}
+	if _, err := db.Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, json, size, sha256, created_at) VALUES ('seed:rootfs', ?, ?, ?, '', ?)`,
+		id, manifest, len(manifest), now); err != nil {
+		t.Fatalf("seed rootfs manifest: %v", err)
+	}
+}
+
+// seedOpenAPIHead marks a block as having a bootable published head.
+func seedOpenAPIHead(t *testing.T, statePath, blockID string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+statePath)
+	if err != nil {
+		t.Fatalf("open state db: %v", err)
+	}
+	defer db.Close()
+	manifest := `{"size":10737418240,"fs":"ext4","extents":[]}`
+	if _, err := db.Exec(`UPDATE blocks SET head_manifest_key = 'seed:' || id WHERE id = ?`, blockID); err != nil {
+		t.Fatalf("seed head: %v", err)
+	}
+	if _, err := db.Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, json, size, sha256, created_at) VALUES ('seed:' || ?, ?, ?, ?, '', ?)`,
+		blockID, blockID, manifest, len(manifest), time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("seed manifest: %v", err)
+	}
 }
 
 // loadSpec reads api/openapi.yaml.

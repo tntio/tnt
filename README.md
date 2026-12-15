@@ -285,6 +285,7 @@ client adds the prefix when it is missing.
 |---|---|
 | `--addr <host:port>` | Listen address (default `127.0.0.1:8080`; port 0 picks a free one) |
 | `--state <path>` | Database to serve (default the platform's database) |
+| `--block-repository <url>` | Object store for block packs and manifests (`s3://bucket` or `http://host:port/bucket`; also `TNT_BLOCK_REPOSITORY`) |
 | `--quiet` | Do not log the requests |
 
 The address is printed when the server is up, so a script can read the port
@@ -356,7 +357,9 @@ tnt project rotate <name>          Replace a project's key. The old key
                                     stops working at once.
 tnt project forget <name>          Forget a project on this machine.
 tnt project delete <name>          Delete a project from the platform.
-tnt box create <box>                Create a sandbox (the platform picks the fleet).
+tnt box create <box> [--block <b>]  Create a sandbox (the platform picks the fleet).
+                                    Without --block the platform forks the
+                                    public rootfs block for it.
 tnt box list                       List the sandboxes you own.
 tnt box delete <box>               Delete a sandbox.
 tnt box start <box>                Start a sandbox by hand.
@@ -374,6 +377,23 @@ tnt box ssh <box> [--stdio] [-- c] Run a command in a box, over SSH. The box
                                     needs no sshd of its own. --forward,
                                     --remote-forward, --agent, --user
                                     and --sftp are there too.
+tnt block create <name> [--size <s>] [--fs ext4|xfs]
+                                    Create a block: a logical disk. Size
+                                    defaults to 10G, filesystem to ext4.
+tnt block fork <name> --from <parent>
+                                    Fork a block from a parent, inheriting
+                                    its filesystem, size and published head.
+tnt block list                     List your blocks and public blocks.
+tnt block show <block>             Show one block.
+tnt block delete <block>           Delete a block (not while bound or attached).
+tnt block public <block>           Make one of the system project's blocks
+                                    public (forkable by every project).
+tnt block mount <block> <dir>      Mount a block at <dir> on Linux as root.
+                                    Runs in the foreground like port-forward;
+                                    Ctrl-C unmounts, publishes the final
+                                    checkpoint and releases the writer.
+tnt block umount <dir>             Ask a foreground mount to unmount and
+                                    finish its final checkpoint.
 tnt fleet create <name>            Create a fleet. --idle-minutes <n> says
                                     how long its boxes may sit idle;
                                     --cpus and --memory-mib say how big
@@ -525,6 +545,71 @@ Forwarding from 127.0.0.1:8080 -> mybox:80
 The port is a port of the box, and the box is the one that connects to it:
 the machine goes into the box's network and connects from there. A service
 that listens only on `127.0.0.1` inside the box is reached this way.
+
+## Blocks
+
+A **block** is a logical disk: an ext4 or xfs filesystem whose bytes live in
+an object store (S3, MinIO, versitygw). Blocks belong to projects; a block
+created by the system project can be made **public** with
+`tnt block public` so other projects can fork it. A public block can only be
+forked, never mounted or bound directly by another project.
+
+A block is either **detached** (nobody is using it) or **attached** (a running
+box has it as its root filesystem, or a Linux machine has it mounted). One
+block has one writer at a time.
+
+**Bindings and mounts are separate.** `tnt box create web --block root` binds
+`root` to the box; without `--block`, the platform forks the system project's
+public `rootfs` block under the box's name and binds that. The block is
+mounted when the box starts, so a block already mounted locally can still be
+bound — the box then fails to start with `is attached` until the local mount
+is gone. When a box sleeps its writer lease is released and the block returns
+to `detached`, while the box keeps its binding. A bound block cannot be
+deleted.
+
+**Data path.** The platform holds the block metadata (in the platform
+database, behind `internal/blockstore`) and the object-store endpoint and
+credentials. Clients and nodes never open the database or hold long-lived S3
+keys: the platform signs short-lived upload/download URLs, and the writer on
+the machine with the disk reads and writes packs straight to the object store.
+Checkpoints publish immutable pack and manifest objects every 10 seconds when
+64 MiB is dirty or after a minute; `tnt block umount`, a box stop and Ctrl-C
+finish a final checkpoint before releasing the writer.
+
+Start the server with a block repository:
+
+```bash
+export AWS_ACCESS_KEY_ID=tntkey
+export AWS_SECRET_ACCESS_KEY=tntsecret
+export AWS_REGION=us-east-1
+tnt server --block-repository http://127.0.0.1:7070/tnt-blocks
+```
+
+The repository can be `s3://bucket` (endpoint from `AWS_ENDPOINT_URL_S3` or
+`AWS_ENDPOINT_URL`), or a path-style `http(s)://host:port/bucket` endpoint.
+`TNT_BLOCK_REPOSITORY` supplies the same value without the flag.
+
+```bash
+$ tnt block create data --size 20G --fs ext4
+Block data created (id=blk_…, size=20G, fs=ext4)
+
+$ tnt block fork webroot --from ubuntu
+Block webroot forked (id=blk_…, parent=blk_…)
+
+$ tnt box create web --block webroot
+Box web created (id=box_…, state=running)
+
+$ sudo tnt block mount data /mnt/data
+Mounted data at /mnt/data
+# from another terminal:
+$ sudo tnt block umount /mnt/data
+Unmounted
+```
+
+Local mounting needs Linux as root with the kernel NBD module and the
+filesystem tools (`mkfs.ext4` / `mkfs.xfs`). The command stays in the
+foreground until Ctrl-C or `tnt block umount`; both unmount, publish the final
+checkpoint and release the writer.
 
 ## Fleets
 
@@ -2355,6 +2440,7 @@ tnt/
 │   └── openapi.yaml         The platform API, written down (OpenAPI 3.0)
 ├── features/
 │   ├── project.feature      Projects: create / list / use / rotate / forget
+│   ├── block.feature        Blocks: create / fork / public / mount / box root
 │   ├── box.feature          box create / list / publish / port-forward
 │   ├── boxfleet.feature     box and the fleet it lives in
 │   ├── cli.feature          Global conventions
@@ -2374,7 +2460,9 @@ tnt/
 ├── openapi_test.go          The spec against the server, both ways
 └── internal/
     ├── api/                 Platform API client (HTTP)
-    ├── cli/                 Command dispatch, project, box, fleet, server, gateway, service
+    ├── blockstore/          Block metadata (SQLite behind Metadata) + S3 signing/object client
+    ├── blockwriter/         Block writer: sparse layer, checkpoints, Linux NBD mount
+    ├── cli/                 Command dispatch, project, box, block, fleet, server, gateway, service
     ├── project/             Local projects: the config file and the keys
     ├── sign/                The signature scheme: Ed25519 over the request
     ├── gateway/             TLS dialer with SNI, client certificate, wire framing
@@ -2385,7 +2473,7 @@ tnt/
     ├── pki/                 The certificate authority: client and server certificates
     ├── platform/            The platform: API server + gateway
     ├── service/             Long-running daemons: unit files, pid files, logs
-    └── store/               The platform's storage (the SQLite database and its migrations)
+    └── store/               The platform's storage (SQLite database and migrations, including block metadata)
 ```
 
 ### How the feature files are split

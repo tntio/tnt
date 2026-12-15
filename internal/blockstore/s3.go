@@ -1,0 +1,388 @@
+package blockstore
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"sort"
+	"strings"
+	"time"
+)
+
+// ObjectStore is the object-store side of blocks.
+//
+// The platform is the only holder of long-lived credentials: it signs
+// short-lived URLs for writers and readers, and verifies staged objects
+// itself with HEAD.
+type ObjectStore interface {
+	PresignPut(key string, ttl time.Duration) (string, error)
+	PresignGet(key string, ttl time.Duration) (string, error)
+	Head(ctx context.Context, key string) (int64, error)
+	Get(ctx context.Context, key string) ([]byte, error)
+	Put(ctx context.Context, key string, data []byte) error
+	Delete(ctx context.Context, key string) error
+	List(ctx context.Context, prefix string) ([]string, error)
+}
+
+// S3 is a path-style S3 / MinIO / versitygw object store.
+type S3 struct {
+	Endpoint  string
+	Bucket    string
+	Region    string
+	AccessKey string
+	SecretKey string
+	HTTP      *http.Client
+	Now       func() time.Time
+}
+
+// RepositoryConfig is what the server needs to reach the block store.
+type RepositoryConfig struct {
+	Endpoint  string
+	Bucket    string
+	Region    string
+	AccessKey string
+	SecretKey string
+}
+
+// ParseRepository parses --block-repository / TNT_BLOCK_REPOSITORY.
+//
+// Accepted shapes:
+//
+//	s3://bucket                     endpoint and credentials from the env
+//	http://host:port/bucket         path-style endpoint and bucket
+//	https://host/bucket
+//
+// Credentials come from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, the
+// region from AWS_REGION (default us-east-1), and the endpoint for
+// s3:// from AWS_ENDPOINT_URL_S3 or AWS_ENDPOINT_URL.
+func ParseRepository(raw string) (RepositoryConfig, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return RepositoryConfig{}, fmt.Errorf("the block repository is empty")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return RepositoryConfig{}, fmt.Errorf("the block repository %q is not a URL: %w", raw, err)
+	}
+	cfg := RepositoryConfig{
+		Region:    strings.TrimSpace(os.Getenv("AWS_REGION")),
+		AccessKey: strings.TrimSpace(os.Getenv("AWS_ACCESS_KEY_ID")),
+		SecretKey: strings.TrimSpace(os.Getenv("AWS_SECRET_ACCESS_KEY")),
+	}
+	if cfg.Region == "" {
+		cfg.Region = "us-east-1"
+	}
+	if cfg.AccessKey == "" || cfg.SecretKey == "" {
+		return RepositoryConfig{}, fmt.Errorf("the block repository needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY")
+	}
+	switch u.Scheme {
+	case "s3":
+		cfg.Bucket = strings.Trim(strings.TrimPrefix(u.Path, "/"), "/")
+		if u.Host != "" {
+			cfg.Bucket = u.Host
+		}
+		if cfg.Bucket == "" {
+			return RepositoryConfig{}, fmt.Errorf("the block repository %q names no bucket", raw)
+		}
+		cfg.Endpoint = strings.TrimSpace(os.Getenv("AWS_ENDPOINT_URL_S3"))
+		if cfg.Endpoint == "" {
+			cfg.Endpoint = strings.TrimSpace(os.Getenv("AWS_ENDPOINT_URL"))
+		}
+		if cfg.Endpoint == "" {
+			cfg.Endpoint = "https://s3." + cfg.Region + ".amazonaws.com"
+		}
+	case "http", "https":
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) == 0 || parts[len(parts)-1] == "" {
+			return RepositoryConfig{}, fmt.Errorf("the block repository %q names no bucket", raw)
+		}
+		cfg.Bucket = parts[len(parts)-1]
+		u.Path = strings.TrimSuffix(u.Path, "/"+cfg.Bucket)
+		u.RawQuery = ""
+		u.Fragment = ""
+		cfg.Endpoint = strings.TrimRight(u.String(), "/")
+	default:
+		return RepositoryConfig{}, fmt.Errorf("the block repository %q is not s3://bucket or an http endpoint", raw)
+	}
+	return cfg, nil
+}
+
+// NewS3 opens an S3 object store from a parsed repository.
+func NewS3(cfg RepositoryConfig) *S3 {
+	return &S3{
+		Endpoint:  strings.TrimRight(cfg.Endpoint, "/"),
+		Bucket:    cfg.Bucket,
+		Region:    cfg.Region,
+		AccessKey: cfg.AccessKey,
+		SecretKey: cfg.SecretKey,
+		HTTP:      &http.Client{Timeout: 60 * time.Second},
+		Now:       time.Now,
+	}
+}
+
+func (s *S3) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *S3) objectURL(key string) (string, string, string) {
+	segs := strings.Split(key, "/")
+	for i := range segs {
+		segs[i] = url.PathEscape(segs[i])
+	}
+	escapedKey := strings.Join(segs, "/")
+	base := strings.TrimRight(s.Endpoint, "/")
+	path := "/" + url.PathEscape(s.Bucket) + "/" + escapedKey
+	if key == "" {
+		path = "/" + url.PathEscape(s.Bucket)
+	}
+	rawURL := base + path
+	u, err := url.Parse(rawURL)
+	host := ""
+	if err == nil {
+		host = u.Host
+	}
+	return rawURL, path, host
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func hmacSHA256(key []byte, data string) []byte {
+	h := hmac.New(sha256.New, key)
+	h.Write([]byte(data))
+	return h.Sum(nil)
+}
+
+func (s *S3) signingKey(day string) []byte {
+	kDate := hmacSHA256([]byte("AWS4"+s.SecretKey), day)
+	kRegion := hmacSHA256(kDate, s.Region)
+	kService := hmacSHA256(kRegion, "s3")
+	return hmacSHA256(kService, "aws4_request")
+}
+
+// PresignGet returns a short-lived GET URL for an object.
+func (s *S3) PresignGet(key string, ttl time.Duration) (string, error) {
+	return s.presign(http.MethodGet, key, ttl)
+}
+
+// PresignPut returns a short-lived PUT URL for an object.
+func (s *S3) PresignPut(key string, ttl time.Duration) (string, error) {
+	return s.presign(http.MethodPut, key, ttl)
+}
+
+func (s *S3) presign(method, key string, ttl time.Duration) (string, error) {
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+	now := s.now()
+	amzDate := now.Format("20060102T150405Z")
+	day := now.Format("20060102")
+	_, path, host := s.objectURL(key)
+	scope := fmt.Sprintf("%s/%s/s3/aws4_request", day, s.Region)
+	params := url.Values{}
+	params.Set("X-Amz-Algorithm", "AWS4-HMAC-SHA256")
+	params.Set("X-Amz-Credential", s.AccessKey+"/"+scope)
+	params.Set("X-Amz-Date", amzDate)
+	params.Set("X-Amz-Expires", fmt.Sprintf("%d", int(ttl.Seconds())))
+	params.Set("X-Amz-SignedHeaders", "host")
+	canonicalQuery := canonicalQuery(params)
+	canonicalRequest := strings.Join([]string{
+		method,
+		path,
+		canonicalQuery,
+		"host:" + host + "\n",
+		"host",
+		"UNSIGNED-PAYLOAD",
+	}, "\n")
+	stringToSign := strings.Join([]string{
+		"AWS4-HMAC-SHA256",
+		amzDate,
+		scope,
+		sha256Hex([]byte(canonicalRequest)),
+	}, "\n")
+	sig := hex.EncodeToString(hmacSHA256(s.signingKey(day), stringToSign))
+	base := strings.TrimRight(s.Endpoint, "/")
+	return base + path + "?" + canonicalQuery + "&X-Amz-Signature=" + sig, nil
+}
+
+func canonicalQuery(values url.Values) string {
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		vals := append([]string(nil), values[k]...)
+		sort.Strings(vals)
+		for _, v := range vals {
+			parts = append(parts, awsEscape(k)+"="+awsEscape(v))
+		}
+	}
+	return strings.Join(parts, "&")
+}
+
+func awsEscape(s string) string {
+	escaped := url.QueryEscape(s)
+	escaped = strings.ReplaceAll(escaped, "+", "%20")
+	escaped = strings.ReplaceAll(escaped, "%7E", "~")
+	return escaped
+}
+
+func (s *S3) request(ctx context.Context, method, key string, query url.Values, body []byte, headers map[string]string) (*http.Response, error) {
+	rawURL, path, host := s.objectURL(key)
+	if len(query) > 0 {
+		rawURL += "?" + canonicalQuery(query)
+	}
+	now := s.now()
+	amzDate := now.Format("20060102T150405Z")
+	day := now.Format("20060102")
+	payloadHash := sha256Hex(body)
+	if method == http.MethodGet || method == http.MethodHead || method == http.MethodDelete {
+		if body == nil {
+			payloadHash = sha256Hex(nil)
+		}
+	}
+	canonicalHeaders := "host:" + host + "\n" +
+		"x-amz-content-sha256:" + payloadHash + "\n" +
+		"x-amz-date:" + amzDate + "\n"
+	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
+	canonicalQueryStr := ""
+	if len(query) > 0 {
+		canonicalQueryStr = canonicalQuery(query)
+	}
+	canonicalRequest := strings.Join([]string{
+		method, path, canonicalQueryStr, canonicalHeaders, signedHeaders, payloadHash,
+	}, "\n")
+	scope := fmt.Sprintf("%s/%s/s3/aws4_request", day, s.Region)
+	stringToSign := strings.Join([]string{
+		"AWS4-HMAC-SHA256", amzDate, scope, sha256Hex([]byte(canonicalRequest)),
+	}, "\n")
+	sig := hex.EncodeToString(hmacSHA256(s.signingKey(day), stringToSign))
+	auth := fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
+		s.AccessKey, scope, signedHeaders, sig)
+
+	var rdr io.Reader
+	if body != nil {
+		rdr = strings.NewReader(string(body))
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, rdr)
+	if err != nil {
+		return nil, err
+	}
+	req.Host = host
+	req.Header.Set("x-amz-content-sha256", payloadHash)
+	req.Header.Set("x-amz-date", amzDate)
+	req.Header.Set("Authorization", auth)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	client := s.HTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	return client.Do(req)
+}
+
+func s3Error(resp *http.Response, body []byte) error {
+	return fmt.Errorf("object store returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+}
+
+// Head asks the size of an object.
+func (s *S3) Head(ctx context.Context, key string) (int64, error) {
+	resp, err := s.request(ctx, http.MethodHead, key, nil, nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return 0, s3Error(resp, body)
+	}
+	return resp.ContentLength, nil
+}
+
+// Get reads an object.
+func (s *S3) Get(ctx context.Context, key string) ([]byte, error) {
+	resp, err := s.request(ctx, http.MethodGet, key, nil, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, s3Error(resp, body)
+	}
+	return io.ReadAll(resp.Body)
+}
+
+// Put writes an object with the server's own credentials (tests and GC).
+func (s *S3) Put(ctx context.Context, key string, data []byte) error {
+	resp, err := s.request(ctx, http.MethodPut, key, nil, data, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return s3Error(resp, body)
+	}
+	return nil
+}
+
+// Delete removes an object.
+func (s *S3) Delete(ctx context.Context, key string) error {
+	resp, err := s.request(ctx, http.MethodDelete, key, nil, nil, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return s3Error(resp, body)
+	}
+	return nil
+}
+
+// List lists object keys under a prefix.
+func (s *S3) List(ctx context.Context, prefix string) ([]string, error) {
+	q := url.Values{}
+	q.Set("list-type", "2")
+	if prefix != "" {
+		q.Set("prefix", prefix)
+	}
+	resp, err := s.request(ctx, http.MethodGet, "", q, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, s3Error(resp, body)
+	}
+	var out struct {
+		Contents []struct {
+			Key string `xml:"Key"`
+		} `xml:"Contents"`
+	}
+	if err := xml.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(out.Contents))
+	for _, c := range out.Contents {
+		keys = append(keys, c.Key)
+	}
+	return keys, nil
+}

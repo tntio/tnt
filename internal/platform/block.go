@@ -1,0 +1,626 @@
+package platform
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockstore"
+	"gitea.com/tnthub/tnt/internal/node"
+	"gitea.com/tnthub/tnt/internal/store"
+)
+
+const (
+	presignTTL  = 5 * time.Minute
+	maxStaged   = 10000
+	blockPrefix = "blocks/"
+)
+
+// SetBlockRepository configures the object store the platform signs URLs
+// for and verifies staged objects against.
+func (s *Server) SetBlockRepository(raw string) error {
+	cfg, err := blockstore.ParseRepository(raw)
+	if err != nil {
+		return err
+	}
+	s.objects = blockstore.NewS3(cfg)
+	s.repository = raw
+	return nil
+}
+
+func (s *Server) blockView(caller store.Project, b blockstore.Block) api.Block {
+	access := api.BlockAccessOwner
+	if b.ProjectID != caller.ID {
+		access = api.BlockAccessPublic
+	} else if b.Public {
+		access = api.BlockAccessPublic
+	}
+	return api.Block{
+		ID:        b.ID,
+		Name:      b.Name,
+		Size:      api.FormatBlockSize(b.SizeBytes),
+		FS:        b.FS,
+		State:     b.State,
+		Access:    access,
+		Parent:    b.ParentID,
+		Box:       b.BoxName,
+		CreatedAt: b.CreatedAt,
+	}
+}
+
+func (s *Server) routeBlock(w http.ResponseWriter, r *http.Request, rest string) {
+	parts := strings.Split(rest, "/")
+	if len(parts) == 0 || parts[0] == "" {
+		writeError(r, w, http.StatusNotFound, "not_found",
+			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
+		return
+	}
+	id, err := url.PathUnescape(parts[0])
+	if err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "the block id is not valid")
+		return
+	}
+	switch {
+	case len(parts) == 1 && r.Method == http.MethodGet:
+		s.getBlock(w, r, id)
+	case len(parts) == 1 && r.Method == http.MethodPatch:
+		s.patchBlock(w, r, id)
+	case len(parts) == 1 && r.Method == http.MethodDelete:
+		s.deleteBlock(w, r, id)
+	case len(parts) == 2 && parts[1] == "fork" && r.Method == http.MethodPost:
+		s.forkBlock(w, r, id)
+	case len(parts) == 2 && parts[1] == "claim" && r.Method == http.MethodPost:
+		s.claimBlock(w, r, id)
+	case len(parts) == 2 && parts[1] == "heartbeat" && r.Method == http.MethodPost:
+		s.heartbeatBlock(w, r, id)
+	case len(parts) == 2 && parts[1] == "open" && r.Method == http.MethodPost:
+		s.openBlock(w, r, id)
+	case len(parts) == 2 && parts[1] == "stage" && r.Method == http.MethodPost:
+		s.stageBlock(w, r, id)
+	case len(parts) == 2 && parts[1] == "commit" && r.Method == http.MethodPost:
+		s.commitBlock(w, r, id)
+	case len(parts) == 2 && parts[1] == "release" && r.Method == http.MethodPost:
+		s.releaseBlock(w, r, id)
+	case len(parts) == 2 && parts[1] == "fail" && r.Method == http.MethodPost:
+		s.failBlock(w, r, id)
+	default:
+		writeError(r, w, http.StatusNotFound, "not_found",
+			fmt.Sprintf("no such endpoint: %s %s", r.Method, r.URL.Path))
+	}
+}
+
+func (s *Server) listBlocks(w http.ResponseWriter, r *http.Request) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	blocks, err := s.blocks.ListVisible(r.Context(), project.ID)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	out := make([]api.Block, 0, len(blocks))
+	for _, b := range blocks {
+		out = append(out, s.blockView(project, b))
+	}
+	api.SortBlocks(out)
+	writeJSON(w, http.StatusOK, map[string]any{"blocks": out})
+}
+
+func (s *Server) createBlock(w http.ResponseWriter, r *http.Request) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	var req api.BlockCreateRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "the block name is required")
+		return
+	}
+	size := api.DefaultBlockSize
+	if strings.TrimSpace(req.Size) != "" {
+		parsed, err := api.ParseBlockSize(req.Size)
+		if err != nil {
+			writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+			return
+		}
+		size = parsed
+	}
+	fs := strings.TrimSpace(req.FS)
+	if fs == "" {
+		fs = api.BlockFSExt4
+	}
+	if !api.ValidBlockFS(fs) {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, fmt.Sprintf("unsupported filesystem %q", fs))
+		return
+	}
+	b, err := s.blocks.Create(r.Context(), project.ID, req.Name, size, fs)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, s.blockView(project, b))
+}
+
+func (s *Server) getBlock(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	b, err := s.blocks.Get(r.Context(), id)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	if b.ProjectID != project.ID && !b.Public {
+		writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("block %q does not exist", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, s.blockView(project, b))
+}
+
+func (s *Server) deleteBlock(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	if err := s.blocks.Delete(r.Context(), project.ID, project.System, id); err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+func (s *Server) patchBlock(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	var body struct {
+		Public *bool `json:"public"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+	if body.Public == nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "the request names no block property to change")
+		return
+	}
+	b, err := s.blocks.SetPublic(r.Context(), project.ID, project.System, id, *body.Public)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.blockView(project, b))
+}
+
+func (s *Server) forkBlock(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(body.Name) == "" {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "the block name is required")
+		return
+	}
+	b, err := s.blocks.Fork(r.Context(), project.ID, id, body.Name)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, s.blockView(project, b))
+}
+
+func (s *Server) claimBlock(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	var body struct {
+		Writer string `json:"writer"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+	lease, err := s.blocks.Claim(r.Context(), project.ID, id, body.Writer)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, lease)
+}
+
+// writerBlock loads the block and checks that the caller may speak for
+// this writer.
+func (s *Server) writerBlock(r *http.Request, project store.Project, id, writer, ticket string) (blockstore.Block, *api.Fault) {
+	b, err := s.blocks.Get(r.Context(), id)
+	if err != nil {
+		f, ok := api.AsFault(err)
+		if !ok {
+			return blockstore.Block{}, api.NewFault(500, "internal_error", "%v", err)
+		}
+		return blockstore.Block{}, f
+	}
+	if strings.HasPrefix(writer, "box:") {
+		boxID := strings.TrimPrefix(writer, "box:")
+		if b.BoxID != boxID {
+			return blockstore.Block{}, api.NewFault(403, api.CodeBlockWriter,
+				"the writer does not hold the block %q", b.Name)
+		}
+		if !project.System {
+			box, found := s.store.BoxByID(boxID)
+			if !found || box.Project != project.ID {
+				return blockstore.Block{}, api.NewFault(403, api.CodeBlockWriter,
+					"the writer does not hold the block %q", b.Name)
+			}
+		}
+		return b, nil
+	}
+	if b.ProjectID != project.ID {
+		if b.Public {
+			return blockstore.Block{}, api.NewFault(403, api.CodeBlockPublic,
+				"public block %q can only be forked", b.Name)
+		}
+		return blockstore.Block{}, api.NewFault(404, api.CodeBlockNotFound, "block %q does not exist", id)
+	}
+	return b, nil
+}
+
+func (s *Server) heartbeatBlock(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	var req api.BlockWriterRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket); fault != nil {
+		writeError(r, w, fault.Status, fault.Code, fault.Message)
+		return
+	}
+	hb, err := s.blocks.Heartbeat(r.Context(), id, req.Writer, req.Ticket)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, hb)
+}
+
+func (s *Server) openBlock(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	var req api.BlockWriterRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket); fault != nil {
+		writeError(r, w, fault.Status, fault.Code, fault.Message)
+		return
+	}
+	open, err := s.blocks.Open(r.Context(), id, req.Writer, req.Ticket)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	out := api.BlockOpen{BlockLease: open.Lease}
+	if open.Manifest != nil {
+		if s.objects == nil {
+			writeError(r, w, http.StatusServiceUnavailable, api.CodeBlockRepository,
+				"the block repository is not configured")
+			return
+		}
+		mURL, err := s.objects.PresignGet(open.Lease.Head, presignTTL)
+		if err != nil {
+			writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+			return
+		}
+		out.Manifest = open.Manifest
+		out.ManifestURL = mURL
+		for _, o := range open.Objects {
+			u, err := s.objects.PresignGet(o.Key, presignTTL)
+			if err != nil {
+				writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+				return
+			}
+			o.URL = u
+			out.Objects = append(out.Objects, o)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) stageBlock(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	if s.objects == nil {
+		writeError(r, w, http.StatusServiceUnavailable, api.CodeBlockRepository,
+			"the block repository is not configured")
+		return
+	}
+	var req api.BlockStageRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+	if len(req.Objects) > maxStaged {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, "too many objects staged at once")
+		return
+	}
+	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket); fault != nil {
+		writeError(r, w, fault.Status, fault.Code, fault.Message)
+		return
+	}
+	staged, err := s.blocks.Stage(r.Context(), id, req.Writer, req.Ticket, req.Objects)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	out := api.BlockStage{Uploads: make([]api.BlockUpload, 0, len(staged))}
+	for _, o := range staged {
+		u, err := s.objects.PresignPut(o.Key, presignTTL)
+		if err != nil {
+			writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+			return
+		}
+		out.Uploads = append(out.Uploads, api.BlockUpload{Key: o.Key, URL: u})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) commitBlock(w http.ResponseWriter, r *http.Request, id string) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	if s.objects == nil {
+		writeError(r, w, http.StatusServiceUnavailable, api.CodeBlockRepository,
+			"the block repository is not configured")
+		return
+	}
+	var req api.BlockCommitRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket); fault != nil {
+		writeError(r, w, fault.Status, fault.Code, fault.Message)
+		return
+	}
+	staged, err := s.blocks.Staged(r.Context(), id, req.Ticket)
+	if err != nil {
+		writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	byKey := map[string]blockstore.StagedObject{}
+	for _, o := range staged {
+		byKey[o.Key] = o
+	}
+	manifestStaged, ok := byKey[req.ManifestKey]
+	if !ok || manifestStaged.Kind != "manifest" {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest,
+			fmt.Sprintf("the manifest %q was not staged", req.ManifestKey))
+		return
+	}
+	if manifestStaged.Size != req.ManifestSize {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest,
+			"the manifest size does not match what was staged")
+		return
+	}
+	if manifestStaged.SHA256 != "" && req.ManifestSHA256 != "" && manifestStaged.SHA256 != req.ManifestSHA256 {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest,
+			"the manifest checksum does not match what was staged")
+		return
+	}
+	for _, o := range staged {
+		size, err := s.objects.Head(r.Context(), o.Key)
+		if err != nil {
+			writeError(r, w, http.StatusBadGateway, "object_store_error",
+				fmt.Sprintf("could not verify staged object %q: %v", o.Key, err))
+			return
+		}
+		if size != o.Size {
+			writeError(r, w, http.StatusBadGateway, "object_store_error",
+				fmt.Sprintf("staged object %q has size %d, expected %d", o.Key, size, o.Size))
+			return
+		}
+	}
+	manifestJSON, err := s.objects.Get(r.Context(), req.ManifestKey)
+	if err != nil {
+		writeError(r, w, http.StatusBadGateway, "object_store_error",
+			fmt.Sprintf("could not read the manifest: %v", err))
+		return
+	}
+	if int64(len(manifestJSON)) != req.ManifestSize {
+		writeError(r, w, http.StatusBadGateway, "object_store_error",
+			fmt.Sprintf("the manifest has size %d, expected %d", len(manifestJSON), req.ManifestSize))
+		return
+	}
+	if req.ManifestSHA256 != "" {
+		// The checksum is verified again in the writer; the platform
+		// checks the bytes it stores match what was claimed.
+		if got := sha256HexBytes(manifestJSON); got != req.ManifestSHA256 {
+			writeError(r, w, http.StatusBadGateway, "object_store_error",
+				"the manifest checksum does not match")
+			return
+		}
+	}
+	lease, err := s.blocks.Commit(r.Context(), id, req.Writer, req.Ticket,
+		req.ExpectedHead, req.ManifestKey, req.ManifestSize, req.ManifestSHA256,
+		manifestJSON, staged)
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, lease)
+}
+
+func (s *Server) releaseBlock(w http.ResponseWriter, r *http.Request, id string) {
+	s.clearBlockLease(w, r, id, false)
+}
+
+func (s *Server) failBlock(w http.ResponseWriter, r *http.Request, id string) {
+	s.clearBlockLease(w, r, id, true)
+}
+
+func (s *Server) clearBlockLease(w http.ResponseWriter, r *http.Request, id string, fail bool) {
+	project, ok := s.requireProject(w, r)
+	if !ok {
+		return
+	}
+	noteProject(r, project)
+	var req api.BlockWriterRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		return
+	}
+	if _, fault := s.writerBlock(r, project, id, req.Writer, req.Ticket); fault != nil {
+		writeError(r, w, fault.Status, fault.Code, fault.Message)
+		return
+	}
+	var err error
+	if fail {
+		err = s.blocks.Fail(r.Context(), id, req.Writer, req.Ticket)
+	} else {
+		err = s.blocks.Release(r.Context(), id, req.Writer, req.Ticket)
+	}
+	if err != nil {
+		writeFault(r, w, err)
+		return
+	}
+	if fail {
+		writeJSON(w, http.StatusOK, map[string]any{"failed": true})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"released": true})
+}
+
+func sha256HexBytes(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// claimBlockForBox claims the root block bound to a box, if any.
+func (s *Server) claimBlockForBox(boxID string) (blockstore.Block, string, error) {
+	return s.blocks.ClaimForBox(context.Background(), boxID, boxWriter(boxID))
+}
+
+func boxWriter(boxID string) string { return "box:" + boxID }
+
+func blockStartMessage(b blockstore.Block, ticket string) *node.BlockStart {
+	if b.ID == "" {
+		return nil
+	}
+	return &node.BlockStart{
+		ID:     b.ID,
+		Name:   b.Name,
+		FS:     b.FS,
+		Size:   b.SizeBytes,
+		Empty:  b.HeadManifestKey == "",
+		Writer: boxWriter(b.BoxID),
+		Ticket: ticket,
+	}
+}
+
+// releaseBoxBlock releases a lease held by a box writer.
+func (s *Server) releaseBoxBlock(boxID string) {
+	if s.blocks != nil {
+		_ = s.blocks.ReleaseBox(context.Background(), boxID)
+	}
+}
+
+// blockSweeperTick is how often expired leases are looked at.
+const blockSweeperTick = 5 * time.Second
+
+func (s *Server) runBlockSweeper(ctx context.Context) {
+	ticker := time.NewTicker(blockSweeperTick)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.sweepBlocks(ctx)
+		}
+	}
+}
+
+func (s *Server) sweepBlocks(ctx context.Context) {
+	if s.blocks == nil {
+		return
+	}
+	expired, err := s.blocks.SweepExpired(ctx, time.Now())
+	if err != nil {
+		s.hub.logf("could not sweep expired block leases: %v", err)
+		return
+	}
+	if expired > 0 {
+		s.hub.logf("released %d expired block lease(s)", expired)
+	}
+	if s.objects == nil {
+		return
+	}
+	live, err := s.blocks.LiveObjectKeys(ctx)
+	if err != nil {
+		s.hub.logf("could not collect live block objects: %v", err)
+		return
+	}
+	keys, err := s.objects.List(ctx, blockPrefix)
+	if err != nil {
+		return
+	}
+	for _, key := range keys {
+		if live[key] {
+			continue
+		}
+		if err := s.objects.Delete(ctx, key); err != nil {
+			s.hub.logf("could not delete unreferenced block object %s: %v", key, err)
+		}
+	}
+}
+
+// decodeOptional is io.ReadAll with a sanity cap for handlers that need
+// raw bytes.
+func decodeOptional(r *http.Request) ([]byte, error) {
+	return io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+}
+
+var _ = json.Valid

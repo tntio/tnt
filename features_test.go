@@ -421,6 +421,9 @@ const (
 // stateKey is the key the scenario state lives under.
 type stateKey struct{}
 
+// featureKey is the feature file a scenario came from.
+type featureKey struct{}
+
 // platformDB opens the platform's database.
 //
 // The scenarios are the system project: they put a machine into a fleet,
@@ -475,6 +478,84 @@ func currentProjectName(st *scenarioState) string {
 		return ""
 	}
 	return name
+}
+
+// blockFeature says whether the scenario is from block.feature.
+func (st *scenarioState) blockFeature() bool {
+	return strings.HasSuffix(st.feature, "block.feature")
+}
+
+// projectSystem reports whether a project is marked as a system project.
+func projectSystem(st *scenarioState, name string) bool {
+	db, err := platformDB(st.statePath)
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	var system int
+	if err := db.QueryRow(`SELECT system FROM projects WHERE name = ? ORDER BY created_at LIMIT 1`, name).Scan(&system); err != nil {
+		return false
+	}
+	return system != 0
+}
+
+// setProjectSystem changes a project's system flag.
+func setProjectSystem(st *scenarioState, name string, system bool) error {
+	db, err := platformDB(st.statePath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	value := 0
+	if system {
+		value = 1
+	}
+	_, err = db.Exec(`UPDATE projects SET system = ? WHERE name = ?`, value, name)
+	return err
+}
+
+// seedRootfsBlock gives a project a public rootfs block with a published
+// bootable head, so boxes created without --block have a root to fork.
+func seedRootfsBlock(st *scenarioState, projectID string) error {
+	db, err := platformDB(st.statePath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM blocks WHERE public = 1 AND name = 'rootfs'`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	manifest := `{"size":10737418240,"fs":"ext4","extents":[]}`
+	id := "blk_000000000001"
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := db.Exec(`INSERT INTO blocks
+		(id, name, project_id, size_bytes, fs, public, parent_id, box_id, state,
+		 lineage_id, head_manifest_key, writer_id, ticket, lease_expires_at, created_at)
+		VALUES (?, 'rootfs', ?, 10737418240, 'ext4', 1, NULL, NULL, 'detached', ?, 'seed:rootfs', '', '', NULL, ?)`,
+		id, projectID, id, now); err != nil {
+		return fmt.Errorf("seed rootfs block: %v", err)
+	}
+	if _, err := db.Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, json, size, sha256, created_at) VALUES ('seed:rootfs', ?, ?, ?, '', ?)`,
+		id, manifest, len(manifest), now); err != nil {
+		return fmt.Errorf("seed rootfs manifest: %v", err)
+	}
+	return nil
+}
+
+// ensureHelperSystem makes the helper system project block scenarios use
+// to publish public blocks and run machines.
+func ensureHelperSystem(ctx context.Context, st *scenarioState, t *testing.T, gw *fakeGateway, gwTLS *tls.Config) error {
+	if err := ensureLocalProject(ctx, st, t, "system", gw, gwTLS); err != nil {
+		return err
+	}
+	if err := scenarioStore(st).Use(mainProject); err != nil {
+		return err
+	}
+	return makeSystem(st, "system")
 }
 
 // scenarioStore is the local project store of a scenario.
@@ -596,6 +677,7 @@ func substituteNoted(st *scenarioState, cmd string) string {
 		"记下的沙箱 id", st.notedBoxID,
 		"记下的机群 id", st.notedFleetID,
 		"记下的 project id", st.notedProjectID,
+		"记下的块 id", st.notedBlockID,
 	).Replace(cmd)
 }
 
@@ -653,8 +735,12 @@ func ensureFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fake
 	if acting == "" {
 		acting = currentProjectName(st)
 	}
+	wasSystem := projectSystem(st, acting)
 	if err := makeSystem(st, acting); err != nil {
 		return "", err
+	}
+	if st.blockFeature() && !wasSystem {
+		defer setProjectSystem(st, acting, false)
 	}
 
 	// What does the account already have?
@@ -711,8 +797,13 @@ func ensureFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fake
 func ensureNamedFleet(ctx context.Context, st *scenarioState, apiURL string, gw *fakeGateway, gwTLS *tls.Config, name string) error {
 	// Creating a fleet is the system project's act, so the account
 	// acting here is appointed one.
-	if err := makeSystem(st, currentProjectName(st)); err != nil {
+	acting := currentProjectName(st)
+	wasSystem := projectSystem(st, acting)
+	if err := makeSystem(st, acting); err != nil {
 		return err
+	}
+	if st.blockFeature() && !wasSystem {
+		defer setProjectSystem(st, acting, false)
 	}
 
 	// Does the fleet exist already?
@@ -979,6 +1070,12 @@ type scenarioState struct {
 	notedBoxID     string
 	notedFleetID   string
 	notedProjectID string
+	notedBlockID   string
+	// feature is the feature file the scenario came from. Block scenarios
+	// treat the main project as an ordinary project unless the scenario
+	// says otherwise, and publish public blocks from a helper system
+	// project.
+	feature string
 	// endpoint is the platform API the CLI talks to. It is the real
 	// platform server the scenario started, unless the scenario asked
 	// for the fake one.
@@ -1054,9 +1151,11 @@ func ensureState(ctx context.Context, t *testing.T) (context.Context, *scenarioS
 		return ctx, st
 	}
 	dir := t.TempDir()
+	feature, _ := ctx.Value(featureKey{}).(string)
 	st := &scenarioState{
 		credDir:   dir,
 		statePath: filepath.Join(dir, "state.db"),
+		feature:   feature,
 	}
 
 	srv := platform.NewLocalServer(st.statePath)
@@ -1108,6 +1207,15 @@ func (st *scenarioState) clearOutput() {
 
 // ---------------------------------------------------------------- 测试入口
 
+// featureTags is the godog tag filter. @linux-root scenarios need a Linux
+// machine with root and are excluded unless TNT_TAG names them.
+func featureTags() string {
+	if tag := strings.TrimSpace(os.Getenv("TNT_TAG")); tag != "" {
+		return tag
+	}
+	return "~@linux-root"
+}
+
 func TestFeatures(t *testing.T) {
 	gw, gwTLS := startFakeGateway(t)
 
@@ -1129,8 +1237,9 @@ func TestFeatures(t *testing.T) {
 			TestingT: t,
 			// 有 undefined / pending 步骤就失败 —— 否则漏写步骤实现时测试照样全绿
 			Strict: true,
-			// 调试用：TNT_TAG 只跑带这个标签的场景
-			Tags: os.Getenv("TNT_TAG"),
+			// 调试用：TNT_TAG 只跑带这个标签的场景。@linux-root 场景默认
+			// 跳过：它们需要一台有 root 的 Linux 机器。
+			Tags: featureTags(),
 		},
 	}
 
@@ -1143,6 +1252,9 @@ func TestFeatures(t *testing.T) {
 
 func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGateway, gwTLS *tls.Config) func(*godog.ScenarioContext) {
 	return func(sc *godog.ScenarioContext) {
+		sc.Before(func(ctx context.Context, scenario *godog.Scenario) (context.Context, error) {
+			return context.WithValue(ctx, featureKey{}, scenario.Uri), nil
+		})
 		// 场景之间不共享环境变量 —— 一个场景设的 TNT_TOKEN 不该漏到下一个。
 		// 假 API 也一样：上个场景让它答 404，下个场景不该继承。
 		sc.AfterScenario(func(*godog.Scenario, error) {
@@ -1164,6 +1276,24 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			// command line makes the key, registers the public half and
 			// keeps the private one here.
 			if err := createProject(ctx, st, t, mainProject, gw, gwTLS); err != nil {
+				return ctx, err
+			}
+			db, err := platformDB(st.statePath)
+			if err != nil {
+				return ctx, err
+			}
+			id, err := projectID(db, mainProject)
+			db.Close()
+			if err != nil {
+				return ctx, err
+			}
+			if st.blockFeature() {
+				// The block scenarios treat main as an ordinary project
+				// unless the scenario marks it as the system project.
+				if err := setProjectSystem(st, mainProject, false); err != nil {
+					return ctx, err
+				}
+			} else if err := seedRootfsBlock(st, id); err != nil {
 				return ctx, err
 			}
 			return ctx, nil
@@ -1320,7 +1450,14 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 		sc.Step(`^我启动 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			return startBackground(ctx, st, cmd, apiURL, gw, gwTLS, "")
+			project := ""
+			if st.blockFeature() && strings.Contains(cmd, "fleet node") {
+				if err := ensureHelperSystem(ctx, st, t, gw, gwTLS); err != nil {
+					return ctx, err
+				}
+				project = "system"
+			}
+			return startBackground(ctx, st, cmd, apiURL, gw, gwTLS, project)
 		})
 
 		// 跟「我启动」一样在后台跑一个不会自己退出的命令，但说的是另一个
@@ -2849,6 +2986,13 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 		sc.Step(`^我把机器接入机群 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			// The output would pollute the assertions that follow.
+			if st.blockFeature() {
+				if err := ensureHelperSystem(ctx, st, t, gw, gwTLS); err != nil {
+					return ctx, err
+				}
+				runCLIWithProject(ctx, st, "tnt fleet connect --fleet "+name, apiURL, gw, gwTLS, true, true, "system")
+				return ctx, nil
+			}
 			st.mu.Lock()
 			st.discard = true
 			st.mu.Unlock()
@@ -2913,6 +3057,78 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, fmt.Errorf("the box %q is %q, want %q", name, last, want)
 		})
 
+		sc.Step(`^系统 project 发布了公开块 (.*)$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			acting := currentProjectName(st)
+			if projectSystem(st, acting) {
+				// The acting project is already a system project: it
+				// publishes the block itself.
+				runCLIWithProject(ctx, st, "tnt block create "+name, apiURL, gw, gwTLS, true, true, "")
+				runCLIWithProject(ctx, st, "tnt block public "+name, apiURL, gw, gwTLS, true, true, "")
+				return ctx, nil
+			}
+			if err := ensureHelperSystem(ctx, st, t, gw, gwTLS); err != nil {
+				return ctx, err
+			}
+			runCLIWithProject(ctx, st, "tnt block create "+name, apiURL, gw, gwTLS, true, true, "system")
+			runCLIWithProject(ctx, st, "tnt block public "+name, apiURL, gw, gwTLS, true, true, "system")
+			return ctx, nil
+		})
+
+		sc.Step(`^我记下块 (.*) 的 id$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			db, err := platformDB(st.statePath)
+			if err != nil {
+				return ctx, err
+			}
+			defer db.Close()
+			var id string
+			if err := db.QueryRow(`SELECT id FROM blocks WHERE name = ? ORDER BY created_at DESC LIMIT 1`, name).Scan(&id); err != nil {
+				return ctx, fmt.Errorf("there is no block named %s", name)
+			}
+			st.mu.Lock()
+			st.notedBlockID = id
+			st.mu.Unlock()
+			return ctx, nil
+		})
+
+		sc.Step(`^块 (.*) 的状态应该是 (.*)$`, func(ctx context.Context, name, want string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			deadline := time.Now().Add(3 * time.Second)
+			var last string
+			for time.Now().Before(deadline) {
+				last = blockState(st, name)
+				if last == want {
+					return ctx, nil
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			return ctx, fmt.Errorf("the block %q is %q, want %q", name, last, want)
+		})
+
+		sc.Step(`^沙箱 (.*) 不存在$`, func(ctx context.Context, name string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			db, err := platformDB(st.statePath)
+			if err != nil {
+				return ctx, err
+			}
+			defer db.Close()
+			var n int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM boxes WHERE name = ?`, name).Scan(&n); err != nil {
+				return ctx, err
+			}
+			if n > 0 {
+				return ctx, fmt.Errorf("box %q exists, want it not to", name)
+			}
+			return ctx, nil
+		})
+
+		sc.Step(`^我有 root$`, func(ctx context.Context) (context.Context, error) {
+			if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+				return ctx, fmt.Errorf("this scenario needs Linux and root")
+			}
+			return ctx, nil
+		})
 		sc.Step(`^服务 (.*) 的单元文件应该包含 (.*)$`, func(ctx context.Context, name, want string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			raw, err := os.ReadFile(filepath.Join(st.credDir, "services", name+".service"))
@@ -2963,6 +3179,20 @@ func boxState(st *scenarioState, name string) string {
 
 	var state string
 	if err := db.QueryRow(`SELECT state FROM boxes WHERE name = ?`, name).Scan(&state); err != nil {
+		return ""
+	}
+	return state
+}
+
+// blockState returns the state of the block with that name.
+func blockState(st *scenarioState, name string) string {
+	db, err := platformDB(st.statePath)
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	var state string
+	if err := db.QueryRow(`SELECT state FROM blocks WHERE name = ? ORDER BY created_at DESC LIMIT 1`, name).Scan(&state); err != nil {
 		return ""
 	}
 	return state
@@ -3132,7 +3362,19 @@ func runCLIWithProject(ctx context.Context, st *scenarioState, cmd string, apiUR
 		env.Gateway = gatewayAddr
 	}
 
-	return cli.Run(ctx, fields, env)
+	code := cli.Run(ctx, fields, env)
+	if code == 0 && !st.blockFeature() && len(fields) >= 3 &&
+		fields[0] == "project" && fields[1] == "create" {
+		db, err := platformDB(st.statePath)
+		if err == nil {
+			var id string
+			if err := db.QueryRow(`SELECT id FROM projects WHERE name = ? ORDER BY created_at DESC LIMIT 1`, fields[2]).Scan(&id); err == nil && id != "" {
+				_ = seedRootfsBlock(st, id)
+			}
+			db.Close()
+		}
+	}
+	return code
 }
 
 // nodeIDFrom reads the node id out of the join's output.

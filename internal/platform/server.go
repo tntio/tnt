@@ -49,6 +49,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -56,6 +57,8 @@ import (
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockstore"
+	"gitea.com/tnthub/tnt/internal/node"
 	"gitea.com/tnthub/tnt/internal/pki"
 	"gitea.com/tnthub/tnt/internal/project"
 	"gitea.com/tnthub/tnt/internal/store"
@@ -110,6 +113,13 @@ type Server struct {
 	// puts the boxes that were waiting for capacity on machines that
 	// have room.
 	reconciler *Reconciler
+
+	// blocks is the block metadata store in the same SQLite database.
+	blocks *blockstore.SQLite
+	// objects is the object store the platform signs URLs for; nil when
+	// no repository is configured.
+	objects    blockstore.ObjectStore
+	repository string
 }
 
 // SetGatewayAddr records where the gateway listens.
@@ -124,7 +134,14 @@ func (s *Server) SetGatewayAddr(addr string) {
 // NewServer returns a server backed by a local store.
 func NewServer(store *store.Store) *Server {
 	s := &Server{store: store}
+	blocks, err := blockstore.Open(store.Path())
+	if err == nil {
+		s.blocks = blocks
+	}
 	s.hub = NewNodeHub(store)
+	if s.blocks != nil {
+		s.hub.blocks = s.blocks
+	}
 	s.keeper = NewBoxKeeper(store, s.hub)
 	s.reconciler = NewReconciler(store, s.hub)
 
@@ -162,7 +179,17 @@ func (s *Server) pki() (*pki.Authority, error) {
 // command line always speaks HTTP without needing a server to be started
 // by hand.
 func NewLocalServer(statePath string) *Server {
-	return NewServer(store.NewStore(statePath))
+	s := NewServer(store.NewStore(statePath))
+	// The server is the only component with the object-store address:
+	// TNT_BLOCK_REPOSITORY supplies it, and tnt server's flag overrides.
+	if repo := strings.TrimSpace(os.Getenv("TNT_BLOCK_REPOSITORY")); repo != "" {
+		if err := s.SetBlockRepository(repo); err == nil {
+			s.hub.logf("block repository configured")
+		} else {
+			s.hub.logf("block repository ignored: %v", err)
+		}
+	}
+	return s
 }
 
 // SetLogger sends the request log to w.
@@ -196,6 +223,7 @@ func (s *Server) SetLogger(w io.Writer) {
 func (s *Server) Start(ctx context.Context) {
 	go s.keeper.Run(ctx)
 	go s.reconciler.Run(ctx)
+	go s.runBlockSweeper(ctx)
 }
 
 // Handler returns the HTTP handler.
@@ -367,6 +395,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.createBox(w, r)
 	case strings.HasPrefix(path, "/boxes/"):
 		s.routeBox(w, r, strings.TrimPrefix(path, "/boxes/"))
+	case path == "/blocks" && r.Method == http.MethodGet:
+		s.listBlocks(w, r)
+	case path == "/blocks" && r.Method == http.MethodPost:
+		s.createBlock(w, r)
+	case strings.HasPrefix(path, "/blocks/"):
+		s.routeBlock(w, r, strings.TrimPrefix(path, "/blocks/"))
 	case path == "/fleets" && r.Method == http.MethodGet:
 		s.listFleets(w, r)
 	case path == "/fleets" && r.Method == http.MethodPost:
@@ -753,6 +787,7 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name  string `json:"name"`
 		Fleet string `json:"fleet"`
+		Block string `json:"block"`
 	}
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -770,6 +805,54 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Resolve the root block before making the box: a request that names
+	// a block that cannot be bound leaves no box behind.
+	var rootBlock blockstore.Block
+	var forkFrom string
+	if s.blocks == nil {
+		writeError(r, w, http.StatusServiceUnavailable, api.CodeBlockRepository,
+			"the block metadata is not available")
+		return
+	}
+	if strings.TrimSpace(body.Block) != "" {
+		b, err := s.blocks.Get(r.Context(), strings.TrimSpace(body.Block))
+		if err != nil {
+			writeFault(r, w, err)
+			return
+		}
+		if b.ProjectID != project.ID && !b.Public {
+			writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("no block matches %q", body.Block))
+			return
+		}
+		if b.Public && b.ProjectID != project.ID {
+			writeError(r, w, http.StatusForbidden, api.CodeBlockPublic,
+				fmt.Sprintf("public block %q can only be forked", b.Name))
+			return
+		}
+		if b.BoxID != "" {
+			boxName := b.BoxName
+			if boxName == "" {
+				boxName = b.BoxID
+			}
+			writeError(r, w, http.StatusConflict, api.CodeBlockConflict,
+				fmt.Sprintf("block %q is bound to box %s", b.Name, boxName))
+			return
+		}
+		rootBlock = b
+	} else {
+		parents, err := s.blocks.PublicByName(r.Context(), "rootfs")
+		if err != nil {
+			writeFault(r, w, err)
+			return
+		}
+		if len(parents) == 0 {
+			writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound,
+				"there is no public block named rootfs — publish one with `tnt block public`")
+			return
+		}
+		forkFrom = parents[0].ID
+	}
+
 	backend := store.NewBackend(s.store, project.ID)
 	box, err := backend.CreateBox(r.Context(), body.Name)
 	if err != nil {
@@ -777,18 +860,59 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if forkFrom != "" {
+		forked, err := s.blocks.Fork(r.Context(), project.ID, forkFrom, body.Name)
+		if err != nil {
+			_, _, _ = backend.DeleteBox(r.Context(), box.ID)
+			writeFault(r, w, err)
+			return
+		}
+		rootBlock = forked
+	}
+	if rootBlock.ID != "" {
+		if _, err := s.blocks.Bind(r.Context(), rootBlock.ID, box.ID); err != nil {
+			_, _, _ = backend.DeleteBox(r.Context(), box.ID)
+			writeFault(r, w, err)
+			return
+		}
+	}
+
 	// A new box is not asleep: it is a machine that has to be running.
 	// The machine that carries it is told to boot it, and it says what
 	// happened — running, or the reason it could not come up.
 	//
+	// The root block is claimed when the box starts. If somebody else
+	// holds it (a local mount, another writer), the box goes to error
+	// and says why; it is still created and bound to its root.
+	var startBlock *node.BlockStart
+	if rootBlock.ID != "" {
+		claimed, ticket, err := s.blocks.ClaimForBox(r.Context(), box.ID, boxWriter(box.ID))
+		if err != nil {
+			_ = s.store.SetBoxState(box.ID, api.BoxStateError,
+				"the box could not be started: "+err.Error())
+			if view, found := s.store.BoxByID(box.ID); found {
+				box.State = view.State
+			}
+			writeJSON(w, http.StatusCreated, box)
+			return
+		}
+		if claimed.ID != "" {
+			startBlock = blockStartMessage(claimed, ticket)
+		}
+	}
+
 	// The client does not wait for the boot: the box is on its way up,
 	// and the state says so.
 	//
 	// A box that has no machine waits for capacity: there is nothing to
 	// boot, and the reconciler puts it on a machine as soon as one has
 	// room.
-	if box.Node != "" {
-		if err := s.hub.Start(box.Node, box.ID, box.Name); err != nil {
+	nodeID := ""
+	if stored, found := s.store.BoxByID(box.ID); found {
+		nodeID = stored.Node
+	}
+	if nodeID != "" {
+		if err := s.hub.StartWithBlock(nodeID, box.ID, box.Name, startBlock); err != nil {
 			s.hub.logf("could not start the box %s: %v", box.ID, err)
 			// The machine that should have started it was not there.
 			// The box is not asleep — nobody has put it to sleep — but
@@ -827,6 +951,11 @@ func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, id string) {
 	if err != nil {
 		writeFault(r, w, err)
 		return
+	}
+	if s.blocks != nil {
+		if err := s.blocks.UnbindBox(r.Context(), box.ID); err != nil {
+			s.hub.logf("could not unbind the block of the box %s: %v", box.ID, err)
+		}
 	}
 
 	// The machine that carried the box takes it away: a deleted box
@@ -884,7 +1013,24 @@ func (s *Server) startBox(w http.ResponseWriter, r *http.Request, id string) {
 		s.hub.Release(left, placed.ID, placed.Name)
 	}
 
-	if err := s.hub.Start(machine.ID, placed.ID, placed.Name); err != nil {
+	var startBlock *node.BlockStart
+	if s.blocks != nil {
+		claimed, ticket, err := s.blocks.ClaimForBox(r.Context(), placed.ID, boxWriter(placed.ID))
+		if err != nil {
+			_ = s.store.SetBoxState(placed.ID, api.BoxStateError,
+				"the box could not be started: "+err.Error())
+			if view, found := s.store.BoxByID(placed.ID); found {
+				placed.State = view.State
+			}
+			writeJSON(w, http.StatusOK, s.boxView(project, placed))
+			return
+		}
+		if claimed.ID != "" {
+			startBlock = blockStartMessage(claimed, ticket)
+		}
+	}
+
+	if err := s.hub.StartWithBlock(machine.ID, placed.ID, placed.Name, startBlock); err != nil {
 		s.hub.logf("could not start the box %s: %v", placed.ID, err)
 		// The machine that should have started it was not there. The
 		// history says why — and the box is on its way up all the
@@ -938,18 +1084,41 @@ func (s *Server) stopBox(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 
+	waited := false
 	if box.Node != "" && s.hub.Online(box.Node) {
 		if err := s.hub.Sleep(box.Node, box.ID, box.Name, 0); err != nil {
 			s.hub.logf("could not put the box %s to sleep: %v", box.ID, err)
+		} else {
+			// The machine stops the container, publishes the final
+			// checkpoint of the root block and says the box is asleep.
+			// Waiting for that answer is what makes "stopped" mean the
+			// checkpoint is committed.
+			deadline := time.Now().Add(25 * time.Second)
+			for time.Now().Before(deadline) {
+				view, found := s.store.BoxByID(box.ID)
+				if found && view.State == api.BoxStateSuspend {
+					box = view
+					waited = true
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
 		}
 	}
 
-	// The platform says the box is asleep: a machine that is gone is not
-	// running it, and one that is there will say the same thing when it
-	// is done.
-	if err := s.store.SetBoxState(box.ID, api.BoxStateSuspend,
-		"the box was put to sleep by hand"); err != nil {
-		s.hub.logf("could not record the state of the box %s: %v", box.ID, err)
+	if !waited {
+		// The platform says the box is asleep: a machine that is gone is
+		// not running it, and one that is there will say the same thing
+		// when it is done.
+		if err := s.store.SetBoxState(box.ID, api.BoxStateSuspend,
+			"the box was put to sleep by hand"); err != nil {
+			s.hub.logf("could not record the state of the box %s: %v", box.ID, err)
+		}
+		if s.blocks != nil {
+			if err := s.blocks.ReleaseBox(r.Context(), box.ID); err != nil {
+				s.hub.logf("could not release the root block of the box %s: %v", box.ID, err)
+			}
+		}
 	}
 
 	view, found := s.store.BoxByID(box.ID)

@@ -1,0 +1,68 @@
+-- Blocks: logical disks owned by projects.
+--
+-- A block's metadata lives here; the bytes live in the object store. The
+-- objects are immutable and keyed by lineage, ticket and UUID, and a
+-- manifest describes the extents of one published version.
+
+CREATE TABLE blocks (
+  id                TEXT NOT NULL PRIMARY KEY,
+  name              TEXT NOT NULL,
+  project_id        TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  size_bytes        INTEGER NOT NULL CHECK (size_bytes > 0),
+  fs                TEXT NOT NULL CHECK (fs IN ('ext4', 'xfs')),
+  public            INTEGER NOT NULL DEFAULT 0 CHECK (public IN (0, 1)),
+  parent_id         TEXT,
+  box_id            TEXT REFERENCES boxes (id) ON DELETE SET NULL,
+  state             TEXT NOT NULL DEFAULT 'detached'
+    CHECK (state IN ('detached', 'attached')),
+  lineage_id        TEXT NOT NULL,
+  head_manifest_key TEXT NOT NULL DEFAULT '',
+  writer_id         TEXT NOT NULL DEFAULT '',
+  ticket            TEXT NOT NULL DEFAULT '',
+  lease_expires_at  TEXT,
+  created_at        TEXT NOT NULL
+);
+
+CREATE INDEX blocks_project ON blocks (project_id);
+CREATE INDEX blocks_public ON blocks (public);
+CREATE INDEX blocks_box ON blocks (box_id);
+CREATE INDEX blocks_lease ON blocks (lease_expires_at);
+
+-- A published manifest.
+--
+-- The key is the object-store key of the manifest object. Fork shares the
+-- parent's manifest, so the row is keyed by the manifest and not by the
+-- block. A block's head is the manifest it currently points at.
+CREATE TABLE block_manifests (
+  key        TEXT NOT NULL PRIMARY KEY,
+  block_id   TEXT NOT NULL,
+  json       TEXT NOT NULL,
+  size       INTEGER NOT NULL,
+  sha256     TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX block_manifests_block ON block_manifests (block_id);
+
+-- The pack objects a manifest references.
+CREATE TABLE block_manifest_objects (
+  manifest_key TEXT NOT NULL REFERENCES block_manifests (key) ON DELETE CASCADE,
+  object_key   TEXT NOT NULL,
+  size         INTEGER NOT NULL,
+  sha256       TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (manifest_key, object_key)
+);
+
+-- Objects a writer has staged for upload under its current ticket.
+CREATE TABLE block_staged (
+  block_id   TEXT NOT NULL REFERENCES blocks (id) ON DELETE CASCADE,
+  ticket     TEXT NOT NULL,
+  object_key TEXT NOT NULL,
+  size       INTEGER NOT NULL,
+  sha256     TEXT NOT NULL DEFAULT '',
+  kind       TEXT NOT NULL DEFAULT 'pack',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (block_id, ticket, object_key)
+);
+
+CREATE INDEX block_staged_ticket ON block_staged (block_id, ticket);

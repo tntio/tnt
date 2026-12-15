@@ -118,4 +118,14 @@ const (
 	CodeBoxNotFound = "box_not_found"
 	// CodeBoxForbidden means the caller may not touch that box.
 	CodeBoxForbidden = "box_forbidden"
+	// CodeBlockNotFound means the block does not exist.
+	CodeBlockNotFound = "block_not_found"
+	// CodeBlockConflict means the block is bound or attached.
+	CodeBlockConflict = "block_conflict"
+	// CodeBlockPublic means a public block may only be forked by the caller.
+	CodeBlockPublic = "block_public"
+	// CodeBlockWriter means the writer lease or ticket is not valid.
+	CodeBlockWriter = "block_writer"
+	// CodeBlockRepository means no object store repository is configured.
+	CodeBlockRepository = "block_repository"
 )

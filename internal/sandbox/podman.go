@@ -220,6 +220,18 @@ func (m *Manager) Start(ctx context.Context, name string) error {
 	return m.startLocked(ctx, b, name)
 }
 
+// StartRootfs runs a box over a root filesystem mounted elsewhere — the
+// block writer's mountpoint for a box whose root is a block.
+func (m *Manager) StartRootfs(ctx context.Context, name, rootfs string) error {
+	b := m.boxFor(name)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.rootfs = rootfs
+	return m.ensureContainer(ctx, b)
+}
+
 // startLocked makes the box's files and its container.
 //
 // The caller holds the box's lock.

@@ -187,6 +187,20 @@ type globals struct {
 	// printConfig says the ssh configuration is wanted, not a session.
 	printConfig bool
 
+	// size, fs, from and block belong to the block and box commands.
+	size     string
+	sizeSet  bool
+	fs       string
+	fsSet    bool
+	from     string
+	fromSet  bool
+	block    string
+	blockSet bool
+	// blockRepository is the object store the platform keeps block
+	// bytes in. It belongs to `tnt server`.
+	blockRepository    string
+	blockRepositorySet bool
+
 	// forward says which local port is forwarded into the box.
 	forward    string
 	forwardSet bool
@@ -337,6 +351,41 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 			}
 			g.fleet = v
 			g.fleetSet = true
+		case "--size":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			g.size = v
+			g.sizeSet = true
+		case "--fs":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			g.fs = v
+			g.fsSet = true
+		case "--from":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			g.from = v
+			g.fromSet = true
+		case "--block":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			g.block = v
+			g.blockSet = true
+		case "--block-repository":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			g.blockRepository = v
+			g.blockRepositorySet = true
 		case "--stdio":
 			g.stdio = true
 			g.stdioSet = true
@@ -534,8 +583,8 @@ func Run(ctx context.Context, args []string, env *Env) int {
 
 	// The flags that belong to one command are refused everywhere else.
 	// Silently ignoring them would hide a wrong command line.
-	if foreign := foreignFlag(g, group, rest); foreign != "" {
-		fmt.Fprintf(env.Stderr, "tnt: %s belongs to `tnt box ssh`\n", foreign)
+	if foreign, owner := foreignFlag(g, group, rest); foreign != "" {
+		fmt.Fprintf(env.Stderr, "tnt: %s belongs to `%s`\n", foreign, owner)
 		return ExitUsage
 	}
 
@@ -544,6 +593,8 @@ func Run(ctx context.Context, args []string, env *Env) int {
 		return runProject(ctx, g, rest, env)
 	case "box":
 		return runBox(ctx, g, rest, env)
+	case "block":
+		return runBlock(ctx, g, rest, env)
 	case "fleet":
 		// The fleet commands are the system project's tools. To everybody
 		// else they do not exist at all — not "forbidden", not "hidden in
@@ -593,31 +644,43 @@ func unknownCommand(group string, system bool, env *Env) int {
 //
 // The flags of `tnt box ssh` mean nothing anywhere else, and ignoring
 // them would hide a wrong command line.
-func foreignFlag(g *globals, group string, rest []string) string {
-	ssh := group == "box" && len(rest) > 0 && rest[0] == "ssh"
-	publish := group == "box" && len(rest) > 0 && rest[0] == "publish"
+func foreignFlag(g *globals, group string, rest []string) (string, string) {
+	sub := ""
+	if len(rest) > 0 {
+		sub = rest[0]
+	}
+	ssh := group == "box" && sub == "ssh"
+	publish := group == "box" && sub == "publish"
+	boxCreate := group == "box" && sub == "create"
+	blockCreate := group == "block" && sub == "create"
+	blockFork := group == "block" && sub == "fork"
 
 	for _, f := range []struct {
 		given   bool
 		name    string
+		owner   string
 		allowed bool
 	}{
-		{g.stdioSet, "--stdio", ssh},
-		{g.printConfig, "--print-config", ssh},
-		{g.forwardSet, "--forward", ssh},
-		{g.agentSet, "--agent", ssh},
-		{g.userSet, "--user", ssh},
-		{g.sftpSet, "--sftp", ssh},
-		{g.remoteForwardSet, "--remote-forward", ssh},
-		{g.ttySet, "--tty", ssh},
-		{g.envSet, "--env", ssh},
-		{g.nameSet, "--name", publish},
+		{g.stdioSet, "--stdio", "tnt box ssh", ssh},
+		{g.printConfig, "--print-config", "tnt box ssh", ssh},
+		{g.forwardSet, "--forward", "tnt box ssh", ssh},
+		{g.agentSet, "--agent", "tnt box ssh", ssh},
+		{g.userSet, "--user", "tnt box ssh", ssh},
+		{g.sftpSet, "--sftp", "tnt box ssh", ssh},
+		{g.remoteForwardSet, "--remote-forward", "tnt box ssh", ssh},
+		{g.ttySet, "--tty", "tnt box ssh", ssh},
+		{g.envSet, "--env", "tnt box ssh", ssh},
+		{g.nameSet, "--name", "tnt box publish", publish},
+		{g.sizeSet, "--size", "tnt block create", blockCreate},
+		{g.fsSet, "--fs", "tnt block create", blockCreate},
+		{g.fromSet, "--from", "tnt block fork", blockFork},
+		{g.blockSet, "--block", "tnt box create", boxCreate},
 	} {
 		if f.given && !f.allowed {
-			return f.name
+			return f.name, f.owner
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // rejectUnknown reports the first unrecognised flag.
@@ -647,6 +710,9 @@ func rejectServerFlags(g *globals) error {
 	}
 	if g.publicTimeoutSet {
 		return fmt.Errorf("--public-timeout belongs to `tnt gateway`")
+	}
+	if g.blockRepositorySet {
+		return fmt.Errorf("--block-repository belongs to `tnt server`")
 	}
 	return nil
 }

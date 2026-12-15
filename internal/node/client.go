@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +81,16 @@ type Client struct {
 	// Sandbox runs the boxes this machine carries. It is what makes a
 	// box runnable and says where to reach it.
 	Sandbox sandbox.Sandbox
+
+	// BlockMounter mounts a box's root block on this machine. nil is the
+	// stand-in: an empty block still has no /sbin/init.
+	BlockMounter BlockMounter
+
+	// FleetDir is where this machine keeps its boxes and mounted blocks.
+	FleetDir string
+
+	blockMu      sync.Mutex
+	blockHandles map[string]BlockHandle
 
 	// Fleet and Host say which fleet this machine serves.
 	Fleet string
@@ -336,8 +347,20 @@ func (c *Client) start(conn *websocket.Conn, msg Message) {
 		ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 		defer cancel()
 
-		if err := c.Sandbox.Start(ctx, msg.BoxID); err != nil {
+		rootfs, err := c.mountBlock(ctx, msg)
+		if err != nil {
 			c.logf("could not start the box %s: %v", msg.Box, err)
+			c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
+			return
+		}
+
+		if err := c.startSandbox(ctx, msg.BoxID, rootfs); err != nil {
+			c.logf("could not start the box %s: %v", msg.Box, err)
+			if rootfs != "" {
+				closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Minute)
+				_ = c.closeBlock(closeCtx, msg.BoxID)
+				closeCancel()
+			}
 			c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
 			return
 		}
@@ -346,6 +369,66 @@ func (c *Client) start(conn *websocket.Conn, msg Message) {
 		c.ReportState(msg.BoxID, api.BoxStateRunning, "the box came up")
 		c.reportRunningNow()
 	}()
+}
+
+// mountBlock mounts the root block a start frame names, if any.
+func (c *Client) mountBlock(ctx context.Context, msg Message) (string, error) {
+	if msg.BlockID == "" {
+		return "", nil
+	}
+	if c.BlockMounter == nil {
+		if msg.BlockEmpty {
+			return "", fmt.Errorf("the rootfs has no /sbin/init — a box boots its own init as PID 1")
+		}
+		return "", nil
+	}
+	if strings.TrimSpace(c.FleetDir) == "" {
+		return "", fmt.Errorf("this machine has no fleet directory for the block")
+	}
+	mountpoint := filepath.Join(c.FleetDir, "blocks", msg.BoxID, "rootfs")
+	spec := BlockStart{
+		ID: msg.BlockID, Name: msg.BlockName, FS: msg.BlockFS,
+		Size: msg.BlockSize, Empty: msg.BlockEmpty,
+		Writer: msg.BlockWriter, Ticket: msg.BlockTicket,
+	}
+	h, err := c.BlockMounter.MountRoot(ctx, msg.BoxID, mountpoint, spec)
+	if err != nil {
+		return "", err
+	}
+	c.blockMu.Lock()
+	if c.blockHandles == nil {
+		c.blockHandles = map[string]BlockHandle{}
+	}
+	if old := c.blockHandles[msg.BoxID]; old != nil {
+		_ = old.Close(context.Background())
+	}
+	c.blockHandles[msg.BoxID] = h
+	c.blockMu.Unlock()
+	return h.Rootfs(), nil
+}
+
+// startSandbox starts the box, using the mounted rootfs when it has one.
+func (c *Client) startSandbox(ctx context.Context, boxID, rootfs string) error {
+	if rootfs != "" {
+		if starter, ok := c.Sandbox.(interface {
+			StartRootfs(ctx context.Context, box, rootfs string) error
+		}); ok {
+			return starter.StartRootfs(ctx, boxID, rootfs)
+		}
+	}
+	return c.Sandbox.Start(ctx, boxID)
+}
+
+// closeBlock unmounts and releases the box's root block.
+func (c *Client) closeBlock(ctx context.Context, boxID string) error {
+	c.blockMu.Lock()
+	h := c.blockHandles[boxID]
+	delete(c.blockHandles, boxID)
+	c.blockMu.Unlock()
+	if h == nil {
+		return nil
+	}
+	return h.Close(ctx)
 }
 
 // sleep puts a box to sleep.
@@ -374,6 +457,14 @@ func (c *Client) sleep(msg Message) {
 
 		if err := c.Sandbox.Stop(ctx, msg.BoxID); err != nil {
 			c.logf("could not put the box %s to sleep: %v", msg.Box, err)
+			c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
+			return
+		}
+
+		// The final checkpoint of the root block is committed before
+		// the box says it is asleep.
+		if err := c.closeBlock(ctx, msg.BoxID); err != nil {
+			c.logf("could not finish the root block of the box %s: %v", msg.Box, err)
 			c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
 			return
 		}
@@ -430,8 +521,18 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 	//
 	// The box is started first: a published port is a port of a box that
 	// is running.
-	if err := c.Sandbox.Start(ctx, msg.BoxID); err != nil {
+	rootfs, err := c.mountBlock(ctx, msg)
+	if err != nil {
 		c.logf("could not run the box %s: %v", msg.Box, err)
+		c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
+		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
+		return
+	}
+	if err := c.startSandbox(ctx, msg.BoxID, rootfs); err != nil {
+		c.logf("could not run the box %s: %v", msg.Box, err)
+		if rootfs != "" {
+			_ = c.closeBlock(context.Background(), msg.BoxID)
+		}
 		// The box could not be started. The platform is told, so the
 		// box's state says what happened and not only that it is not
 		// running.
@@ -487,8 +588,18 @@ func (c *Client) assignShell(ctx context.Context, conn *websocket.Conn, msg Mess
 		return
 	}
 
-	if err := c.Sandbox.Start(ctx, msg.BoxID); err != nil {
+	rootfs, err := c.mountBlock(ctx, msg)
+	if err != nil {
 		c.logf("could not run the box %s: %v", msg.Box, err)
+		c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
+		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
+		return
+	}
+	if err := c.startSandbox(ctx, msg.BoxID, rootfs); err != nil {
+		c.logf("could not run the box %s: %v", msg.Box, err)
+		if rootfs != "" {
+			_ = c.closeBlock(context.Background(), msg.BoxID)
+		}
 		c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
 		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
 		return
@@ -611,6 +722,9 @@ func (c *Client) removeBox(msg Message) {
 			c.logf("could not take the box %s away: %v", name, err)
 			return
 		}
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Minute)
+		_ = c.closeBlock(closeCtx, box)
+		closeCancel()
 		c.logf("removed the box %s", name)
 		c.reportRunningNow()
 	}()
@@ -648,6 +762,9 @@ func (c *Client) releaseBox(msg Message) {
 			c.logf("could not let the box %s go: %v", name, err)
 			return
 		}
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Minute)
+		_ = c.closeBlock(closeCtx, box)
+		closeCancel()
 		// The box is asleep here. It runs on another machine now.
 		c.ReportState(box, api.BoxStateSuspend, "the box runs on another machine now")
 		c.logf("let the box %s go — it runs on another machine now", name)

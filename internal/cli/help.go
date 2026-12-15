@@ -59,6 +59,7 @@ const (
 // followed by a word it does not know.
 var helpTopics = map[string]helpKind{
 	"box":   helpOfGroup,
+	"block": helpOfGroup,
 	"fleet": helpOfGroup,
 
 	"project":         helpOfGroup,
@@ -81,6 +82,15 @@ var helpTopics = map[string]helpKind{
 	"box publish":      helpOfLeaf,
 	"box unpublish":    helpOfLeaf,
 	"box ssh":          helpOfLeaf,
+
+	"block create": helpOfLeaf,
+	"block fork":   helpOfLeaf,
+	"block list":   helpOfLeaf,
+	"block show":   helpOfLeaf,
+	"block delete": helpOfLeaf,
+	"block public": helpOfLeaf,
+	"block mount":  helpOfLeaf,
+	"block umount": helpOfLeaf,
 
 	"fleet create":          helpOfLeaf,
 	"fleet list":            helpOfLeaf,
@@ -132,6 +142,9 @@ func printHelp(w io.Writer, path []string, system bool) bool {
 	if path[0] == "fleet" && !system {
 		return false
 	}
+	if len(path) > 1 && path[0] == "block" && path[1] == "public" && !system {
+		return false
+	}
 
 	for n := len(path); n > 0; n-- {
 		key := strings.Join(path[:n], " ")
@@ -145,13 +158,13 @@ func printHelp(w io.Writer, path []string, system bool) bool {
 		if n < len(path) && kind == helpOfGroup {
 			return false
 		}
-		return writeHelpTopic(w, key)
+		return writeHelpTopic(w, key, system)
 	}
 	return false
 }
 
 // writeHelpTopic writes the help of one known topic.
-func writeHelpTopic(w io.Writer, key string) bool {
+func writeHelpTopic(w io.Writer, key string, system bool) bool {
 	switch key {
 	case "project":
 		projectHelp(w)
@@ -190,10 +203,14 @@ their owner.`)
 	case "box":
 		boxHelp(w)
 	case "box create":
-		writeHelp(w, "tnt box create", "Create a sandbox.", `  tnt box create <box-name>
+		writeHelp(w, "tnt box create", "Create a sandbox.", `  tnt box create <box-name> [--block <block>]
 
 The name is a label: it does not have to be unique, and it does not have to
 be a domain name. The id is what tells two boxes apart.
+
+--block names the block that becomes the box's root filesystem. Without it
+the platform forks the public block named rootfs into a new block named
+after the box.
 
 The platform picks the fleet and the machine: the newest fleet the account
 may use, and the least loaded machine in it that still has room. A new box
@@ -297,6 +314,42 @@ used. Put this in ~/.ssh/config:
   	LogLevel ERROR
 
 and then ssh mybox.tnthub goes into mybox.`)
+	case "block":
+		blockHelp(w, system)
+	case "block create":
+		writeHelp(w, "tnt block create", "Create an empty block.", `  tnt block create <block-name> [--size <size>] [--fs <fs>]
+
+Flags:
+  --size <size>   Size with a K/M/G/T suffix (default 10G, at most 16T)
+  --fs <fs>       ext4 (default) or xfs`)
+	case "block fork":
+		writeHelp(w, "tnt block fork", "Fork a block from a parent.", `  tnt block fork <block-name> --from <block>
+
+The fork starts from the parent's current published version, inherits its
+filesystem and size, and copies no data. The parent may be your own block
+or a public one.`)
+	case "block list":
+		writeHelp(w, "tnt block list", "List your blocks and public blocks.", `  tnt block list
+
+Columns: NAME ID SIZE FS STATE ACCESS.`)
+	case "block show":
+		writeHelp(w, "tnt block show", "Show one block.", `  tnt block show <block>`)
+	case "block delete":
+		writeHelp(w, "tnt block delete", "Delete a block.", `  tnt block delete <block>
+
+A block bound to a box or attached to a writer cannot be deleted.`)
+	case "block public":
+		writeHelp(w, "tnt block public", "Make one of the system project's blocks public.", `  tnt block public <block>
+
+Public blocks are visible to every project, and can only be forked. This
+command is for the system project only.`)
+	case "block mount":
+		writeHelp(w, "tnt block mount", "Mount a block on this Linux machine.", `  tnt block mount <block> <mountpoint>
+
+The command runs in the foreground as the block's writer. Ctrl-C unmounts
+the filesystem, publishes the final checkpoint and releases the block.`)
+	case "block umount":
+		writeHelp(w, "tnt block umount", "Unmount a block mounted by tnt.", `  tnt block umount <mountpoint>`)
 	case "fleet":
 		fleetHelp(w)
 	case "fleet create":
@@ -348,10 +401,11 @@ reach each other.`)
   tnt server service install|start|stop|status
 
 Flags:
-  --addr <host:port>     Listen address (default `+DefaultServerAddr+`)
-  --gateway <addr>       Where the machines publish (default the gateway address)
-  --state <path>         Database to serve (default the platform's database)
-  --quiet                Do not log the requests`)
+  --addr <host:port>            Listen address (default `+DefaultServerAddr+`)
+  --gateway <addr>              Where the machines publish (default the gateway address)
+  --state <path>                Database to serve (default the platform's database)
+  --block-repository <url>      Object store for blocks (or TNT_BLOCK_REPOSITORY)
+  --quiet                       Do not log the requests`)
 	case "server service", "server service install", "server service start", "server service stop", "server service status":
 		writeHelp(w, "tnt server service", "Manage the platform server service.", `  tnt server service install|start|stop|status [--addr <host:port>] [--state <path>]`)
 	case "gateway":
@@ -389,6 +443,7 @@ Commands:
   tnt project   Projects: create, list, use, current, rotate, forget, delete
   tnt box       Sandboxes: create, list, delete, start, stop, events, connections,
                 port-forward, publish, unpublish, ssh
+  tnt block     Blocks: create, fork, list, show, delete, mount, umount
   tnt server    Serve the platform API locally
   tnt gateway   Serve the box gateway locally
   tnt version   Print the version
@@ -454,6 +509,32 @@ The platform picks the fleet and the machine: a box does not name either.
 
 A box may be named by its id or by its name. An id always wins; a name
 has to be the name of exactly one of your boxes.
+`)
+}
+
+// blockHelp is the block group's help.
+func blockHelp(w io.Writer, system bool) {
+	fmt.Fprint(w, `tnt block — blocks (disks)
+
+Usage:
+  tnt block <command> [args] [flags]
+
+Commands:
+  tnt block create <name> [--size] [--fs]   Create an empty block
+  tnt block fork <name> --from <block>      Fork a block from a parent
+  tnt block list                            List your blocks and public blocks
+  tnt block show <block>                    Show one block
+  tnt block delete <block>                  Delete a block
+  tnt block mount <block> <mountpoint>      Mount a block on Linux (root)
+  tnt block umount <mountpoint>             Unmount a block mounted by tnt
+`)
+	if system {
+		fmt.Fprint(w, `  tnt block public <block>                  Make one of the system project's blocks public
+`)
+	}
+	fmt.Fprint(w, `
+A block belongs to a project. Public blocks are visible to everybody and
+can only be forked.
 `)
 }
 

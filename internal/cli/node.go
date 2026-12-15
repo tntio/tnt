@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockwriter"
 	"gitea.com/tnthub/tnt/internal/node"
 	"gitea.com/tnthub/tnt/internal/sandbox"
 	"gitea.com/tnthub/tnt/internal/sshd"
@@ -294,7 +295,17 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 		CPUs:          runtime.NumCPU(),
 		MemoryMiB:     machineMemoryMiB(),
 		SharedFS:      shared,
+		FleetDir:      dir,
 		Logf:          logf,
+	}
+	if _, isStub := boxes.(*sandbox.Stub); !isStub {
+		if env.Sandbox == nil {
+			client.BlockMounter = &nodeBlockMounter{client: &api.Client{
+				Endpoint: conn.endpoint,
+				Project:  conn.credential.ID,
+				Key:      &conn.credential.Key,
+			}, fleetDir: dir}
+		}
 	}
 	defer client.Close()
 
@@ -360,6 +371,19 @@ func machineMemoryMiB() int {
 		return kb / 1024
 	}
 	return 0
+}
+
+// nodeBlockMounter mounts box root blocks with the platform's writer API.
+type nodeBlockMounter struct {
+	client   *api.Client
+	fleetDir string
+}
+
+func (m *nodeBlockMounter) MountRoot(ctx context.Context, boxID, mountpoint string, spec node.BlockStart) (node.BlockHandle, error) {
+	return blockwriter.MountRoot(ctx, m.client, mountpoint, blockwriter.MountSpec{
+		BlockID: spec.ID, BlockName: spec.Name, FS: spec.FS, Size: spec.Size,
+		Writer: spec.Writer, Ticket: spec.Ticket,
+	})
 }
 
 // nodeFleet decides which fleet the node serves.
