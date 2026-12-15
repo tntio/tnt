@@ -388,6 +388,14 @@ tnt block mount <block> <dir>      Mount a block at <dir> on Linux as root.
                                     once the filesystem is mounted.
 tnt block umount <dir>             Stop the mount daemon, unmount, and finish
                                     its final checkpoint.
+tnt block export <block> <file> [--force]
+                                    Export a block's published head as a raw
+                                    sparse image.
+tnt block import <block> <file> [--force]
+                                    Import a tar archive into a block on
+                                    Linux as root. New empty blocks are
+                                    formatted first; --force allows importing
+                                    into a block that already has data.
 tnt fleet create <name>            Create a fleet. --idle-minutes <n> says
                                     how long its boxes may sit idle;
                                     --cpus and --memory-mib say how big

@@ -13,7 +13,7 @@ import (
 // runBlock dispatches the block subcommands.
 func runBlock(ctx context.Context, g *globals, args []string, env *Env) int {
 	if len(args) == 0 {
-		fmt.Fprintln(env.Stderr, "tnt block: expected a subcommand (create, fork, list, show, inspect, delete, public, mount, umount, recover, export, compact, cache)")
+		fmt.Fprintln(env.Stderr, "tnt block: expected a subcommand (create, fork, list, show, inspect, delete, public, mount, umount, recover, export, import, compact, cache)")
 		return ExitUsage
 	}
 	if err := rejectServerFlags(g); err != nil {
@@ -49,6 +49,8 @@ func runBlock(ctx context.Context, g *globals, args []string, env *Env) int {
 		return blockRecover(ctx, g, rest, env)
 	case "export":
 		return blockExport(ctx, g, rest, env)
+	case "import":
+		return blockImport(ctx, g, rest, env)
 	case "compact":
 		return blockCompact(ctx, g, rest, env)
 	case "cache":
@@ -468,6 +470,47 @@ func blockExport(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	fmt.Fprintf(env.Stdout, "Exported %s to %s (%s virtual, %s written)\n",
 		block.Name, args[1], api.FormatBlockSize(res.Size), formatByteCount(res.Written))
+	return ExitOK
+}
+
+func blockImport(ctx context.Context, g *globals, args []string, env *Env) int {
+	if !rejectBlockCommon(env, "tnt block import", g) {
+		return ExitUsage
+	}
+	if len(args) != 2 {
+		fmt.Fprintln(env.Stderr, "tnt block import: usage: tnt block import <block> <file> [--force]")
+		return ExitUsage
+	}
+	if err := blockwriter.CheckHost(); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt block import: %v\n", err)
+		return ExitError
+	}
+	conn, err := g.connect(ctx, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt block import: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+	block, err := resolveBlock(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt block import", err)
+		return ExitError
+	}
+	res, err := blockwriter.Import(ctx, conn.client, block, args[1], g.force)
+	if err != nil {
+		reportAPIError(env, "tnt block import", err)
+		return ExitError
+	}
+	if g.output == "json" {
+		return reportJSON(env, map[string]any{
+			"block":         block.Name,
+			"file":          args[1],
+			"size":          res.Size,
+			"archive_bytes": res.ArchiveBytes,
+		})
+	}
+	fmt.Fprintf(env.Stdout, "Imported %s into %s (%s virtual, %s archive)\n",
+		args[1], block.Name, api.FormatBlockSize(res.Size), formatByteCount(res.ArchiveBytes))
 	return ExitOK
 }
 
