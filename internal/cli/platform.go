@@ -19,9 +19,8 @@ import (
 //   - the gateway, over TLS with SNI
 //
 // It never opens the platform's database itself. The server owns that.
-// Without an endpoint the client starts the platform inside its own
-// process and talks to that over a loopback socket, so the command line
-// works offline without anything to set up.
+// The client always goes to a platform endpoint; there is no embedded
+// platform.
 
 // platformConn is a connection to a platform API server.
 type platformConn struct {
@@ -31,9 +30,7 @@ type platformConn struct {
 	// the client does not sign — which is only the case while a project
 	// is being created.
 	credential *project.Credential
-	// endpoint is the base URL the client is talking to. It is the one
-	// that was asked for, or the loopback address of the platform this
-	// process started.
+	// endpoint is the base URL the client is talking to.
 	endpoint string
 	// cleanup stops whatever the connection started.
 	cleanup func()
@@ -85,38 +82,22 @@ func platformAddress(raw string) string {
 	return strings.TrimSuffix(raw, platform.APIPrefix)
 }
 
-// openPlatform connects the CLI to a platform API server.
+// openPlatform connects the CLI to the platform API server.
 //
-// With an endpoint the client talks to that server — the real platform, or
-// a `tnt server` running next to it. Without one it starts the platform
-// inside this process, so the command line works with nothing to set up.
+// The endpoint is always resolved by Run: flag, environment, remembered
+// project, or the default platform. There is no local platform started
+// inside the client.
 //
 // The client it returns does not sign: the caller says which project it
 // speaks for.
 func (g *globals) openPlatform(ctx context.Context, env *Env) (*platformConn, error) {
-	if g.endpoint != "" {
-		return &platformConn{
-			client:   &api.Client{Endpoint: g.endpoint},
-			endpoint: g.endpoint,
-			cleanup:  func() {},
-		}, nil
+	if g.endpoint == "" {
+		return nil, fmt.Errorf("no platform endpoint configured — name one with `tnt project create <name> --endpoint <url>` or set TNT_BASE_URL")
 	}
-
-	srv := platform.NewLocalServer(env.statePath())
-	ln, err := srv.Listen(platform.LoopbackAddr)
-	if err != nil {
-		return nil, err
-	}
-
-	// The server runs until the command is done. Closing the listener is
-	// what stops it.
-	go srv.Serve(ctx, ln)
-
-	endpoint := "http://" + ln.Addr().String() + platform.APIPrefix
 	return &platformConn{
-		client:   &api.Client{Endpoint: endpoint},
-		endpoint: endpoint,
-		cleanup:  func() { ln.Close() },
+		client:   &api.Client{Endpoint: g.endpoint},
+		endpoint: g.endpoint,
+		cleanup:  func() {},
 	}, nil
 }
 
@@ -214,9 +195,8 @@ func (g *globals) gatewayAddress(fromPlatform string) string {
 // replaced before it expires — a `port-forward` that runs all afternoon
 // keeps working without anyone restarting it.
 //
-// The address is the gateway's: there is no in-process gateway here,
-// because the tunnel the client wants lives in the gateway the machine
-// published to.
+// The address is the gateway's: the tunnel the client wants lives in the
+// gateway the machine published to.
 func (g *globals) openTunnel(ctx context.Context, env *Env, conn *platformConn, addr string) (*gateway.Dialer, func(), error) {
 	addr = strings.TrimSpace(addr)
 	if addr == "" {

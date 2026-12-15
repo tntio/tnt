@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -12,6 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockstore"
 	"gitea.com/tnthub/tnt/internal/node"
 	"gitea.com/tnthub/tnt/internal/store"
 )
@@ -23,6 +25,15 @@ import (
 // to cross a network. Five seconds is long enough for a machine that is
 // awake and short enough that a broken one does not hang the client.
 const publishTimeout = 5 * time.Second
+
+// removeWaitTimeout is how long the platform waits for a machine to
+// finish stopping a box, finishing its root block's final checkpoint and
+// releasing its writer before giving up and telling the caller.
+//
+// It sits inside the API client's 30-second default timeout: a machine
+// that is there and healthy answers well inside it, and a broken one
+// must not hang the delete forever.
+const removeWaitTimeout = 25 * time.Second
 
 // upgrader turns an HTTP request into a WebSocket.
 //
@@ -44,6 +55,7 @@ var upgrader = websocket.Upgrader{
 // is told to publish that port to the gateway.
 type NodeHub struct {
 	store  *store.Store
+	blocks blockstore.Metadata
 	logger *log.Logger
 
 	mu sync.Mutex
@@ -52,6 +64,9 @@ type NodeHub struct {
 	// waiting holds the callers waiting for a publish to be ready,
 	// keyed by the publish id.
 	waiting map[string]chan error
+	// removing holds the callers waiting for a box removal to finish,
+	// keyed by the box id.
+	removing map[string][]chan error
 	// gatewayAddr is where the machines should publish their ports.
 	gatewayAddr string
 }
@@ -120,9 +135,10 @@ func (c *nodeConn) isPending(boxID string) bool {
 // any other request, and a nonce may only be spent once.
 func NewNodeHub(st *store.Store) *NodeHub {
 	return &NodeHub{
-		store:   st,
-		nodes:   map[string]*nodeConn{},
-		waiting: map[string]chan error{},
+		store:    st,
+		nodes:    map[string]*nodeConn{},
+		waiting:  map[string]chan error{},
+		removing: map[string][]chan error{},
 	}
 }
 
@@ -219,14 +235,30 @@ func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int, kind st
 		h.mu.Unlock()
 	}()
 
-	raw, err := node.Encode(node.Message{
+	msg := node.Message{
 		Type:  node.TypeAssign,
 		ID:    publishID,
 		BoxID: boxID,
 		Box:   box,
 		Port:  port,
 		Kind:  kind,
-	})
+	}
+	// A shell assign may wake a sleeping box just as a port assign does,
+	// so it carries the root block too: without it a node woken through
+	// `tnt box ssh` would boot the old template instead of the box's
+	// disk.
+	if blk, ticket, berr := h.ensureBoxBlockClaim(boxID); berr != nil {
+		return berr
+	} else if blk.ID != "" {
+		msg.BlockID = blk.ID
+		msg.BlockName = blk.Name
+		msg.BlockFS = blk.FS
+		msg.BlockSize = blk.SizeBytes
+		msg.BlockEmpty = blk.HeadManifestKey == ""
+		msg.BlockWriter = "box:" + boxID
+		msg.BlockTicket = ticket
+	}
+	raw, err := node.Encode(msg)
 	if err != nil {
 		return err
 	}
@@ -347,6 +379,11 @@ func (h *NodeHub) registerPublicPublishes(nodeID, boxID string) {
 // have to wait for it to boot, and the machine says what happened when
 // it is done.
 func (h *NodeHub) Start(nodeID, boxID, box string) error {
+	return h.StartWithBlock(nodeID, boxID, box, nil)
+}
+
+// StartWithBlock asks a machine to boot a box with its root block.
+func (h *NodeHub) StartWithBlock(nodeID, boxID, box string, block *node.BlockStart) error {
 	conn, ok := h.connection(nodeID)
 	if !ok {
 		return fmt.Errorf("the machine carrying this box is not connected")
@@ -354,11 +391,21 @@ func (h *NodeHub) Start(nodeID, boxID, box string) error {
 
 	conn.markPending(boxID)
 
-	raw, err := node.Encode(node.Message{
+	msg := node.Message{
 		Type:  node.TypeStart,
 		BoxID: boxID,
 		Box:   box,
-	})
+	}
+	if block != nil {
+		msg.BlockID = block.ID
+		msg.BlockName = block.Name
+		msg.BlockFS = block.FS
+		msg.BlockSize = block.Size
+		msg.BlockEmpty = block.Empty
+		msg.BlockWriter = block.Writer
+		msg.BlockTicket = block.Ticket
+	}
+	raw, err := node.Encode(msg)
 	if err != nil {
 		return err
 	}
@@ -366,6 +413,44 @@ func (h *NodeHub) Start(nodeID, boxID, box string) error {
 		return fmt.Errorf("tell the machine to start the box: %w", err)
 	}
 	return nil
+}
+
+// releaseBoxBlock releases the writer lease a box holds on its root block.
+func (h *NodeHub) releaseBoxBlock(boxID string) {
+	if h.blocks == nil {
+		return
+	}
+	_ = h.blocks.ReleaseBox(context.Background(), boxID)
+}
+
+// ClaimBoxBlock claims the root block bound to a box for a machine start.
+func (h *NodeHub) ClaimBoxBlock(boxID string) (blockstore.Block, string, error) {
+	if h.blocks == nil {
+		return blockstore.Block{}, "", nil
+	}
+	return h.blocks.ClaimForBox(context.Background(), boxID, "box:"+boxID)
+}
+
+// ensureBoxBlockClaim makes sure a box's root block is claimed by this
+// box's writer: if it is already held by the box, the lease is reused;
+// otherwise it is claimed. A block attached elsewhere is an error.
+func (h *NodeHub) ensureBoxBlockClaim(boxID string) (blockstore.Block, string, error) {
+	if h.blocks == nil {
+		return blockstore.Block{}, "", nil
+	}
+	b, found, err := h.blocks.BlockForBox(context.Background(), boxID)
+	if err != nil || !found {
+		return blockstore.Block{}, "", err
+	}
+	writer := "box:" + boxID
+	if b.WriterID == writer && b.Ticket != "" {
+		return b, b.Ticket, nil
+	}
+	claimed, ticket, err := h.blocks.ClaimForBox(context.Background(), boxID, writer)
+	if err != nil {
+		return blockstore.Block{}, "", err
+	}
+	return claimed, ticket, nil
 }
 
 // Sleep tells a machine to put a box to sleep.
@@ -425,29 +510,84 @@ func (h *NodeHub) Unassign(nodeID, publishID string) {
 	conn.write(raw)
 }
 
-// Remove tells a machine to take a box away.
+// RemoveAndWait tells a machine to take a box away and waits until the
+// machine says it has finished.
 //
 // A deleted box leaves nothing behind on the machine that carried it: the
-// container stops and the box's files go with it.
+// container stops, the box's root block commits its final checkpoint and
+// releases its writer, and the box's files go with it. The platform must
+// not unbind or forget the box before that last step: the block's writer
+// lease is what lets the final checkpoint publish.
 //
-// The box is named by its id: a name is unique per account, and two
-// accounts may each own a box called "web".
-func (h *NodeHub) Remove(nodeID, boxID, box string) {
-	h.mu.Lock()
-	conn, ok := h.nodes[nodeID]
-	h.mu.Unlock()
+// A machine that is not connected cannot be waited for: the platform
+// proceeds without it. The box is named by its id: a name is unique per
+// account, and two accounts may each own a box called "web".
+func (h *NodeHub) RemoveAndWait(ctx context.Context, nodeID, boxID, box string) error {
+	conn, ok := h.connection(nodeID)
 	if !ok {
-		return
+		return nil
 	}
+
+	ch := make(chan error, 1)
+	h.mu.Lock()
+	h.removing[boxID] = append(h.removing[boxID], ch)
+	h.mu.Unlock()
+
+	conn.markPending(boxID)
+	defer func() {
+		h.mu.Lock()
+		list := h.removing[boxID]
+		for i, waiter := range list {
+			if waiter == ch {
+				list = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(list) == 0 {
+			delete(h.removing, boxID)
+		} else {
+			h.removing[boxID] = list
+		}
+		h.mu.Unlock()
+		conn.clearPending(boxID)
+	}()
 
 	raw, err := node.Encode(node.Message{Type: node.TypeRemove, BoxID: boxID, Box: box})
 	if err != nil {
-		return
+		return err
 	}
-	conn.write(raw)
-	// The box is gone: what the platform was waiting to hear about it
-	// will never come.
-	conn.clearPending(boxID)
+	if err := conn.write(raw); err != nil {
+		return fmt.Errorf("tell the machine to take the box away: %w", err)
+	}
+
+	select {
+	case err := <-ch:
+		if err != nil {
+			return api.NewFault(http.StatusBadGateway, "machine_error",
+				"the machine could not take the box away: %v", err)
+		}
+		return nil
+	case <-ctx.Done():
+		if ctx.Err() == context.DeadlineExceeded {
+			return api.NewFault(http.StatusGatewayTimeout, api.CodeRemoveTimeout,
+				"the machine did not finish taking the box away in time")
+		}
+		return ctx.Err()
+	}
+}
+
+// signalRemoved wakes the callers waiting for a box removal.
+func (h *NodeHub) signalRemoved(boxID string, err error) {
+	h.mu.Lock()
+	waiters := h.removing[boxID]
+	delete(h.removing, boxID)
+	h.mu.Unlock()
+	for _, ch := range waiters {
+		select {
+		case ch <- err:
+		default:
+		}
+	}
 }
 
 // Release tells a machine to let a box go.
@@ -639,6 +779,9 @@ func (h *NodeHub) serve(conn *websocket.Conn, nc *nodeConn) {
 			if err := h.store.ReportState(nc.id, msg.BoxID, msg.State, msg.Message); err != nil {
 				h.logf("could not record the state of the box %s: %v", msg.BoxID, err)
 			}
+			if msg.State == api.BoxStateSuspend || msg.State == api.BoxStateError {
+				h.releaseBoxBlock(msg.BoxID)
+			}
 			// A box that just came up has names to register. It is
 			// done on its own: this is the read loop, and the
 			// machine's answer comes back on the same connection.
@@ -649,6 +792,16 @@ func (h *NodeHub) serve(conn *websocket.Conn, nc *nodeConn) {
 			// The machine says what it has running, and that is the
 			// truth: the platform brings its own picture into line.
 			h.reconcileRunning(nc, msg.Boxes)
+		case node.TypeRemoved:
+			// The machine has finished taking a box away — or could
+			// not. Its root block has already been finished and its
+			// writer released, so the platform may now unbind it.
+			nc.clearPending(msg.BoxID)
+			var err error
+			if msg.Error != "" {
+				err = fmt.Errorf("%s", msg.Error)
+			}
+			h.signalRemoved(msg.BoxID, err)
 		case node.TypePong:
 			// The machine is alive. Nothing to do.
 		default:
@@ -702,6 +855,7 @@ func (h *NodeHub) reconcileRunning(nc *nodeConn, reported []string) {
 			h.logf("could not take the box %s back from the machine %s: %v", box.Name, nc.host, err)
 			continue
 		}
+		h.releaseBoxBlock(box.ID)
 		h.logf("the box %s is not on the machine %s any more — it is put to sleep", box.Name, nc.host)
 	}
 

@@ -70,12 +70,6 @@
     当 我停止它
     那么 机群 pool 里的节点状态应该是 lost
 
-  场景: 节点命令需要一个平台地址
-    假如 我有一个 project
-    当 我用自动启动的平台执行 "tnt fleet node --sandbox stub"
-    那么 退出码应该是 2
-    并且 错误输出应该包含 needs a platform endpoint
-
   场景: 没入网的机器不能当节点
     假如 我有一个 project
     当 我执行 "tnt fleet node --sandbox stub"

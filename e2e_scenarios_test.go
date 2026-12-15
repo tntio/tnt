@@ -93,6 +93,7 @@ func test身份(t *testing.T) {
 	if !strings.Contains(out, "Project web created") || !strings.Contains(out, "prj_") {
 		t.Errorf("建 project 没有报出名字和 id:\n%s", out)
 	}
+	e.seedRootfs()
 
 	// 第一个 project 成为当前 project。
 	out, _, code = e.run("project", "current")
@@ -223,6 +224,7 @@ func test机群和沙箱(t *testing.T) {
 
 	out, errOut, code := e.run("project", "create", "main", "--endpoint", e.endpoint)
 	e.wantCode(t, code, 0, "project create", out, errOut)
+	e.seedRootfs()
 
 	// 创建机群。
 	out, errOut, code = e.run("fleet", "create", "team")
@@ -340,6 +342,7 @@ func test机器和容量(t *testing.T) {
 
 	out, errOut, code := e.run("project", "create", "main", "--endpoint", e.endpoint)
 	e.wantCode(t, code, 0, "project create", out, errOut)
+	e.seedRootfs()
 
 	// 机群里没有机器沙箱就等着。
 	out, errOut, code = e.run("fleet", "create", "team")

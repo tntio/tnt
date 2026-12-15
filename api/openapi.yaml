@@ -449,6 +449,23 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "502":
+          description: |
+            The machine could not take the box away (`machine_error`). The
+            box is left as it was so the delete can be tried again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: |
+            The machine did not finish taking the box away in time
+            (`remove_timeout`). The box is left as it was so the delete can
+            be tried again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /boxes/{id}/start:
     post:
@@ -512,6 +529,601 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Box"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+
+  /blocks:
+    get:
+      operationId: listBlocks
+      tags: [blocks]
+      summary: List the caller's blocks and public blocks
+      description: |
+        A project sees its own blocks and the public blocks. Private blocks
+        of other projects are not there.
+      responses:
+        "200":
+          description: The blocks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+    post:
+      operationId: createBlock
+      tags: [blocks]
+      summary: Create an empty block
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                size:
+                  type: string
+                  description: Size with a K/M/G/T suffix; default 10G, at most 16T.
+                fs:
+                  type: string
+                  enum: [ext4, xfs]
+                  description: Filesystem; default ext4.
+      responses:
+        "201":
+          description: The block.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Block"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+
+  /blocks/{id}:
+    get:
+      operationId: getBlock
+      tags: [blocks]
+      summary: Show one block
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      responses:
+        "200":
+          description: The block.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Block"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateBlock
+      tags: [blocks]
+      summary: Make one of the system project's blocks public
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public]
+              properties:
+                public:
+                  type: boolean
+      responses:
+        "200":
+          description: The block.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Block"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteBlock
+      tags: [blocks]
+      summary: Delete a block
+      description: Refused while the block is bound to a box or attached to a writer.
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      responses:
+        "200":
+          description: The block is gone.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockDeleted"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+
+  /blocks/{id}/fork:
+    post:
+      operationId: forkBlock
+      tags: [blocks]
+      summary: Fork a block from a parent
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        "201":
+          description: The forked block.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Block"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /blocks/{id}/claim:
+    post:
+      operationId: claimBlock
+      tags: [blocks]
+      summary: Claim the writer lease of a block
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                writer:
+                  type: string
+      responses:
+        "200":
+          description: The lease.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockLease"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+
+  /blocks/{id}/heartbeat:
+    post:
+      operationId: heartbeatBlock
+      tags: [blocks]
+      summary: Renew a writer lease
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockWriterRequest"
+      responses:
+        "200":
+          description: The renewed lease expiry.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockHeartbeat"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+
+  /blocks/{id}/open:
+    post:
+      operationId: openBlock
+      tags: [blocks]
+      summary: Open the current version as its writer
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockWriterRequest"
+      responses:
+        "200":
+          description: The head version and signed read URLs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockOpen"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+        "503":
+          description: No block repository is configured.
+
+  /blocks/{id}/stage:
+    post:
+      operationId: stageBlock
+      tags: [blocks]
+      summary: Stage objects for upload under the current ticket
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockStageRequest"
+      responses:
+        "200":
+          description: Signed upload URLs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockStage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+        "503":
+          description: No block repository is configured.
+
+  /blocks/{id}/parts:
+    post:
+      operationId: blockPartURLs
+      tags: [blocks]
+      summary: Get signed URLs for multipart upload parts
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockPartRequest"
+      responses:
+        "200":
+          description: Signed part URLs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockParts"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+        "502":
+          description: The object store could not sign a part URL.
+
+  /blocks/{id}/complete:
+    post:
+      operationId: completeBlockUpload
+      tags: [blocks]
+      summary: Complete one multipart object upload
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockCompleteRequest"
+      responses:
+        "200":
+          description: The completed object.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockComplete"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+        "502":
+          description: The object store could not complete or verify the upload.
+
+  /blocks/{id}/abort-upload:
+    post:
+      operationId: abortBlockUpload
+      tags: [blocks]
+      summary: Abort one multipart object upload
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockAbortUploadRequest"
+      responses:
+        "200":
+          description: The upload was aborted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [aborted]
+                properties:
+                  aborted:
+                    type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+        "503":
+          description: No block repository is configured.
+
+  /blocks/{id}/commit:
+    post:
+      operationId: commitBlock
+      tags: [blocks]
+      summary: Publish a staged manifest as the block's new head
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockCommitRequest"
+      responses:
+        "200":
+          description: The lease after the head swap.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockLease"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+        "503":
+          description: No block repository is configured.
+        "502":
+          description: The object store could not verify a staged object.
+
+  /blocks/{id}/release:
+    post:
+      operationId: releaseBlock
+      tags: [blocks]
+      summary: Release a writer lease
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockWriterRequest"
+      responses:
+        "200":
+          description: The lease is released.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockReleased"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+
+  /blocks/{id}/fail:
+    post:
+      operationId: failBlock
+      tags: [blocks]
+      summary: Give up a writer lease after an error
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockWriterRequest"
+      responses:
+        "200":
+          description: The lease is released.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockFailed"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+
+  /blocks/{id}/inspect:
+    get:
+      operationId: inspectBlock
+      tags: [blocks]
+      summary: Show a block's published head and metadata
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      responses:
+        "200":
+          description: The block metadata summary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockInspect"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /blocks/{id}/snapshot:
+    get:
+      operationId: snapshotBlock
+      tags: [blocks]
+      summary: Read the current published head with signed read URLs
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      responses:
+        "200":
+          description: The published head snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: No block repository is configured.
+
+  /blocks/{id}/recover:
+    post:
+      operationId: recoverBlock
+      tags: [blocks]
+      summary: Release a stale writer lease
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockRecoverRequest"
+      responses:
+        "200":
+          description: The recovery result.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockRecover"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/BadRequest"
+        "503":
+          description: No block repository is configured.
+
+  /blocks/{id}/readers:
+    post:
+      operationId: createBlockReader
+      tags: [blocks]
+      summary: Pin a block's published head for read-only use
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+      responses:
+        "200":
+          description: The pinned snapshot and its reader id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: No block repository is configured.
+
+  /blocks/{id}/readers/{readerID}:
+    post:
+      operationId: refreshBlockReader
+      tags: [blocks]
+      summary: Extend a reader pin and re-sign its read URLs
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+        - name: readerID
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The pinned snapshot with fresh URLs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: No block repository is configured.
+    delete:
+      operationId: releaseBlockReader
+      tags: [blocks]
+      summary: Drop a reader pin
+      parameters:
+        - $ref: "#/components/parameters/BlockID"
+        - name: readerID
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The reader is released.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockReaderReleased"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "404":
@@ -1262,6 +1874,15 @@ components:
         type: string
       example: flt_25671f528c0a
 
+    BlockID:
+      name: id
+      in: path
+      required: true
+      description: The block's id.
+      schema:
+        type: string
+      example: blk_154671d014f5
+
   responses:
     Unauthenticated:
       description: No token, or a token the platform does not know.
@@ -1740,6 +2361,441 @@ components:
 # They are part of the system, so they are written down here — but OpenAPI
 # has no way of describing a WebSocket or a TLS tunnel, so they are
 # extensions.
+    Block:
+      type: object
+      required: [id, name, size, fs, state, access]
+      properties:
+        id:
+          type: string
+          example: blk_154671d014f5
+        name:
+          type: string
+          example: data
+        size:
+          type: string
+          example: 10G
+        fs:
+          type: string
+          enum: [ext4, xfs]
+        state:
+          type: string
+          enum: [detached, attached]
+        access:
+          type: string
+          enum: [owner, public]
+        parent:
+          type: string
+          description: The parent block's id when the block was forked.
+        box:
+          type: string
+          description: The name of the box the block is bound to.
+        created_at:
+          type: string
+          format: date-time
+
+    BlockList:
+      type: object
+      required: [blocks]
+      properties:
+        blocks:
+          type: array
+          items:
+            $ref: "#/components/schemas/Block"
+
+    BlockExtent:
+      type: object
+      required: [start, length]
+      properties:
+        start:
+          type: integer
+        length:
+          type: integer
+        pack:
+          type: string
+        offset:
+          type: integer
+        sha256:
+          type: string
+        zero:
+          type: boolean
+
+    BlockManifest:
+      type: object
+      required: [size, fs, extents]
+      properties:
+        size:
+          type: integer
+        fs:
+          type: string
+        extents:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockExtent"
+
+    BlockObject:
+      type: object
+      required: [key, size]
+      properties:
+        key:
+          type: string
+        size:
+          type: integer
+        sha256:
+          type: string
+        owner:
+          type: string
+          description: The block that produced this pack object.
+        url:
+          type: string
+
+    BlockLease:
+      type: object
+      required: [block, writer, ticket, lease_expires_at]
+      properties:
+        block:
+          $ref: "#/components/schemas/Block"
+        writer:
+          type: string
+        ticket:
+          type: string
+        lease_expires_at:
+          type: string
+          format: date-time
+        head:
+          type: string
+        lease_epoch:
+          type: integer
+
+    BlockOpen:
+      type: object
+      required: [block, writer, ticket, lease_expires_at]
+      properties:
+        block:
+          $ref: "#/components/schemas/Block"
+        writer:
+          type: string
+        ticket:
+          type: string
+        lease_expires_at:
+          type: string
+          format: date-time
+        head:
+          type: string
+        lease_epoch:
+          type: integer
+        manifest:
+          $ref: "#/components/schemas/BlockManifest"
+        manifest_url:
+          type: string
+        objects:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockObject"
+
+    BlockHeartbeat:
+      type: object
+      required: [lease_expires_at]
+      properties:
+        lease_expires_at:
+          type: string
+          format: date-time
+
+    BlockWriterRequest:
+      type: object
+      required: [writer, ticket]
+      properties:
+        writer:
+          type: string
+        ticket:
+          type: string
+        lease_epoch:
+          type: integer
+        reason:
+          type: string
+
+    BlockStageRequest:
+      type: object
+      required: [writer, ticket, objects]
+      properties:
+        writer:
+          type: string
+        ticket:
+          type: string
+        lease_epoch:
+          type: integer
+        objects:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockObject"
+
+    BlockUpload:
+      type: object
+      required: [key]
+      properties:
+        key:
+          type: string
+        url:
+          type: string
+        mode:
+          type: string
+          enum: [single, multipart]
+        upload_id:
+          type: string
+        part_size:
+          type: integer
+        part_count:
+          type: integer
+
+    BlockPartRequest:
+      type: object
+      required: [writer, ticket, key, upload_id, part_numbers]
+      properties:
+        writer:
+          type: string
+        ticket:
+          type: string
+        lease_epoch:
+          type: integer
+        key:
+          type: string
+        upload_id:
+          type: string
+        part_numbers:
+          type: array
+          items:
+            type: integer
+
+    BlockPart:
+      type: object
+      required: [part_number, url]
+      properties:
+        part_number:
+          type: integer
+        url:
+          type: string
+
+    BlockParts:
+      type: object
+      required: [parts]
+      properties:
+        parts:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockPart"
+
+    BlockCompletedPart:
+      type: object
+      required: [part_number, etag]
+      properties:
+        part_number:
+          type: integer
+        etag:
+          type: string
+        checksum_crc32:
+          type: string
+
+    BlockCompleteRequest:
+      type: object
+      required: [writer, ticket, key, upload_id, parts]
+      properties:
+        writer:
+          type: string
+        ticket:
+          type: string
+        lease_epoch:
+          type: integer
+        key:
+          type: string
+        upload_id:
+          type: string
+        parts:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockCompletedPart"
+
+    BlockComplete:
+      type: object
+      required: [key, size]
+      properties:
+        key:
+          type: string
+        size:
+          type: integer
+
+    BlockAbortUploadRequest:
+      type: object
+      required: [writer, ticket, key, upload_id]
+      properties:
+        writer:
+          type: string
+        ticket:
+          type: string
+        lease_epoch:
+          type: integer
+        key:
+          type: string
+        upload_id:
+          type: string
+
+    BlockStage:
+      type: object
+      required: [uploads]
+      properties:
+        uploads:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockUpload"
+
+    BlockCommitRequest:
+      type: object
+      required: [writer, ticket, expected_head, manifest_key, manifest_size, manifest_sha256]
+      properties:
+        writer:
+          type: string
+        ticket:
+          type: string
+        lease_epoch:
+          type: integer
+        expected_head:
+          type: string
+        manifest_key:
+          type: string
+        manifest_size:
+          type: integer
+        manifest_sha256:
+          type: string
+
+    BlockPackInfo:
+      type: object
+      required: [key, size, live_bytes]
+      properties:
+        key:
+          type: string
+        size:
+          type: integer
+        live_bytes:
+          type: integer
+
+    BlockStagedInfo:
+      type: object
+      required: [key, size]
+      properties:
+        key:
+          type: string
+        size:
+          type: integer
+
+    BlockInspect:
+      type: object
+      required: [block, packs, zero_extents, staged, old_manifests, readers]
+      properties:
+        block:
+          $ref: "#/components/schemas/Block"
+        head:
+          type: string
+        head_size:
+          type: integer
+        head_sha256:
+          type: string
+        manifest:
+          $ref: "#/components/schemas/BlockManifest"
+        packs:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockPackInfo"
+        zero_extents:
+          type: integer
+        writer:
+          type: string
+        ticket:
+          type: string
+        lease_expires_at:
+          type: string
+          format: date-time
+        staged:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockStagedInfo"
+        old_manifests:
+          type: integer
+        lease_epoch:
+          type: integer
+        failed_writer:
+          type: string
+        failed_at:
+          type: string
+          format: date-time
+        failed_reason:
+          type: string
+        readers:
+          type: integer
+
+    BlockSnapshot:
+      type: object
+      required: [block]
+      properties:
+        block:
+          $ref: "#/components/schemas/Block"
+        head:
+          type: string
+        manifest:
+          $ref: "#/components/schemas/BlockManifest"
+        manifest_url:
+          type: string
+        objects:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockObject"
+        reader_id:
+          type: string
+
+    BlockRecoverRequest:
+      type: object
+      properties:
+        force:
+          type: boolean
+
+    BlockRecover:
+      type: object
+      required: [block, recovered, dropped_staged]
+      properties:
+        block:
+          $ref: "#/components/schemas/Block"
+        recovered:
+          type: boolean
+        released_writer:
+          type: string
+        dropped_staged:
+          type: integer
+
+    BlockReaderReleased:
+      type: object
+      required: [released]
+      properties:
+        released:
+          type: string
+
+    BlockDeleted:
+      type: object
+      required: [deleted]
+      properties:
+        deleted:
+          type: string
+
+    BlockReleased:
+      type: object
+      required: [released]
+      properties:
+        released:
+          type: boolean
+
+    BlockFailed:
+      type: object
+      required: [failed]
+      properties:
+        failed:
+          type: boolean
+
 x-tnt-node-control:
   description: |
     The control channel: a machine holds **one** WebSocket to the platform.

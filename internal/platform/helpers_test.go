@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"gitea.com/tnthub/tnt/internal/blockstore"
 	"gitea.com/tnthub/tnt/internal/sign"
 	"gitea.com/tnthub/tnt/internal/store"
 )
@@ -112,7 +114,36 @@ func newTestProject(t *testing.T, db *store.Store, name string) testProject {
 	}
 	project := testProject{id: p.ID, key: key}
 	saveTestProject(t, db.Path(), name, project)
+	if p.System {
+		seedTestRootfsAt(t, db.Path(), p.ID)
+	}
 	return project
+}
+
+func seedTestRootfsAt(t *testing.T, statePath, projectID string) {
+	t.Helper()
+	bs, err := blockstore.Open(statePath)
+	if err != nil {
+		t.Fatalf("open blockstore: %v", err)
+	}
+	defer bs.Close()
+	if existing, err := bs.PublicByName(context.Background(), "rootfs"); err == nil && len(existing) > 0 {
+		return
+	}
+	b, err := bs.Create(context.Background(), projectID, "rootfs", 10<<30, "ext4")
+	if err != nil {
+		t.Fatalf("create rootfs block: %v", err)
+	}
+	if _, err := bs.SetPublic(context.Background(), projectID, true, b.ID, true); err != nil {
+		t.Fatalf("publish rootfs block: %v", err)
+	}
+	manifest := `{"size":10737418240,"fs":"ext4","extents":[]}`
+	if _, err := bs.DB().Exec(`UPDATE blocks SET head_manifest_key = 'seed:rootfs' WHERE id = ?`, b.ID); err != nil {
+		t.Fatalf("seed rootfs head: %v", err)
+	}
+	if _, err := bs.DB().Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, json, size, sha256, created_at) VALUES ('seed:rootfs', ?, ?, ?, '', ?)`, b.ID, manifest, len(manifest), time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("seed rootfs manifest: %v", err)
+	}
 }
 
 // tryLoadTestProject returns the project with that name, if the test

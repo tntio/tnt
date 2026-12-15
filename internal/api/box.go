@@ -167,7 +167,16 @@ func decodeBoxes(raw json.RawMessage) ([]Box, error) {
 // The request names the box and nothing else: the platform picks the
 // fleet, so the client never says which one.
 func (c *Client) CreateBox(ctx context.Context, name string) (*Box, error) {
-	body, err := json.Marshal(map[string]string{"name": name})
+	return c.CreateBoxWithBlock(ctx, name, "")
+}
+
+// CreateBoxWithBlock creates a sandbox bound to a root block.
+func (c *Client) CreateBoxWithBlock(ctx context.Context, name, block string) (*Box, error) {
+	req := map[string]string{"name": name}
+	if block != "" {
+		req["block"] = block
+	}
+	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}

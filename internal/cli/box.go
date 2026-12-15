@@ -503,7 +503,20 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	defer conn.close()
 
-	box, err := conn.client.CreateBox(ctx, name)
+	blockID := ""
+	if g.blockSet {
+		if strings.TrimSpace(g.block) == "" {
+			fmt.Fprintln(env.Stderr, "tnt box create: --block needs a block name")
+			return ExitUsage
+		}
+		block, err := resolveBlock(ctx, conn.client, g.block)
+		if err != nil {
+			reportAPIError(env, "tnt box create", err)
+			return ExitError
+		}
+		blockID = block.ID
+	}
+	box, err := conn.client.CreateBoxWithBlock(ctx, name, blockID)
 	if err != nil {
 		reportAPIError(env, "tnt box create", err)
 		return ExitError

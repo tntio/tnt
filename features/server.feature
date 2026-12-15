@@ -53,21 +53,6 @@
     并且 错误输出应该包含 401
     当 我停止它
 
-  场景: 不指定 endpoint 时客户端自己起一个平台
-    当 我用自动启动的平台执行 "tnt project create web"
-    那么 退出码应该是 0
-    并且 输出应该包含 Project web created
-    并且 本地保存的 project id 应该以 prj_ 开头
-
-  场景: 自动启动的平台也能建沙箱
-    当 我用自动启动的平台执行 "tnt project create web"
-    并且 我用自动启动的平台执行 "tnt fleet create pool"
-    并且 我用自动启动的平台执行 "tnt fleet join pool"
-    并且 我给机群 pool 加一台机器
-    并且 我用自动启动的平台执行 "tnt box create web"
-    那么 退出码应该是 0
-    并且 输出应该包含 Box web created
-
   场景: 服务器记录每个请求
     假如 我启动 "tnt server --addr 127.0.0.1:0"
     那么 平台 API 服务器已就绪

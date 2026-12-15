@@ -61,8 +61,7 @@ func Server(exe, addr, statePath, gatewayAddr string) Descriptor {
 // Gateway returns the descriptor for the box gateway.
 //
 // The platform endpoint goes in the environment because a public connection
-// to a sleeping box has to ask the platform to wake it. The gateway cannot
-// start a platform inside itself and expect it to stay.
+// to a sleeping box has to ask the platform to wake it.
 func Gateway(exe, addr, statePath, endpoint string) Descriptor {
 	exec := []string{exe, "gateway", "--addr", addr}
 	if statePath != "" {
@@ -81,8 +80,8 @@ func Gateway(exe, addr, statePath, endpoint string) Descriptor {
 
 // Fleet returns the descriptor for the fleet node.
 //
-// The agent needs a platform endpoint: it is a separate process, so it
-// cannot start a platform inside itself and expect it to stay.
+// The platform endpoint is passed to the daemon so it talks to the same
+// platform the CLI configured it against.
 func Fleet(exe, endpoint, fleetDir string) Descriptor {
 	exec := []string{exe, "fleet", "node"}
 	if endpoint != "" {

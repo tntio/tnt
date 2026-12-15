@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockwriter"
 	"gitea.com/tnthub/tnt/internal/node"
 	"gitea.com/tnthub/tnt/internal/sandbox"
 	"gitea.com/tnthub/tnt/internal/sshd"
@@ -199,11 +200,6 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 		fmt.Fprintln(env.Stderr, "tnt fleet node: expected no arguments")
 		return ExitUsage
 	}
-	if g.endpoint == "" {
-		fmt.Fprintln(env.Stderr, "tnt fleet node: the node needs a platform endpoint — name the platform with `tnt project create <name> --endpoint <url>` or set TNT_BASE_URL")
-		return ExitUsage
-	}
-
 	// The node file says which fleet this machine serves, and where it
 	// keeps its boxes. It is read first, because it says where the
 	// boxes live — but a machine that has not joined a fleet is only
@@ -294,7 +290,17 @@ func fleetNode(ctx context.Context, g *globals, args []string, env *Env) int {
 		CPUs:          runtime.NumCPU(),
 		MemoryMiB:     machineMemoryMiB(),
 		SharedFS:      shared,
+		FleetDir:      dir,
 		Logf:          logf,
+	}
+	if _, isStub := boxes.(*sandbox.Stub); !isStub {
+		if env.Sandbox == nil {
+			client.BlockMounter = &nodeBlockMounter{client: &api.Client{
+				Endpoint: conn.endpoint,
+				Project:  conn.credential.ID,
+				Key:      &conn.credential.Key,
+			}, fleetDir: dir}
+		}
 	}
 	defer client.Close()
 
@@ -360,6 +366,19 @@ func machineMemoryMiB() int {
 		return kb / 1024
 	}
 	return 0
+}
+
+// nodeBlockMounter mounts box root blocks with the platform's writer API.
+type nodeBlockMounter struct {
+	client   *api.Client
+	fleetDir string
+}
+
+func (m *nodeBlockMounter) MountRoot(ctx context.Context, boxID, mountpoint string, spec node.BlockStart) (node.BlockHandle, error) {
+	return blockwriter.MountRoot(ctx, m.client, mountpoint, blockwriter.MountSpec{
+		BlockID: spec.ID, BlockName: spec.Name, FS: spec.FS, Size: spec.Size,
+		Writer: spec.Writer, Ticket: spec.Ticket,
+	})
 }
 
 // nodeFleet decides which fleet the node serves.

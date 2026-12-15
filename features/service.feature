@@ -49,12 +49,6 @@
     那么 退出码应该是 0
     并且 输出应该包含 is not running
 
-  场景: 机群服务需要一个平台地址
-    假如 我有一个 project
-    当 我用自动启动的平台执行 "tnt fleet service install"
-    那么 退出码应该是 2
-    并且 错误输出应该包含 needs a platform endpoint
-
   场景: 没装过的服务是停止状态
     当 我执行 "tnt server service status"
     那么 退出码应该是 0

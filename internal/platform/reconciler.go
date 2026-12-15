@@ -6,6 +6,8 @@ import (
 	"log"
 	"time"
 
+	"gitea.com/tnthub/tnt/internal/api"
+	nodecontrol "gitea.com/tnthub/tnt/internal/node"
 	"gitea.com/tnthub/tnt/internal/store"
 )
 
@@ -119,6 +121,7 @@ func (r *Reconciler) reclaimDeadNodes(now time.Time) {
 			continue
 		}
 		for _, box := range boxes {
+			r.hub.releaseBoxBlock(box.ID)
 			r.logf("the machine %s has been gone for %s — the box %s is put to sleep",
 				node.Host, now.Sub(at).Round(time.Second), box.Name)
 		}
@@ -140,7 +143,20 @@ func (r *Reconciler) promoteWaiting() {
 			continue
 		}
 
-		if err := r.hub.Start(node.ID, placed.ID, placed.Name); err != nil {
+		var startBlock *nodecontrol.BlockStart
+		claimed, ticket, claimErr := r.hub.ClaimBoxBlock(placed.ID)
+		if claimErr != nil {
+			r.logf("could not claim the root block of the box %s: %v", placed.Name, claimErr)
+			if err := r.store.SetBoxState(placed.ID, api.BoxStateError,
+				"the box could not be started: "+claimErr.Error()); err != nil {
+				r.logf("could not record the state of the box %s: %v", placed.Name, err)
+			}
+			continue
+		}
+		if claimed.ID != "" {
+			startBlock = blockStartMessage(claimed, ticket)
+		}
+		if err := r.hub.StartWithBlock(node.ID, placed.ID, placed.Name, startBlock); err != nil {
 			// The machine did not take it after all. The box goes
 			// back to waiting rather than looking like it is
 			// running: the next tick may find it another machine.

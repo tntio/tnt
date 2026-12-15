@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +59,15 @@ const registerTimeout = 15 * time.Second
 // machine still.
 const stopTimeout = 30 * time.Second
 
+// shutdownTimeout is how long Close may spend stopping boxes whose root
+// blocks are mounted in this process and finishing those blocks.
+//
+// The NBD server for a box root block lives in this process. If the process
+// goes away without unmounting the block and releasing its writer, the kernel
+// keeps the mount attached to a dead NBD device and every access returns EIO.
+// That has to finish before systemd's stop timeout kills the process.
+const shutdownTimeout = 20 * time.Second
+
 // Client is a machine's side of the control channel.
 //
 // It holds one WebSocket to the platform, says hello, and then does what
@@ -80,6 +90,18 @@ type Client struct {
 	// Sandbox runs the boxes this machine carries. It is what makes a
 	// box runnable and says where to reach it.
 	Sandbox sandbox.Sandbox
+
+	// BlockMounter mounts a box's root block on this machine. nil is the
+	// stand-in: an empty block still has no /sbin/init.
+	BlockMounter BlockMounter
+
+	// FleetDir is where this machine keeps its boxes and mounted blocks.
+	FleetDir string
+
+	blockMu      sync.Mutex
+	blockMountMu sync.Mutex
+	blockHandles map[string]BlockHandle
+	closing      bool
 
 	// Fleet and Host say which fleet this machine serves.
 	Fleet string
@@ -336,8 +358,20 @@ func (c *Client) start(conn *websocket.Conn, msg Message) {
 		ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 		defer cancel()
 
-		if err := c.Sandbox.Start(ctx, msg.BoxID); err != nil {
+		rootfs, err := c.mountBlock(ctx, msg)
+		if err != nil {
 			c.logf("could not start the box %s: %v", msg.Box, err)
+			c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
+			return
+		}
+
+		if err := c.startSandbox(ctx, msg.BoxID, rootfs); err != nil {
+			c.logf("could not start the box %s: %v", msg.Box, err)
+			if rootfs != "" {
+				closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Minute)
+				_ = c.closeBlock(closeCtx, msg.BoxID)
+				closeCancel()
+			}
 			c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
 			return
 		}
@@ -346,6 +380,103 @@ func (c *Client) start(conn *websocket.Conn, msg Message) {
 		c.ReportState(msg.BoxID, api.BoxStateRunning, "the box came up")
 		c.reportRunningNow()
 	}()
+}
+
+// mountBlock mounts the root block a start frame names, if any.
+func (c *Client) mountBlock(ctx context.Context, msg Message) (string, error) {
+	if msg.BlockID == "" {
+		return "", nil
+	}
+	if c.BlockMounter == nil {
+		if msg.BlockEmpty {
+			return "", fmt.Errorf("the rootfs has no /sbin/init — a box boots its own init as PID 1")
+		}
+		return "", nil
+	}
+	if strings.TrimSpace(c.FleetDir) == "" {
+		return "", fmt.Errorf("this machine has no fleet directory for the block")
+	}
+
+	// A box can be woken by a start and by a shell assign at the same
+	// time. Mount the root block once and share the handle; mounting it
+	// twice would race the NBD device and the mountpoint.
+	c.blockMountMu.Lock()
+	defer c.blockMountMu.Unlock()
+
+	c.blockMu.Lock()
+	if c.closing {
+		c.blockMu.Unlock()
+		return "", fmt.Errorf("this machine is shutting down")
+	}
+	existing := c.blockHandles[msg.BoxID]
+	c.blockMu.Unlock()
+	if existing != nil {
+		return existing.Rootfs(), nil
+	}
+
+	mountpoint := sandbox.BoxRootfsPath(filepath.Join(c.FleetDir, "boxes"), msg.BoxID)
+	spec := BlockStart{
+		ID: msg.BlockID, Name: msg.BlockName, FS: msg.BlockFS,
+		Size: msg.BlockSize, Empty: msg.BlockEmpty,
+		Writer: msg.BlockWriter, Ticket: msg.BlockTicket,
+	}
+	h, err := c.BlockMounter.MountRoot(ctx, msg.BoxID, mountpoint, spec)
+	if err != nil {
+		return "", err
+	}
+	c.blockMu.Lock()
+	if c.closing {
+		c.blockMu.Unlock()
+		c.closeBoxBlockWhileShuttingDown(msg.BoxID, h)
+		return "", fmt.Errorf("this machine is shutting down")
+	}
+	if c.blockHandles == nil {
+		c.blockHandles = map[string]BlockHandle{}
+	}
+	c.blockHandles[msg.BoxID] = h
+	c.blockMu.Unlock()
+	return h.Rootfs(), nil
+}
+
+// startSandbox starts the box, using the mounted rootfs when it has one.
+func (c *Client) startSandbox(ctx context.Context, boxID, rootfs string) error {
+	if rootfs != "" {
+		if starter, ok := c.Sandbox.(interface {
+			StartRootfs(ctx context.Context, box, rootfs string) error
+		}); ok {
+			return starter.StartRootfs(ctx, boxID, rootfs)
+		}
+	}
+	return c.Sandbox.Start(ctx, boxID)
+}
+
+// closeBlock unmounts and releases the box's root block.
+func (c *Client) closeBlock(ctx context.Context, boxID string) error {
+	c.blockMountMu.Lock()
+	c.blockMu.Lock()
+	h := c.blockHandles[boxID]
+	delete(c.blockHandles, boxID)
+	c.blockMu.Unlock()
+	c.blockMountMu.Unlock()
+	if h == nil {
+		return nil
+	}
+	return h.Close(ctx)
+}
+
+// closeBoxBlockWhileShuttingDown stops a box whose mount was finishing as
+// shutdown began, then closes the root block with the same shutdown budget.
+func (c *Client) closeBoxBlockWhileShuttingDown(boxID string, h BlockHandle) {
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if c.Sandbox != nil {
+		if err := c.Sandbox.Stop(ctx, boxID); err != nil {
+			c.logf("could not stop the box %s while shutting down: %v", boxID, err)
+		}
+	}
+	if err := h.Close(ctx); err != nil {
+		c.logf("could not finish the root block of the box %s while shutting down: %v", boxID, err)
+	}
 }
 
 // sleep puts a box to sleep.
@@ -374,6 +505,14 @@ func (c *Client) sleep(msg Message) {
 
 		if err := c.Sandbox.Stop(ctx, msg.BoxID); err != nil {
 			c.logf("could not put the box %s to sleep: %v", msg.Box, err)
+			c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
+			return
+		}
+
+		// The final checkpoint of the root block is committed before
+		// the box says it is asleep.
+		if err := c.closeBlock(ctx, msg.BoxID); err != nil {
+			c.logf("could not finish the root block of the box %s: %v", msg.Box, err)
 			c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
 			return
 		}
@@ -430,8 +569,18 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 	//
 	// The box is started first: a published port is a port of a box that
 	// is running.
-	if err := c.Sandbox.Start(ctx, msg.BoxID); err != nil {
+	rootfs, err := c.mountBlock(ctx, msg)
+	if err != nil {
 		c.logf("could not run the box %s: %v", msg.Box, err)
+		c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
+		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
+		return
+	}
+	if err := c.startSandbox(ctx, msg.BoxID, rootfs); err != nil {
+		c.logf("could not run the box %s: %v", msg.Box, err)
+		if rootfs != "" {
+			_ = c.closeBlock(context.Background(), msg.BoxID)
+		}
 		// The box could not be started. The platform is told, so the
 		// box's state says what happened and not only that it is not
 		// running.
@@ -487,8 +636,18 @@ func (c *Client) assignShell(ctx context.Context, conn *websocket.Conn, msg Mess
 		return
 	}
 
-	if err := c.Sandbox.Start(ctx, msg.BoxID); err != nil {
+	rootfs, err := c.mountBlock(ctx, msg)
+	if err != nil {
 		c.logf("could not run the box %s: %v", msg.Box, err)
+		c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
+		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
+		return
+	}
+	if err := c.startSandbox(ctx, msg.BoxID, rootfs); err != nil {
+		c.logf("could not run the box %s: %v", msg.Box, err)
+		if rootfs != "" {
+			_ = c.closeBlock(context.Background(), msg.BoxID)
+		}
 		c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
 		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
 		return
@@ -590,6 +749,8 @@ func (c *Client) unassign(msg Message) {
 // connection drops in the middle of it.
 func (c *Client) removeBox(msg Message) {
 	if c.Sandbox == nil {
+		c.logf("could not take the box %s away: this machine has no sandbox to run boxes in", msg.Box)
+		c.reportRemoved(msg.BoxID, fmt.Errorf("this machine has no sandbox to run boxes in"))
 		return
 	}
 
@@ -607,13 +768,59 @@ func (c *Client) removeBox(msg Message) {
 		ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
 		defer cancel()
 
+		// Stop the container first; then finish the root block's final
+		// checkpoint and unmount it before taking the box's files away.
+		// The block is mounted at boxes/<box>/rootfs, so removing the
+		// box directory while it is still mounted would delete the
+		// filesystem inside the block.
+		if err := c.Sandbox.Stop(ctx, box); err != nil {
+			c.logf("could not take the box %s away: %v", name, err)
+			c.reportRemoved(box, fmt.Errorf("the box could not be taken away: %w", err))
+			return
+		}
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Minute)
+		closeErr := c.closeBlock(closeCtx, box)
+		closeCancel()
+		if closeErr != nil {
+			c.logf("could not finish the root block of the box %s: %v", name, closeErr)
+			c.reportRemoved(box, fmt.Errorf("the root block could not be finished: %w", closeErr))
+			return
+		}
 		if err := c.Sandbox.Remove(ctx, box); err != nil {
 			c.logf("could not take the box %s away: %v", name, err)
+			c.reportRemoved(box, fmt.Errorf("the box could not be taken away: %w", err))
 			return
 		}
 		c.logf("removed the box %s", name)
+		c.reportRemoved(box, nil)
 		c.reportRunningNow()
 	}()
+}
+
+// reportRemoved tells the platform that the box has been taken away, or
+// why it could not be. The platform waits for this before it deletes the
+// box's record and releases its root block's binding.
+func (c *Client) reportRemoved(boxID string, err error) {
+	if strings.TrimSpace(boxID) == "" {
+		return
+	}
+	c.connMu.Lock()
+	conn := c.conn
+	c.connMu.Unlock()
+	if conn == nil {
+		return
+	}
+	msg := Message{Type: TypeRemoved, BoxID: boxID}
+	if err != nil {
+		msg.Error = err.Error()
+	}
+	raw, encErr := Encode(msg)
+	if encErr != nil {
+		return
+	}
+	c.writeMu.Lock()
+	conn.WriteMessage(websocket.TextMessage, raw)
+	c.writeMu.Unlock()
 }
 
 // releaseBox lets a box go.
@@ -648,6 +855,9 @@ func (c *Client) releaseBox(msg Message) {
 			c.logf("could not let the box %s go: %v", name, err)
 			return
 		}
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Minute)
+		_ = c.closeBlock(closeCtx, box)
+		closeCancel()
 		// The box is asleep here. It runs on another machine now.
 		c.ReportState(box, api.BoxStateSuspend, "the box runs on another machine now")
 		c.logf("let the box %s go — it runs on another machine now", name)
@@ -767,8 +977,11 @@ func (c *Client) reply(conn *websocket.Conn, msg Message) {
 
 // Close closes everything the machine holds open.
 //
-// The boxes keep running: they are containers, and a machine that loses
-// its control connection has not lost its work.
+// Boxes without a root block keep running: they are containers, and a machine
+// that loses its control connection has not lost its work. A box whose root
+// block is mounted here cannot keep running: the NBD server for that block is
+// this process, so Close stops the box and closes the block cleanly (unmount,
+// disconnect NBD and final checkpoint) before returning.
 func (c *Client) Close() {
 	if c.Publisher != nil {
 		c.Publisher.Close()
@@ -778,9 +991,38 @@ func (c *Client) Close() {
 	// does not go while a container is half stopped.
 	c.removing.Wait()
 
+	// No new root block may be mounted once shutdown starts. A mount that
+	// was already in flight sees closing and closes its own handle before
+	// releasing blockMountMu, so waiting for that lock makes sure no NBD
+	// device is left behind when Close returns.
+	c.blockMu.Lock()
+	c.closing = true
+	c.blockMu.Unlock()
+	c.blockMountMu.Lock()
+	c.blockMountMu.Unlock()
+
+	// The handles are taken out of the map under the lock so a concurrent
+	// closeBlock cannot close one of them twice.
+	c.blockMu.Lock()
+	handles := c.blockHandles
+	c.blockHandles = nil
+	c.blockMu.Unlock()
+
+	if len(handles) > 0 {
+		var wg sync.WaitGroup
+		for boxID, h := range handles {
+			wg.Add(1)
+			go func(boxID string, h BlockHandle) {
+				defer wg.Done()
+				c.closeBoxBlockWhileShuttingDown(boxID, h)
+			}(boxID, h)
+		}
+		wg.Wait()
+	}
+
 	// A stand-in sandbox holds its listeners in this process, and they
 	// go with it. A podman sandbox has nothing to close: its containers
-	// are the boxes, and they stay up.
+	// without root blocks are the boxes, and they stay up.
 	if closer, ok := c.Sandbox.(io.Closer); ok {
 		closer.Close()
 	}

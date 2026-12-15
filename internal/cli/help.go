@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"gitea.com/tnthub/tnt/internal/api"
 )
 
 // wantsHelp says whether the command line asks for help.
@@ -59,6 +61,7 @@ const (
 // followed by a word it does not know.
 var helpTopics = map[string]helpKind{
 	"box":   helpOfGroup,
+	"block": helpOfGroup,
 	"fleet": helpOfGroup,
 
 	"project":         helpOfGroup,
@@ -81,6 +84,21 @@ var helpTopics = map[string]helpKind{
 	"box publish":      helpOfLeaf,
 	"box unpublish":    helpOfLeaf,
 	"box ssh":          helpOfLeaf,
+
+	"block create":  helpOfLeaf,
+	"block fork":    helpOfLeaf,
+	"block list":    helpOfLeaf,
+	"block show":    helpOfLeaf,
+	"block inspect": helpOfLeaf,
+	"block delete":  helpOfLeaf,
+	"block public":  helpOfLeaf,
+	"block mount":   helpOfLeaf,
+	"block umount":  helpOfLeaf,
+	"block recover": helpOfLeaf,
+	"block export":  helpOfLeaf,
+	"block import":  helpOfLeaf,
+	"block compact": helpOfLeaf,
+	"block cache":   helpOfLeaf,
 
 	"fleet create":          helpOfLeaf,
 	"fleet list":            helpOfLeaf,
@@ -132,6 +150,9 @@ func printHelp(w io.Writer, path []string, system bool) bool {
 	if path[0] == "fleet" && !system {
 		return false
 	}
+	if len(path) > 1 && path[0] == "block" && path[1] == "public" && !system {
+		return false
+	}
 
 	for n := len(path); n > 0; n-- {
 		key := strings.Join(path[:n], " ")
@@ -145,13 +166,13 @@ func printHelp(w io.Writer, path []string, system bool) bool {
 		if n < len(path) && kind == helpOfGroup {
 			return false
 		}
-		return writeHelpTopic(w, key)
+		return writeHelpTopic(w, key, system)
 	}
 	return false
 }
 
 // writeHelpTopic writes the help of one known topic.
-func writeHelpTopic(w io.Writer, key string) bool {
+func writeHelpTopic(w io.Writer, key string, system bool) bool {
 	switch key {
 	case "project":
 		projectHelp(w)
@@ -159,9 +180,10 @@ func writeHelpTopic(w io.Writer, key string) bool {
 		writeHelp(w, "tnt project create", "Create a project.", `  tnt project create <name> [--endpoint <url>]
 
 Flags:
-  --endpoint <url>      The platform to create the project on. Without it, a
-                        platform is started in this process. The address may
-                        be the host alone: the /api/v1 prefix is added.
+  --endpoint <url>      The platform to create the project on. Without it,
+                        the project uses the remembered platform, or the
+                        default platform (`+api.DefaultEndpoint+`). The address
+                        may be the host alone: the /api/v1 prefix is added.
 
 A project is a key pair. The private key is made here and never leaves;
 the platform keeps the public half. The endpoint is remembered with the
@@ -190,10 +212,14 @@ their owner.`)
 	case "box":
 		boxHelp(w)
 	case "box create":
-		writeHelp(w, "tnt box create", "Create a sandbox.", `  tnt box create <box-name>
+		writeHelp(w, "tnt box create", "Create a sandbox.", `  tnt box create <box-name> [--block <block>]
 
 The name is a label: it does not have to be unique, and it does not have to
 be a domain name. The id is what tells two boxes apart.
+
+--block names the block that becomes the box's root filesystem. Without it
+the platform forks the public block named rootfs into a new block named
+after the box.
 
 The platform picks the fleet and the machine: the newest fleet the account
 may use, and the least loaded machine in it that still has room. A new box
@@ -297,6 +323,105 @@ used. Put this in ~/.ssh/config:
   	LogLevel ERROR
 
 and then ssh mybox.tnthub goes into mybox.`)
+	case "block":
+		blockHelp(w, system)
+	case "block create":
+		writeHelp(w, "tnt block create", "Create an empty block.", `  tnt block create <block-name> [--size <size>] [--fs <fs>]
+
+Flags:
+  --size <size>   Size with a K/M/G/T suffix (default 10G, at most 16T)
+  --fs <fs>       ext4 (default) or xfs`)
+	case "block fork":
+		writeHelp(w, "tnt block fork", "Fork a block from a parent.", `  tnt block fork <block-name> --from <block>
+
+The fork starts from the parent's current published version, inherits its
+filesystem and size, and copies no data. The parent may be your own block
+or a public one.`)
+	case "block list":
+		writeHelp(w, "tnt block list", "List your blocks and public blocks.", `  tnt block list
+
+Columns: NAME ID SIZE FS STATE ACCESS.`)
+	case "block show":
+		writeHelp(w, "tnt block show", "Show one block.", `  tnt block show <block>`)
+	case "block inspect":
+		writeHelp(w, "tnt block inspect", "Show a block's published head and metadata.", `  tnt block inspect <block>
+
+This is a read-only view: it does not access the object store, take a writer
+lease or change the block. It shows the head manifest, extents, packs,
+writer lease and staged objects.`)
+	case "block delete":
+		writeHelp(w, "tnt block delete", "Delete a block.", `  tnt block delete <block>
+
+A block bound to a box or attached to a writer cannot be deleted.`)
+	case "block public":
+		writeHelp(w, "tnt block public", "Make one of the system project's blocks public.", `  tnt block public <block>
+
+Public blocks are visible to every project, and can only be forked. This
+command is for the system project only.`)
+	case "block mount":
+		writeHelp(w, "tnt block mount", "Mount a block on this Linux machine.", `  tnt block mount <block> <mountpoint> [--read-only]
+
+The command starts a background daemon, waits until the filesystem is
+mounted, then returns. The daemon stays as the block's writer until
+tnt block umount unmounts it, publishes the final checkpoint and releases
+the block.
+
+Flags:
+  --read-only   Mount the block without taking the writer lease
+
+With --read-only the block is mounted read-only from its current published
+head. It does not claim the block, so it can also be mounted while another
+writer or box is using it, and unmounting leaves the block untouched.`)
+	case "block umount":
+		writeHelp(w, "tnt block umount", "Unmount a block mounted by tnt.", `  tnt block umount <mountpoint>`)
+	case "block recover":
+		writeHelp(w, "tnt block recover", "Release a stale writer lease on a block.", `  tnt block recover <block> [--force]
+
+Recover releases the block's writer lease and drops the writer's staged
+uploads while keeping the published head. Without --force it only releases
+a lease that has expired. With --force it also releases a lease that has not
+expired yet; the old writer is fenced out and its unpublished writes are
+discarded.
+
+Recover checks that the head manifest and its packs still exist before it
+releases the lease.
+
+Flags:
+  --force   Release the lease even if it has not expired`)
+	case "block export":
+		writeHelp(w, "tnt block export", "Export a block's published head as a raw image.", `  tnt block export <block> <file> [--force]
+
+Export writes the block's current published head as a sparse raw image file
+of the block's virtual size. It takes a reader pin, not the writer lease, so
+it also works while another writer or box is using the block. The destination
+must not exist unless --force is given.
+
+Flags:
+  --force   Overwrite the destination file if it exists`)
+	case "block import":
+		writeHelp(w, "tnt block import", "Import a raw image exported by tnt block export.", `  tnt block import <block> <file> [--force]
+
+Import restores a raw sparse image produced by tnt block export into a block.
+The image must be exactly the block's virtual size and match its filesystem.
+A newly created empty block is imported into directly; an existing block's
+published filesystem is replaced completely only with --force.
+
+Flags:
+  --force   Replace a block that already has a published filesystem`)
+	case "block compact":
+		writeHelp(w, "tnt block compact", "Compact a detached block's packs.", `  tnt block compact <block>
+
+Compact takes a short writer lease, rewrites sparse packs and merges packs
+into a new manifest, commits it and releases the block. The block must be
+detached.`)
+	case "block cache":
+		writeHelp(w, "tnt block cache", "Inspect or clear the shared block range cache.", `  tnt block cache status
+  tnt block cache clear
+  tnt block cache prewarm <block>
+
+Blocks cache immutable 1 MiB pack ranges on disk, shared by every mount
+process on this machine (TNT_BLOCK_CACHE_DIR, default /var/cache/tnt/blocks
+on Linux). Prewarm reads a block's live extents into that cache.`)
 	case "fleet":
 		fleetHelp(w)
 	case "fleet create":
@@ -348,10 +473,11 @@ reach each other.`)
   tnt server service install|start|stop|status
 
 Flags:
-  --addr <host:port>     Listen address (default `+DefaultServerAddr+`)
-  --gateway <addr>       Where the machines publish (default the gateway address)
-  --state <path>         Database to serve (default the platform's database)
-  --quiet                Do not log the requests`)
+  --addr <host:port>            Listen address (default `+DefaultServerAddr+`)
+  --gateway <addr>              Where the machines publish (default the gateway address)
+  --state <path>                Database to serve (default the platform's database)
+  --block-repository <url>      Object store for blocks (or TNT_BLOCK_REPOSITORY)
+  --quiet                       Do not log the requests`)
 	case "server service", "server service install", "server service start", "server service stop", "server service status":
 		writeHelp(w, "tnt server service", "Manage the platform server service.", `  tnt server service install|start|stop|status [--addr <host:port>] [--state <path>]`)
 	case "gateway":
@@ -389,6 +515,7 @@ Commands:
   tnt project   Projects: create, list, use, current, rotate, forget, delete
   tnt box       Sandboxes: create, list, delete, start, stop, events, connections,
                 port-forward, publish, unpublish, ssh
+  tnt block     Blocks: create, fork, list, show, delete, mount, umount
   tnt server    Serve the platform API locally
   tnt gateway   Serve the box gateway locally
   tnt version   Print the version
@@ -454,6 +581,39 @@ The platform picks the fleet and the machine: a box does not name either.
 
 A box may be named by its id or by its name. An id always wins; a name
 has to be the name of exactly one of your boxes.
+`)
+}
+
+// blockHelp is the block group's help.
+func blockHelp(w io.Writer, system bool) {
+	fmt.Fprint(w, `tnt block — blocks (disks)
+
+Usage:
+  tnt block <command> [args] [flags]
+
+Commands:
+  tnt block create <name> [--size] [--fs]   Create an empty block
+  tnt block fork <name> --from <block>      Fork a block from a parent
+  tnt block list                            List your blocks and public blocks
+  tnt block show <block>                    Show one block
+  tnt block inspect <block>                 Show a block's head and metadata
+  tnt block delete <block>                  Delete a block
+  tnt block mount <block> <mountpoint>      Mount a block on Linux (root)
+  tnt block mount ... --read-only           Mount without the writer lease
+  tnt block umount <mountpoint>             Unmount a block mounted by tnt
+  tnt block recover <block> [--force]       Release a stale writer lease
+  tnt block export <block> <file> [--force] Export a raw image
+  tnt block import <block> <file> [--force] Import a raw image into a block
+  tnt block compact <block>                 Compact a detached block's packs
+  tnt block cache status|clear|prewarm      Manage the shared range cache
+`)
+	if system {
+		fmt.Fprint(w, `  tnt block public <block>                  Make one of the system project's blocks public
+`)
+	}
+	fmt.Fprint(w, `
+A block belongs to a project. Public blocks are visible to everybody and
+can only be forked.
 `)
 }
 

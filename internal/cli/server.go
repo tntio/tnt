@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
+	"strings"
 
 	"gitea.com/tnthub/tnt/internal/platform"
 )
@@ -47,6 +49,17 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 
 	srv := platform.NewLocalServer(statePath)
+
+	repository := g.blockRepository
+	if repository == "" {
+		repository = strings.TrimSpace(os.Getenv("TNT_BLOCK_REPOSITORY"))
+	}
+	if repository != "" {
+		if err := srv.SetBlockRepository(repository); err != nil {
+			fmt.Fprintf(env.Stderr, "tnt server: %v\n", err)
+			return ExitUsage
+		}
+	}
 
 	// The request log goes to stderr, so stdout stays clean for the
 	// banner — and for piping.

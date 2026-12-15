@@ -27,6 +27,7 @@ package main_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -41,6 +42,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"gitea.com/tnthub/tnt/internal/blockstore"
 )
 
 // e2eTimeout is how long the test waits for a process to say something.
@@ -243,6 +246,48 @@ func (e *e2e) createProject() {
 	}
 	if !strings.Contains(out, "prj_") {
 		e.t.Fatalf("建 project 没有报出 id:\n%s", out)
+	}
+	e.seedRootfs()
+}
+
+// seedRootfs publishes the public rootfs block that a box created without
+// an explicit block forks.
+func (e *e2e) seedRootfs() {
+	e.t.Helper()
+
+	db, err := sql.Open("sqlite", e.statePath)
+	if err != nil {
+		e.t.Fatalf("打开数据库失败: %v", err)
+	}
+	var projectID string
+	err = db.QueryRow(`SELECT id FROM projects WHERE system = 1 LIMIT 1`).Scan(&projectID)
+	db.Close()
+	if err != nil {
+		e.t.Fatalf("找不到系统 project: %v", err)
+	}
+
+	bs, err := blockstore.Open(e.statePath)
+	if err != nil {
+		e.t.Fatalf("打开 blockstore 失败: %v", err)
+	}
+	defer bs.Close()
+	if existing, err := bs.PublicByName(context.Background(), "rootfs"); err == nil && len(existing) > 0 {
+		return
+	}
+	b, err := bs.Create(context.Background(), projectID, "rootfs", 10<<30, "ext4")
+	if err != nil {
+		e.t.Fatalf("建 rootfs 块失败: %v", err)
+	}
+	if _, err := bs.SetPublic(context.Background(), projectID, true, b.ID, true); err != nil {
+		e.t.Fatalf("发布 rootfs 块失败: %v", err)
+	}
+	manifest := `{"size":10737418240,"fs":"ext4","extents":[]}`
+	if _, err := bs.DB().Exec(`UPDATE blocks SET head_manifest_key = 'seed:rootfs' WHERE id = ?`, b.ID); err != nil {
+		e.t.Fatalf("写 rootfs head 失败: %v", err)
+	}
+	if _, err := bs.DB().Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, json, size, sha256, created_at) VALUES ('seed:rootfs', ?, ?, ?, '', ?)`,
+		b.ID, manifest, len(manifest), time.Now().UTC().Format(time.RFC3339)); err != nil {
+		e.t.Fatalf("写 rootfs manifest 失败: %v", err)
 	}
 }
 
