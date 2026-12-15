@@ -116,8 +116,17 @@ func TestStageAndCommitExtendsPublishedHead(t *testing.T) {
 		t.Fatalf("first head objects = %+v, want just %s", opened.Objects, p1key)
 	}
 
-	// The next checkpoint extends the head and refers to both the old
-	// published pack and a newly staged pack.
+	// A new writer (a fresh lease with a new ticket) extends the head and
+	// refers to both the old published pack — which keeps its old
+	// ticket's key — and a newly staged pack under the new ticket.
+	if err := bs.Release(ctx, b.ID, writer, ticket); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	lease2b, err := bs.Claim(ctx, projectID, b.ID, "client_next")
+	if err != nil {
+		t.Fatalf("claim next: %v", err)
+	}
+	writer, ticket = lease2b.Writer, lease2b.Ticket
 	p2key := "blocks/" + ticket + "/p2.pack"
 	p2data := make([]byte, api.BlockExtentSize)
 	p2data[0] = 0xBB

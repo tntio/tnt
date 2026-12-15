@@ -3237,7 +3237,10 @@ func startBackground(ctx context.Context, st *scenarioState, cmd, apiURL string,
 		st.mu.Unlock()
 	}()
 
-	deadline := time.Now().Add(3 * time.Second)
+	// A block mount formats and mounts its disk before it prints its
+	// first line; formatting a bigger disk can take a few seconds on a
+	// busy machine.
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		st.mu.Lock()
 		grown := st.stdout.Len() > before

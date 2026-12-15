@@ -82,6 +82,15 @@ func ioctl(fd uintptr, cmd uintptr, arg uintptr) error {
 	return nil
 }
 
+func nbdBusy(path string) bool {
+	name := filepath.Base(path)
+	raw, err := os.ReadFile(filepath.Join("/sys/block", name, "pid"))
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(raw)) != ""
+}
+
 func attachNBD(w *Writer) (*nbdDevice, error) {
 	// The nbd module may not be loaded yet.
 	_ = exec.Command("modprobe", "nbd").Run()
@@ -91,6 +100,17 @@ func attachNBD(w *Writer) (*nbdDevice, error) {
 		path := fmt.Sprintf("/dev/nbd%d", i)
 		f, err := os.OpenFile(path, os.O_RDWR, 0)
 		if err != nil {
+			continue
+		}
+		// One writer per device, across processes and goroutines: a
+		// device whose previous mount is still finishing its cleanup
+		// must be skipped, not reconfigured underneath it.
+		if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			f.Close()
+			continue
+		}
+		if nbdBusy(path) {
+			f.Close()
 			continue
 		}
 		pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
@@ -146,9 +166,51 @@ func attachNBD(w *Writer) (*nbdDevice, error) {
 			err := ioctl(f.Fd(), nbdDoIt, 0)
 			dev.doItErr <- err
 		}()
-		// Give the kernel a moment to bring the device up.
-		time.Sleep(50 * time.Millisecond)
+
+		// NBD_DO_IT is what actually claims the device (and sets
+		// /sys/block/nbdX/pid). Wait until it is running, or failed
+		// because somebody else claimed the device in the meantime.
+		ready := false
+		startErr := error(fmt.Errorf("the nbd device %s did not come up", path))
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			select {
+			case err := <-dev.doItErr:
+				if err == nil {
+					err = fmt.Errorf("the nbd device %s stopped before it started", path)
+				}
+				startErr = err
+				goto failed
+			default:
+			}
+			if nbdBusy(path) {
+				ready = true
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if !ready {
+			goto failed
+		}
 		break
+
+	failed:
+		_ = ioctl(f.Fd(), nbdDisconnect, 0)
+		_ = ioctl(f.Fd(), nbdClearQueue, 0)
+		peer.Close()
+		select {
+		case <-dev.doItErr:
+		case <-time.After(time.Second):
+		}
+		_ = ioctl(f.Fd(), nbdClearSock, 0)
+		if dev.kernelSock >= 0 {
+			unix.Close(dev.kernelSock)
+		}
+		f.Close()
+		dev.server.Wait()
+		dev = nil
+		_ = startErr
+		// Try the next device.
 	}
 	if dev == nil {
 		return nil, fmt.Errorf("no free /dev/nbd device — is the kernel nbd module available?")
@@ -195,6 +257,7 @@ func serveNBD(conn *os.File, w *Writer) {
 		case nbdCmdRead:
 			readData = make([]byte, length)
 			if _, err := w.ReadAt(readData, from); err != nil && err != io.EOF {
+				fmt.Fprintf(os.Stderr, "tnt block: read %s: %v\n", w.block.Name, err)
 				errno = 5
 				readData = nil
 			}
@@ -204,10 +267,12 @@ func serveNBD(conn *os.File, w *Writer) {
 				return
 			}
 			if _, err := w.WriteAt(data, from); err != nil {
+				fmt.Fprintf(os.Stderr, "tnt block: write %s: %v\n", w.block.Name, err)
 				errno = 5
 			}
 		case nbdCmdFlush:
 			if err := w.Publish(context.Background()); err != nil {
+				fmt.Fprintf(os.Stderr, "tnt block: checkpoint %s: %v\n", w.block.Name, err)
 				errno = 5
 			}
 		case nbdCmdTrim:

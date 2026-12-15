@@ -743,10 +743,14 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 	if err != nil {
 		return api.BlockLease{}, err
 	}
-	allowed := map[string]StagedObject{}
+	stagedByKey := map[string]StagedObject{}
 	for _, o := range staged {
-		allowed[o.Key] = o
+		stagedByKey[o.Key] = o
 	}
+	// Packs already published under the current head keep their old
+	// ticket's object keys: a new writer's ticket only names the newly
+	// staged objects, not the lineage's whole history.
+	publishedPacks := map[string]StagedObject{}
 	if b.HeadManifestKey != "" {
 		rows, err := tx.QueryContext(ctx, `SELECT object_key, size, sha256
 			FROM block_manifest_objects WHERE manifest_key = ?`, b.HeadManifestKey)
@@ -760,15 +764,12 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 				rows.Close()
 				return api.BlockLease{}, err
 			}
-			if _, exists := allowed[o.Key]; !exists {
-				allowed[o.Key] = o
-			}
+			publishedPacks[o.Key] = o
 		}
 		if err := rows.Close(); err != nil {
 			return api.BlockLease{}, err
 		}
 	}
-	stagedByKey := allowed
 	manifestStaged, ok := stagedByKey[manifestKey]
 	if !ok || manifestStaged.Kind != "manifest" {
 		return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest,
@@ -798,10 +799,16 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 		if e.Zero {
 			continue
 		}
-		if e.Pack == "" || !validObjectKey(b, ticket, e.Pack) {
-			return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest, "the manifest refers to an object outside the ticket")
+		if e.Pack == "" {
+			return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest, "the manifest has an extent with no pack")
 		}
-		if _, ok := stagedByKey[e.Pack]; !ok {
+		_, isStaged := stagedByKey[e.Pack]
+		_, isPublished := publishedPacks[e.Pack]
+		if isStaged {
+			if !validObjectKey(b, ticket, e.Pack) {
+				return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest, "the manifest refers to an object outside the ticket")
+			}
+		} else if !isPublished {
 			return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest, "the manifest refers to an object that was not staged or published: %q", e.Pack)
 		}
 		seenPack[e.Pack] = true
@@ -824,7 +831,10 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 		return api.BlockLease{}, err
 	}
 	for key := range seenPack {
-		o := stagedByKey[key]
+		o, ok := stagedByKey[key]
+		if !ok {
+			o = publishedPacks[key]
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO block_manifest_objects
 			(manifest_key, object_key, size, sha256) VALUES (?, ?, ?, ?)`,
 			manifestKey, key, o.Size, o.SHA256); err != nil {
