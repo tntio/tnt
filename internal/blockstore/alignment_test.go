@@ -29,6 +29,7 @@ func openAlignmentStore(t *testing.T) (*blockstore.SQLite, string, string) {
 	if err != nil {
 		t.Fatalf("open blockstore: %v", err)
 	}
+	attachTestManifestStore(bs)
 	t.Cleanup(func() { bs.Close() })
 	return bs, path, p.ID
 }

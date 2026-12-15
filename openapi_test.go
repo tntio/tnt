@@ -765,10 +765,6 @@ func seedOpenAPIRootfs(t *testing.T, statePath, projectID string) {
 		id, len(manifest), now); err != nil {
 		t.Fatalf("seed rootfs manifest: %v", err)
 	}
-	if _, err := db.Exec(`INSERT OR IGNORE INTO block_manifest_chunks (manifest_key, chunk_index, data) VALUES ('seed:rootfs', 0, ?)`,
-		[]byte(manifest)); err != nil {
-		t.Fatalf("seed rootfs manifest chunk: %v", err)
-	}
 }
 
 // seedOpenAPIHead marks a block as having a bootable published head.
@@ -786,10 +782,6 @@ func seedOpenAPIHead(t *testing.T, statePath, blockID string) {
 	if _, err := db.Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, size, sha256, created_at) VALUES ('seed:' || ?, ?, ?, '', ?)`,
 		blockID, blockID, len(manifest), time.Now().UTC().Format(time.RFC3339)); err != nil {
 		t.Fatalf("seed manifest: %v", err)
-	}
-	if _, err := db.Exec(`INSERT OR IGNORE INTO block_manifest_chunks (manifest_key, chunk_index, data) VALUES ('seed:' || ?, 0, ?)`,
-		blockID, []byte(manifest)); err != nil {
-		t.Fatalf("seed manifest chunk: %v", err)
 	}
 }
 

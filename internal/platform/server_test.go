@@ -121,9 +121,6 @@ func seedTestHead(t *testing.T, s *Server, blockID string) {
 	if _, err := s.blocks.DB().Exec(`INSERT OR IGNORE INTO block_manifests (key, block_id, size, sha256, created_at) VALUES ('seed:rootfs', ?, ?, '', ?)`, blockID, len(manifest), time.Now().UTC().Format(time.RFC3339)); err != nil {
 		t.Fatalf("seed rootfs manifest: %v", err)
 	}
-	if _, err := s.blocks.DB().Exec(`INSERT OR IGNORE INTO block_manifest_chunks (manifest_key, chunk_index, data) VALUES ('seed:rootfs', 0, ?)`, []byte(manifest)); err != nil {
-		t.Fatalf("seed rootfs manifest chunk: %v", err)
-	}
 }
 
 // newFleet creates a fleet owned by the token and returns its name.
