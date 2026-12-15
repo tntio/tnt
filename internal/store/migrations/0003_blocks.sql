@@ -33,9 +33,8 @@ CREATE INDEX blocks_public ON blocks (public);
 CREATE INDEX blocks_box ON blocks (box_id);
 CREATE INDEX blocks_lease ON blocks (lease_expires_at);
 
--- A published manifest.
---
--- The key is the object-store key of the manifest object. Fork shares the
+-- A published manifest. The JSON itself lives in the object store under
+-- key; this table keeps its metadata and pack index. Fork shares the
 -- parent's manifest, so the row is keyed by the manifest and not by the
 -- block. A block's head is the manifest it currently points at.
 CREATE TABLE block_manifests (
@@ -47,15 +46,6 @@ CREATE TABLE block_manifests (
 );
 
 CREATE INDEX block_manifests_block ON block_manifests (block_id);
-
--- Manifest JSON split into small chunks so no single database row grows
--- large with the manifest. Chunks are ordered by chunk_index.
-CREATE TABLE block_manifest_chunks (
-  manifest_key TEXT NOT NULL REFERENCES block_manifests (key) ON DELETE CASCADE,
-  chunk_index  INTEGER NOT NULL,
-  data         BLOB NOT NULL,
-  PRIMARY KEY (manifest_key, chunk_index)
-);
 
 -- The pack objects a manifest references.
 CREATE TABLE block_manifest_objects (

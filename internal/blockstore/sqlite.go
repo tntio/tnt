@@ -3,6 +3,7 @@ package blockstore
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -26,20 +27,26 @@ const blockPragmas = "_pragma=busy_timeout(5000)" +
 	"&_pragma=foreign_keys(1)" +
 	"&_pragma=synchronous(NORMAL)"
 
-// Manifest JSON is stored in chunks so one database row stays well below
-// common row-size limits. The byte cap also keeps a commit transaction
-// comfortably below common transaction-size limits.
-const manifestChunkSize = 48 << 10
-
 // Package variables so tests can exercise the limits with small manifests.
 var (
 	maxManifestExtents = 4 << 20
 	maxManifestBytes   = 64 << 20
 )
 
+// ManifestReader fetches a manifest object from the block repository.
+type ManifestReader interface {
+	Get(ctx context.Context, key string) ([]byte, error)
+}
+
 // SQLite is the SQLite implementation of Metadata.
 type SQLite struct {
-	db *sql.DB
+	db        *sql.DB
+	manifests ManifestReader
+}
+
+// SetManifestReader configures where manifest JSON is read from.
+func (s *SQLite) SetManifestReader(reader ManifestReader) {
+	s.manifests = reader
 }
 
 // Open opens the block metadata tables in the database at path.
@@ -588,7 +595,7 @@ func (s *SQLite) Open(ctx context.Context, id, writer, ticket string) (Opened, e
 	if b.HeadManifestKey == "" {
 		return opened, tx.Commit()
 	}
-	raw, size, sha, err := loadManifestRawTx(ctx, tx, b.HeadManifestKey)
+	raw, size, sha, err := s.loadManifestRawTx(ctx, tx, b.HeadManifestKey)
 	if err != nil {
 		return Opened{}, fmt.Errorf("read the head manifest of block %s: %w", b.Name, err)
 	}
@@ -924,22 +931,8 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 		manifestKey, b.ID, manifestSize, manifestSHA, stamp(now)); err != nil {
 		return api.BlockLease{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM block_manifest_chunks WHERE manifest_key = ?`, manifestKey); err != nil {
-		return api.BlockLease{}, err
-	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM block_manifest_objects WHERE manifest_key = ?`, manifestKey); err != nil {
 		return api.BlockLease{}, err
-	}
-	for i, chunkIndex := 0, 0; i < len(manifestJSON); i, chunkIndex = i+manifestChunkSize, chunkIndex+1 {
-		end := i + manifestChunkSize
-		if end > len(manifestJSON) {
-			end = len(manifestJSON)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO block_manifest_chunks
-			(manifest_key, chunk_index, data) VALUES (?, ?, ?)`,
-			manifestKey, chunkIndex, manifestJSON[i:end]); err != nil {
-			return api.BlockLease{}, err
-		}
 	}
 	for key := range seenPack {
 		o, ok := stagedByKey[key]
@@ -1095,7 +1088,7 @@ func (s *SQLite) Snapshot(ctx context.Context, id string) (Snapshot, error) {
 		}
 		return snap, nil
 	}
-	raw, size, sha, err := loadManifestRawTx(ctx, tx, b.HeadManifestKey)
+	raw, size, sha, err := s.loadManifestRawTx(ctx, tx, b.HeadManifestKey)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("read the head manifest of block %s: %w", b.Name, err)
 	}
@@ -1144,7 +1137,7 @@ func (s *SQLite) Inspect(ctx context.Context, id string) (Inspect, error) {
 	}
 	out := Inspect{Block: b, Packs: []api.BlockPackInfo{}, Staged: []api.BlockStagedInfo{}}
 	if b.HeadManifestKey != "" {
-		raw, size, sha, err := loadManifestRawTx(ctx, tx, b.HeadManifestKey)
+		raw, size, sha, err := s.loadManifestRawTx(ctx, tx, b.HeadManifestKey)
 		if err != nil {
 			return Inspect{}, fmt.Errorf("read the head manifest of block %s: %w", b.Name, err)
 		}
@@ -1230,34 +1223,33 @@ func (s *SQLite) Inspect(ctx context.Context, id string) (Inspect, error) {
 	return out, nil
 }
 
-func loadManifestRawTx(ctx context.Context, tx *sql.Tx, manifestKey string) ([]byte, int64, string, error) {
+func (s *SQLite) loadManifestRawTx(ctx context.Context, tx *sql.Tx, manifestKey string) ([]byte, int64, string, error) {
 	var size int64
 	var sha string
 	if err := tx.QueryRowContext(ctx, `SELECT size, sha256 FROM block_manifests WHERE key = ?`, manifestKey).Scan(&size, &sha); err != nil {
 		return nil, 0, "", err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT data FROM block_manifest_chunks
-		WHERE manifest_key = ? ORDER BY chunk_index`, manifestKey)
+	if s.manifests == nil {
+		return nil, 0, "", fmt.Errorf("block repository is not configured")
+	}
+	raw, err := s.manifests.Get(ctx, manifestKey)
 	if err != nil {
 		return nil, 0, "", err
 	}
-	defer rows.Close()
-	var raw []byte
-	for rows.Next() {
-		var chunk []byte
-		if err := rows.Scan(&chunk); err != nil {
-			return nil, 0, "", err
-		}
-		raw = append(raw, chunk...)
+	if int64(len(raw)) != size {
+		return nil, 0, "", fmt.Errorf("manifest %s has size %d, expected %d", manifestKey, len(raw), size)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, "", err
+	if sha != "" {
+		sum := sha256.Sum256(raw)
+		if hex.EncodeToString(sum[:]) != sha {
+			return nil, 0, "", fmt.Errorf("manifest %s failed its checksum verification", manifestKey)
+		}
 	}
 	return raw, size, sha, nil
 }
 
-func loadManifestTx(ctx context.Context, tx *sql.Tx, manifestKey string) (*api.BlockManifest, int64, string, []api.BlockObject, error) {
-	raw, size, sha, err := loadManifestRawTx(ctx, tx, manifestKey)
+func (s *SQLite) loadManifestTx(ctx context.Context, tx *sql.Tx, manifestKey string) (*api.BlockManifest, int64, string, []api.BlockObject, error) {
+	raw, size, sha, err := s.loadManifestRawTx(ctx, tx, manifestKey)
 	if err != nil {
 		return nil, 0, "", nil, err
 	}
@@ -1313,7 +1305,7 @@ func (s *SQLite) OpenReader(ctx context.Context, blockID, projectID string, ttl 
 		return Reader{}, err
 	}
 	if reader.HeadManifestKey != "" {
-		m, size, sha, objects, err := loadManifestTx(ctx, tx, reader.HeadManifestKey)
+		m, size, sha, objects, err := s.loadManifestTx(ctx, tx, reader.HeadManifestKey)
 		if err != nil {
 			return Reader{}, fmt.Errorf("read the head manifest of block %s: %w", b.Name, err)
 		}
@@ -1375,7 +1367,7 @@ func (s *SQLite) RefreshReader(ctx context.Context, blockID, readerID string, tt
 	}
 	reader.Objects = []api.BlockObject{}
 	if reader.HeadManifestKey != "" {
-		m, size, sha, objects, err := loadManifestTx(ctx, tx, reader.HeadManifestKey)
+		m, size, sha, objects, err := s.loadManifestTx(ctx, tx, reader.HeadManifestKey)
 		if err != nil {
 			return Reader{}, fmt.Errorf("read the pinned manifest of block %s: %w", blockID, err)
 		}

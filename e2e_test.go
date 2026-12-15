@@ -289,10 +289,6 @@ func (e *e2e) seedRootfs() {
 		b.ID, len(manifest), time.Now().UTC().Format(time.RFC3339)); err != nil {
 		e.t.Fatalf("写 rootfs manifest 失败: %v", err)
 	}
-	if _, err := bs.DB().Exec(`INSERT OR IGNORE INTO block_manifest_chunks (manifest_key, chunk_index, data) VALUES ('seed:rootfs', 0, ?)`,
-		[]byte(manifest)); err != nil {
-		e.t.Fatalf("写 rootfs manifest chunk 失败: %v", err)
-	}
 }
 
 // createFleet creates the fleet the machines will serve.

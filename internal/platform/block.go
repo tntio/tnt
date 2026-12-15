@@ -40,9 +40,16 @@ func (s *Server) SetBlockRepository(raw string) error {
 	if err != nil {
 		return err
 	}
-	s.objects = blockstore.NewS3(cfg)
+	s.setBlockObjects(blockstore.NewS3(cfg))
 	s.repository = raw
 	return nil
+}
+
+func (s *Server) setBlockObjects(objects blockstore.ObjectStore) {
+	s.objects = objects
+	if s.blocks != nil {
+		s.blocks.SetManifestReader(objects)
+	}
 }
 
 func (s *Server) blockView(caller store.Project, b blockstore.Block) api.Block {
