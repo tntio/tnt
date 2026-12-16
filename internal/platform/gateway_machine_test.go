@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"gitea.com/tnthub/tnt/internal/testdb"
 	"net"
 	"testing"
 
@@ -25,7 +26,7 @@ func TestGateway_AMachinePublishesAnotherProjectsBox(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	statePath := t.TempDir() + "/state.db"
+	statePath := testdb.DSN(t)
 	db := store.NewStore(statePath)
 
 	// The machine: the platform's own project. It is the first one, and
@@ -123,7 +124,7 @@ func TestGateway_AStrangerDoesNotPublish(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	statePath := t.TempDir() + "/state.db"
+	statePath := testdb.DSN(t)
 	db := store.NewStore(statePath)
 
 	machine := newTestProject(t, db, "tok_machine")

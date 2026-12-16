@@ -3,24 +3,23 @@ package store
 // The database itself.
 //
 // These tests are about the storage and not about the boxes: that the
-// schema is what it says it is, that the data really is in the file, and
-// that two processes with the file open do not tread on each other.
+// schema is what it says it is, that the data really is in the database,
+// and that two processes with the database open do not tread on each other.
 
 import (
 	"context"
 	"database/sql"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/testdb"
 )
 
 // newDatabase is a store with a database of its own.
 func newDatabase(t *testing.T) *Store {
 	t.Helper()
-	return NewStore(filepath.Join(t.TempDir(), "state.db"))
+	return NewStore(testdb.DSN(t))
 }
 
 // TestMigrations_TheyRunOnlyOnce is the database's own bookkeeping.
@@ -28,7 +27,7 @@ func newDatabase(t *testing.T) *Store {
 // Every migration is applied once and recorded, so that a database that
 // is opened again does not apply it twice.
 func TestMigrations_TheyRunOnlyOnce(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := testdb.DSN(t)
 
 	first := NewStore(path)
 	if first.db == nil {
@@ -71,7 +70,8 @@ func hasTable(t *testing.T, db *sql.DB, name string) bool {
 	t.Helper()
 	var n int
 	err := db.QueryRow(
-		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, name,
+		`SELECT COUNT(*) FROM information_schema.tables
+		 WHERE table_schema = DATABASE() AND table_name = ?`, name,
 	).Scan(&n)
 	if err != nil {
 		t.Fatalf("look at the schema: %v", err)
@@ -79,12 +79,12 @@ func hasTable(t *testing.T, db *sql.DB, name string) bool {
 	return n > 0
 }
 
-// TestStore_TheDataIsInTheFile is the point of the switch.
+// TestStore_TheDataIsInTheDatabase is the point of the switch.
 //
-// The data is not in the memory of a process: it is in the file, and a
-// store that opens the file later finds it there.
-func TestStore_TheDataIsInTheFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.db")
+// The data is not in the memory of a process: it is in the database, and
+// a store that opens it later finds it there.
+func TestStore_TheDataIsInTheDatabase(t *testing.T) {
+	path := testdb.DSN(t)
 
 	first := NewStore(path)
 	backend := backendFor(t, first, "web")
@@ -92,20 +92,22 @@ func TestStore_TheDataIsInTheFile(t *testing.T) {
 		t.Fatalf("CreateFleet failed: %v", err)
 	}
 
-	// The file is really there, and it is not empty.
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("the database file is not there: %v", err)
+	// The fleet is in the database table itself.
+	db := testdb.Open(t, path)
+	defer db.Close()
+	var fleets int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM fleets`).Scan(&fleets); err != nil {
+		t.Fatalf("read the fleets: %v", err)
 	}
-	if info.Size() == 0 {
-		t.Error("the database file is empty")
+	if fleets != 1 {
+		t.Errorf("the database holds %d fleet(s), want 1", fleets)
 	}
 
-	// A store that opens the file later finds the fleet.
+	// A store that opens the database later finds the fleet.
 	second := NewStore(path)
-	fleets := second.AllFleets()
-	if len(fleets) != 1 || fleets[0].Name != "team" {
-		t.Errorf("the database holds %d fleet(s), want the one that was made: %+v", len(fleets), fleets)
+	got := second.AllFleets()
+	if len(got) != 1 || got[0].Name != "team" {
+		t.Errorf("the database holds %d fleet(s), want the one that was made: %+v", len(got), got)
 	}
 }
 
@@ -115,7 +117,7 @@ func TestStore_TheDataIsInTheFile(t *testing.T) {
 // They are two processes with the same file open, and neither of them
 // rolls the other back.
 func TestStore_TwoProcessesWriteTheirOwn(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := testdb.DSN(t)
 
 	platform := NewStore(path)
 	gateway := NewStore(path)

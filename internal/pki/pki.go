@@ -1,7 +1,7 @@
 // Package pki issues the certificates the gateway and its clients use.
 //
-// The platform is the authority: it keeps one CA next to its database and
-// signs two kinds of certificate with it.
+// The platform is the authority: it keeps one CA in the local config
+// directory and signs two kinds of certificate with it.
 //
 //   - A **client** certificate, issued to an account when it presents its
 //     project. That is the exchange that replaces putting a credential on
@@ -14,7 +14,7 @@
 // mutual TLS: the client proves who it is to the gateway, and the gateway
 // proves who it is to the client.
 //
-// The files live next to the database, in `pki/`:
+// The files live in the local config directory, in `pki/`:
 //
 //	~/.config/tnt/pki/ca.crt    the authority's certificate (public)
 //	~/.config/tnt/pki/ca.key    its private key (0600)
@@ -40,6 +40,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"gitea.com/tnthub/tnt/internal/project"
 )
 
 // Lifetimes.
@@ -96,13 +98,13 @@ const (
 	staleLock = 30 * time.Second
 )
 
-// DirForState returns the PKI directory that belongs to a database.
+// DefaultDir returns the PKI directory.
 //
-// It sits next to the database, so `--state` and `$TNT_CONFIG_DIR` move
-// the platform's database and its authority together: two processes that
-// serve the same state share the same CA.
-func DirForState(statePath string) string {
-	return filepath.Join(filepath.Dir(statePath), "pki")
+// The state database lives in TiDB now, so the authority stays with the
+// local configuration: `$TNT_CONFIG_DIR` moves it together with the
+// projects and the gateway's copy of the CA.
+func DefaultDir() string {
+	return filepath.Join(filepath.Dir(project.DefaultConfigPath()), "pki")
 }
 
 // Authority is the certificate authority.

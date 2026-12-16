@@ -2,7 +2,7 @@ package store
 
 import (
 	"context"
-	"path/filepath"
+	"gitea.com/tnthub/tnt/internal/testdb"
 	"strings"
 	"testing"
 
@@ -12,7 +12,7 @@ import (
 
 func newTestBackend(t *testing.T) (*Store, *Backend) {
 	t.Helper()
-	store := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	store := NewStore(testdb.DSN(t))
 	backend := backendFor(t, store, "main")
 
 	// Every box lives in a fleet and runs on a machine in it, so the test
@@ -29,7 +29,7 @@ func newTestBackend(t *testing.T) (*Store, *Backend) {
 }
 
 func TestCreateProject_TheNewProjectHasANameAndAnID(t *testing.T) {
-	store := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	store := NewStore(testdb.DSN(t))
 
 	key, err := sign.Generate()
 	if err != nil {
@@ -56,7 +56,7 @@ func TestCreateProject_TheNewProjectHasANameAndAnID(t *testing.T) {
 }
 
 func TestCreateProject_TwoKeysAreTwoProjects(t *testing.T) {
-	store := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	store := NewStore(testdb.DSN(t))
 
 	first, err := sign.Generate()
 	if err != nil {
@@ -91,7 +91,7 @@ func TestCurrentProject_TheSameKeyIsAlwaysTheSameProject(t *testing.T) {
 	}
 
 	// A second backend over the same file — as a separate process would.
-	other := NewBackend(NewStore(store.path), first.ID)
+	other := NewBackend(NewStore(store.dsn), first.ID)
 	second, err := other.CurrentProject(context.Background())
 	if err != nil {
 		t.Fatalf("CurrentProject failed: %v", err)
@@ -112,7 +112,7 @@ func TestCurrentProject_DifferentKeysAreDifferentProjects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CurrentProject failed: %v", err)
 	}
-	other := backendFor(t, NewStore(store.path), "other")
+	other := backendFor(t, NewStore(store.dsn), "other")
 	second, err := other.CurrentProject(context.Background())
 	if err != nil {
 		t.Fatalf("CurrentProject failed: %v", err)
@@ -164,7 +164,7 @@ func TestCreateBox_ItIsWrittenToDisk(t *testing.T) {
 	}
 
 	// A fresh store over the same file must see the box.
-	fresh := NewStore(store.path)
+	fresh := NewStore(store.dsn)
 	if _, ok := fresh.BoxByProject(mustProjectID(t, store, "main"), "web"); !ok {
 		t.Error("the box was not written to disk")
 	}
@@ -191,7 +191,7 @@ func TestBoxByProject_NotSomeoneElses(t *testing.T) {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
-	fresh := NewStore(store.path)
+	fresh := NewStore(store.dsn)
 	if _, ok := fresh.BoxByProject(mustProjectID(t, store, "tok_other"), "web"); ok {
 		t.Error("a box belongs to one user; another project must not see it")
 	}
@@ -252,7 +252,7 @@ func TestListBoxes_NotTheBoxesOfOthersInTheFleet(t *testing.T) {
 	// The member is on the fleet's list, so it may use the fleet — and
 	// its box lands there.
 	member := secondUser(t, store, "tok_member")
-	otherStore := NewStore(store.path)
+	otherStore := NewStore(store.dsn)
 	memberID := mustProjectID(t, otherStore, "tok_member")
 	for i := range otherStore.data.Fleets {
 		if otherStore.data.Fleets[i].Name == "team" {
@@ -367,7 +367,7 @@ func TestListBoxes_AnEmptyListIsNotNil(t *testing.T) {
 }
 
 func TestEnsureProject_TheSameNameIsStillOneProject(t *testing.T) {
-	store := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	store := NewStore(testdb.DSN(t))
 
 	first := ensureProject(t, store, "main")
 	if first.ID == "" {
@@ -388,7 +388,7 @@ func TestEnsureProject_TheSameNameIsStillOneProject(t *testing.T) {
 }
 
 func TestProjectByID_OnlyTheRegisteredOnes(t *testing.T) {
-	store := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	store := NewStore(testdb.DSN(t))
 
 	p := ensureProject(t, store, "main")
 

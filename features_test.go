@@ -51,6 +51,7 @@ import (
 	"gitea.com/tnthub/tnt/internal/sandbox"
 	"gitea.com/tnthub/tnt/internal/sign"
 	"gitea.com/tnthub/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/testdb"
 )
 
 // ---------------------------------------------------------------- 假平台 API
@@ -433,12 +434,20 @@ type featureKey struct{}
 //
 // The platform reads the database fresh before every operation, so a
 // change takes effect without anything being restarted.
-func platformDB(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", "file:"+path)
+func platformDB(dsn string) (*sql.DB, error) {
+	db, err := sql.Open("mysql", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open the database: %v", err)
 	}
 	db.SetMaxOpenConns(1)
+	// The scenarios edit the platform's tables by hand, the way an
+	// operator would. The old SQLite test connection had foreign keys off;
+	// TiDB enforces them unless the session turns the check off, so do
+	// that here to keep those direct edits working.
+	if _, err := db.Exec(`SET FOREIGN_KEY_CHECKS=0`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open the database: %v", err)
+	}
 	return db, nil
 }
 
@@ -860,7 +869,7 @@ func addMember(st *scenarioState, project, fleet string) error {
 	}
 
 	if _, err := db.Exec(
-		`INSERT OR IGNORE INTO fleet_members (fleet_id, project_id) VALUES (?, ?)`,
+		`INSERT IGNORE INTO fleet_members (fleet_id, project_id) VALUES (?, ?)`,
 		fleetID, id,
 	); err != nil {
 		return fmt.Errorf("put the project on the member list: %v", err)
@@ -1048,13 +1057,16 @@ type scenarioState struct {
 	mu        sync.Mutex
 	credDir   string
 	statePath string
-	stdin     string
-	stdout    bytes.Buffer
-	stderr    bytes.Buffer
-	exitCode  int
-	done      bool
-	stop      func()
-	echoed    string
+	// otherStateDSN is the optional second database used by the
+	// scenario that starts a server with --state of its own.
+	otherStateDSN string
+	stdin         string
+	stdout        bytes.Buffer
+	stderr        bytes.Buffer
+	exitCode      int
+	done          bool
+	stop          func()
+	echoed        string
 	// notedID and notedKey are what a scenario wrote down: the project
 	// id and the private key it wants to compare later.
 	notedID  string
@@ -1149,7 +1161,7 @@ func ensureState(ctx context.Context, t *testing.T) (context.Context, *scenarioS
 	feature, _ := ctx.Value(featureKey{}).(string)
 	st := &scenarioState{
 		credDir:   dir,
-		statePath: filepath.Join(dir, "state.db"),
+		statePath: testdb.Reset(t),
 		feature:   feature,
 	}
 
@@ -1221,6 +1233,7 @@ func featureTags() string {
 }
 
 func TestFeatures(t *testing.T) {
+	t.Setenv("TNT_CONFIG_DIR", t.TempDir())
 	gw, gwTLS := startFakeGateway(t)
 
 	// Block scenarios use a small in-memory S3 stand-in: the platform signs
@@ -1470,6 +1483,12 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 		sc.Step(`^我启动 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
+			if strings.Contains(cmd, "<其他状态>") {
+				dsn := testdb.Separate(t, "other")
+				st.mu.Lock()
+				st.otherStateDSN = dsn
+				st.mu.Unlock()
+			}
 			project := ""
 			if st.blockFeature() && strings.Contains(cmd, "fleet node") {
 				if err := ensureHelperSystem(ctx, st, t, gw, gwTLS); err != nil {
@@ -1675,7 +1694,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 				return ctx, fmt.Errorf("no gateway is running")
 			}
 
-			authority, err := pki.Load(pki.DirForState(st.statePath))
+			authority, err := pki.Load(pki.DefaultDir())
 			if err != nil {
 				return ctx, fmt.Errorf("load the platform's authority: %v", err)
 			}
@@ -1927,6 +1946,10 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 			path = strings.ReplaceAll(path, "<dir>", st.credDir)
 			path = strings.ReplaceAll(path, "<state>", st.statePath)
+			st.mu.Lock()
+			other := st.otherStateDSN
+			st.mu.Unlock()
+			path = strings.ReplaceAll(path, "<其他状态>", other)
 
 			db, err := platformDB(path)
 			if err != nil {
@@ -2609,7 +2632,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			const marker = "listening on "
 			i := strings.Index(out, marker)
 			if i < 0 {
-				return ctx, fmt.Errorf("the server did not report its address:\n%s", out)
+				return ctx, fmt.Errorf("the server did not report its address:\nstdout: %q\nstderr: %q", out, st.errOut())
 			}
 			addr := out[i+len(marker):]
 			if nl := strings.IndexAny(addr, "\r\n"); nl >= 0 {
@@ -3387,7 +3410,7 @@ func startBackground(ctx context.Context, st *scenarioState, cmd, apiURL string,
 	// A block mount formats and mounts its disk before it prints its
 	// first line; formatting a bigger disk can take a few seconds on a
 	// busy machine.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		st.mu.Lock()
 		grown := st.stdout.Len() > before
@@ -3439,6 +3462,7 @@ func runCLIWithProject(ctx context.Context, st *scenarioState, cmd string, apiUR
 	// the harness put things.
 	cmd = strings.ReplaceAll(cmd, "<dir>", st.credDir)
 	cmd = strings.ReplaceAll(cmd, "<state>", st.statePath)
+	cmd = strings.ReplaceAll(cmd, "<其他状态>", st.otherStateDSN)
 	cmd = strings.ReplaceAll(cmd, "<平台地址>", apiURL)
 
 	fields := strings.Fields(cmd)
@@ -3459,9 +3483,9 @@ func runCLIWithProject(ctx context.Context, st *scenarioState, cmd string, apiUR
 	}
 
 	env := &cli.Env{
-		Output:    "text",
-		Store:     scenarioStore(st),
-		StatePath: st.statePath,
+		Output:   "text",
+		Store:    scenarioStore(st),
+		StateDSN: st.statePath,
 		// The project the command speaks for. Empty means the current
 		// one, which is what most scenarios want.
 		Project: project,

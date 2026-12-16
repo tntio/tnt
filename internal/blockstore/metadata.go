@@ -1,8 +1,7 @@
 // Package blockstore keeps block metadata.
 //
-// The metadata lives in the platform's SQLite database for now, behind
-// the Metadata interface, so the layer can move to TiDB later without
-// touching the handlers or the writer.
+// The metadata lives in the platform's MySQL/TiDB database, behind the
+// Metadata interface.
 package blockstore
 
 import (

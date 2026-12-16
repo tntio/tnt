@@ -2,7 +2,7 @@ package blockstore_test
 
 import (
 	"context"
-	"path/filepath"
+	"gitea.com/tnthub/tnt/internal/testdb"
 	"testing"
 	"time"
 
@@ -13,9 +13,9 @@ import (
 	"gitea.com/tnthub/tnt/internal/store"
 )
 
-func openAlignmentStore(t *testing.T) (*blockstore.SQLite, string, string) {
+func openAlignmentStore(t *testing.T) (*blockstore.MySQL, string, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := testdb.DSN(t)
 	st := store.NewStore(path)
 	key, err := sign.Generate()
 	if err != nil {
@@ -34,7 +34,7 @@ func openAlignmentStore(t *testing.T) (*blockstore.SQLite, string, string) {
 	return bs, path, p.ID
 }
 
-func listGC(t *testing.T, bs *blockstore.SQLite) []blockstore.GCObject {
+func listGC(t *testing.T, bs *blockstore.MySQL) []blockstore.GCObject {
 	t.Helper()
 	rows, err := bs.DB().Query(`SELECT object_key, first_unreferenced_at, last_checked_at, status, COALESCE(deleted_at,'')
 		FROM block_gc_objects ORDER BY object_key`)
@@ -56,7 +56,7 @@ func listGC(t *testing.T, bs *blockstore.SQLite) []blockstore.GCObject {
 	return out
 }
 
-func walkLiveObjectKeys(t *testing.T, bs *blockstore.SQLite) map[string]bool {
+func walkLiveObjectKeys(t *testing.T, bs *blockstore.MySQL) map[string]bool {
 	t.Helper()
 	keys := map[string]bool{}
 	if err := bs.WalkLiveObjectKeys(context.Background(), func(key string) error {
@@ -68,7 +68,7 @@ func walkLiveObjectKeys(t *testing.T, bs *blockstore.SQLite) map[string]bool {
 	return keys
 }
 
-func recordGCScan(t *testing.T, bs *blockstore.SQLite, present, live map[string]bool, now time.Time) {
+func recordGCScan(t *testing.T, bs *blockstore.MySQL, present, live map[string]bool, now time.Time) {
 	t.Helper()
 	liveKeys := []string{}
 	garbageKeys := []string{}
@@ -97,7 +97,7 @@ type committedBlock struct {
 	manifestRaw []byte
 }
 
-func commitTestBlock(t *testing.T, bs *blockstore.SQLite, projectID, name string) committedBlock {
+func commitTestBlock(t *testing.T, bs *blockstore.MySQL, projectID, name string) committedBlock {
 	t.Helper()
 	ctx := context.Background()
 	const size = int64(1 << 20)

@@ -4,9 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"gitea.com/tnthub/tnt/internal/testdb"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -24,7 +24,7 @@ import (
 func startHub(t *testing.T) (*Server, *httptest.Server, string) {
 	t.Helper()
 
-	statePath := filepath.Join(t.TempDir(), "state.db")
+	statePath := testdb.DSN(t)
 	db := store.NewStore(statePath)
 	newTestProject(t, db, "tok_abc")
 	backend := testBackend(t, db, "tok_abc")
@@ -68,7 +68,7 @@ func startMachineWith(t *testing.T, srv *Server, ts *httptest.Server, token, fle
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	project := loadTestProject(t, srv.store.Path(), token)
+	project := loadTestProject(t, srv.store.DSN(), token)
 	client := &node.Client{
 		URL:       url,
 		Project:   project.id,
@@ -142,14 +142,11 @@ func waitNodeState(t *testing.T, statePath, fleet, host, want string) {
 func nodeStateOf(t *testing.T, statePath, fleet, host string) string {
 	t.Helper()
 
-	db, err := sql.Open("sqlite", "file:"+statePath)
-	if err != nil {
-		return ""
-	}
+	db := testdb.Open(t, statePath)
 	defer db.Close()
 
 	var state string
-	err = db.QueryRow(
+	err := db.QueryRow(
 		`SELECT n.state FROM nodes n
 		 JOIN fleets f ON f.id = n.fleet_id
 		 WHERE f.name = ? AND n.host = ?`, fleet, host,
@@ -272,14 +269,11 @@ type boxRecord struct {
 func boxRecordOf(t *testing.T, statePath, boxID string) boxRecord {
 	t.Helper()
 
-	db, err := sql.Open("sqlite", "file:"+statePath)
-	if err != nil {
-		t.Fatalf("open the database: %v", err)
-	}
+	db := testdb.Open(t, statePath)
 	defer db.Close()
 
 	record := boxRecord{}
-	err = db.QueryRow(`SELECT state FROM boxes WHERE id = ?`, boxID).Scan(&record.State)
+	err := db.QueryRow(`SELECT state FROM boxes WHERE id = ?`, boxID).Scan(&record.State)
 	if err == sql.ErrNoRows {
 		return record
 	}

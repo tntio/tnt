@@ -2,16 +2,11 @@ package store
 
 // The platform's database.
 //
-// The data lives in one SQLite file:
-//
-//	~/.config/tnt/state.db
-//
-// SQLite is a library, not a server: the file is the database, and the
-// processes that open it are the ones that serve the platform. The
-// platform and the gateway are two processes with the same file open at
-// the same time, and SQLite's own locking is what keeps them apart — a
-// writer takes the write lock for the length of its transaction, and
-// everybody else waits for it.
+// The data lives in a MySQL-compatible server: TiDB in the test
+// environment, and any MySQL 8 server in front of it will do. The
+// platform and the gateway are two processes with the same DSN open at
+// the same time; the database server is what keeps their transactions
+// apart.
 //
 // What the database gives that a flat file did not:
 //
@@ -32,89 +27,92 @@ package store
 import (
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
-	"net/url"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
 
-	_ "modernc.org/sqlite"
+	"github.com/go-sql-driver/mysql"
 )
 
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
-// databasePragmas are the settings every connection of the database runs.
+// openDatabase opens the database named in dsn.
 //
-//   - busy_timeout: how long a writer waits for the write lock. The
-//     platform and the gateway write the same file, so one of them has
-//     to wait, and five seconds is long enough for the other one to
-//     finish what it was doing.
-//   - journal_mode=WAL: a reader does not block the writer, and a reader
-//     sees the last write that was committed.
-//   - foreign_keys: the schema's constraints are only words until this
-//     is on.
-//   - synchronous=NORMAL: with WAL this is safe, and a commit does not
-//     have to be a disk flush.
-const databasePragmas = "_pragma=busy_timeout(5000)" +
-	"&_pragma=journal_mode(WAL)" +
-	"&_pragma=foreign_keys(1)" +
-	"&_pragma=synchronous(NORMAL)"
-
-// openDatabase opens (or creates) the database at path.
+// The DSN is the mysql driver's spelling:
 //
-// The directory is made here, once: a write does not make it, so that a
-// process that is holding a stale path — the gateway writing to a
-// database whose directory is gone — does not bring the directory back.
+//	user:password@tcp(host:3306)/database
 //
-// The file is the platform's data, so it is only readable by the person
-// who owns it.
-func openDatabase(path string) (*sql.DB, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("make the database directory: %w", err)
+// The database named by the DSN is created if it does not exist yet, so
+// that an empty platform can start with a fresh DSN just as it could
+// start with an empty file.
+func openDatabase(dsn string) (*sql.DB, error) {
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse the database DSN: %w", err)
 	}
+	// Migrations are multi-statement SQL files.
+	cfg.MultiStatements = true
+	target := cfg.FormatDSN()
 
-	db, err := sql.Open("sqlite", databaseURL(path))
+	db, err := sql.Open("mysql", target)
 	if err != nil {
 		return nil, fmt.Errorf("open the database: %w", err)
 	}
-	// One connection: the store is one writer, and the file's own
-	// locking is what keeps the two processes apart. One connection also
-	// keeps the copy in memory and the file in step.
+	// One connection: the store keeps a copy in memory and writes its
+	// changes down from one place, and one connection keeps that copy and
+	// the server in step.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
 	if err := db.Ping(); err != nil {
+		if cfg.DBName != "" && isUnknownDatabase(err) {
+			if createErr := createDatabase(cfg); createErr == nil {
+				if retry := db.Ping(); retry == nil {
+					return db, nil
+				}
+			}
+		}
 		db.Close()
 		return nil, fmt.Errorf("open the database: %w", err)
-	}
-	// The file holds the platform's data, so it belongs to the person
-	// who owns it and to nobody else.
-	if err := os.Chmod(path, 0o600); err != nil && !os.IsNotExist(err) {
-		db.Close()
-		return nil, fmt.Errorf("make the database private: %w", err)
 	}
 	return db, nil
 }
 
-// databaseURL is the address the driver opens.
-//
-// It is a file: URL, so that a path with a space or a question mark in
-// it is still a path — the URL escapes what the file system would not
-// take literally. The pragmas ride along: they belong to every
-// connection, and a connection the driver makes on its own has to have
-// them too.
-func databaseURL(path string) string {
-	absolute, err := filepath.Abs(path)
+// isUnknownDatabase says whether the error is MySQL's "no such database".
+func isUnknownDatabase(err error) bool {
+	var me *mysql.MySQLError
+	return errors.As(err, &me) && me.Number == 1049
+}
+
+// createDatabase creates the database named in cfg.
+func createDatabase(cfg *mysql.Config) error {
+	admin := cfg.Clone()
+	admin.DBName = ""
+	db, err := sql.Open("mysql", admin.FormatDSN())
 	if err != nil {
-		absolute = path
+		return err
 	}
-	u := url.URL{Scheme: "file", Path: absolute}
-	return u.String() + "?" + databasePragmas
+	defer db.Close()
+	name := strings.ReplaceAll(cfg.DBName, "`", "``")
+	_, err = db.Exec("CREATE DATABASE IF NOT EXISTS `" + name + "`")
+	return err
+}
+
+// RedactDSN hides the password in a DSN before it is printed.
+func RedactDSN(dsn string) string {
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return dsn
+	}
+	if cfg.Passwd != "" {
+		cfg.Passwd = "xxxxx"
+	}
+	return cfg.FormatDSN()
 }
 
 // migrate brings the database up to date.
@@ -164,7 +162,8 @@ func migrate(db *sql.DB) error {
 func migrationApplied(db *sql.DB, name string) (bool, error) {
 	var tables int
 	err := db.QueryRow(
-		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`,
+		`SELECT COUNT(*) FROM information_schema.tables
+		 WHERE table_schema = DATABASE() AND table_name = 'schema_migrations'`,
 	).Scan(&tables)
 	if err != nil {
 		return false, fmt.Errorf("look at the schema: %w", err)
@@ -293,7 +292,7 @@ func loadFleets(db *sql.DB, into *state) error {
 	rows, err := db.Query(
 		`SELECT id, name, public, created_at, idle_minutes, cpus, memory_mib,
 		        oversubscription_ratio
-		 FROM fleets ORDER BY created_at, rowid`)
+		 FROM fleets ORDER BY created_at, seq`)
 	if err != nil {
 		return fmt.Errorf("read the fleets: %w", err)
 	}
@@ -761,7 +760,7 @@ func writeMembers(tx *sql.Tx, old, fleet Fleet) error {
 			continue
 		}
 		if _, err := tx.Exec(
-			`INSERT OR IGNORE INTO fleet_members (fleet_id, project_id) VALUES (?, ?)`,
+			`INSERT IGNORE INTO fleet_members (fleet_id, project_id) VALUES (?, ?)`,
 			fleet.ID, member,
 		); err != nil {
 			return fmt.Errorf("put the project %s into the fleet %s: %w", member, fleet.ID, err)

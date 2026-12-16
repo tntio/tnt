@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"gitea.com/tnthub/tnt/internal/platform"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // DefaultServerAddr is the address the platform API server listens on.
@@ -43,12 +44,12 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 		addr = DefaultServerAddr
 	}
 
-	statePath := g.state
-	if statePath == "" {
-		statePath = env.statePath()
+	stateDSN := g.state
+	if stateDSN == "" {
+		stateDSN = env.stateDSN()
 	}
 
-	srv := platform.NewLocalServer(statePath)
+	srv := platform.NewLocalServer(stateDSN)
 
 	repository := g.blockRepository
 	if repository == "" {
@@ -89,7 +90,7 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 	fmt.Fprintf(env.Stdout, "tnt server listening on %s\n", listenAddr)
 	fmt.Fprintf(env.Stdout, "platform API base URL: http://%s%s\n", listenAddr, platform.APIPrefix)
 	fmt.Fprintf(env.Stdout, "gateway: %s\n", gatewayAddr)
-	fmt.Fprintf(env.Stdout, "state database: %s\n", statePath)
+	fmt.Fprintf(env.Stdout, "state database: %s\n", store.RedactDSN(stateDSN))
 
 	// The channel is served next to the API: both go away together.
 	if err := srv.Serve(ctx, ln); err != nil {

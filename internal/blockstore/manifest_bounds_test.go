@@ -2,7 +2,7 @@ package blockstore
 
 import (
 	"context"
-	"path/filepath"
+	"gitea.com/tnthub/tnt/internal/testdb"
 	"strings"
 	"testing"
 
@@ -14,7 +14,7 @@ import (
 
 func TestCommitRejectsManifestsOverCountAndByteBounds(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := testdb.DSN(t)
 	st := store.NewStore(path)
 	key, err := sign.Generate()
 	if err != nil {

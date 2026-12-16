@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"gitea.com/tnthub/tnt/internal/testdb"
 	"strings"
 	"testing"
 
@@ -12,7 +13,7 @@ import (
 func setupPublish(t *testing.T) *Backend {
 	t.Helper()
 
-	db := NewStore(t.TempDir() + "/state.db")
+	db := NewStore(testdb.DSN(t))
 	backend := backendFor(t, db, "tok_abc")
 	if _, err := backend.CreateFleet(context.Background(), "team", api.FleetSettings{}); err != nil {
 		t.Fatalf("CreateFleet failed: %v", err)

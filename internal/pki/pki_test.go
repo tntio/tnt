@@ -185,11 +185,12 @@ func TestIssueServer_CoversEveryBox(t *testing.T) {
 	}
 }
 
-func TestDirForState_NextToTheStateFile(t *testing.T) {
-	got := DirForState("/home/joshua/.config/tnt/state.db")
-	want := "/home/joshua/.config/tnt/pki"
+func TestDefaultDir_LivesInTheConfigDirectory(t *testing.T) {
+	t.Setenv("TNT_CONFIG_DIR", "/tmp/tnt-test-config")
+	got := DefaultDir()
+	want := "/tmp/tnt-test-config/pki"
 	if got != want {
-		t.Errorf("DirForState = %q, want %q", got, want)
+		t.Errorf("DefaultDir = %q, want %q", got, want)
 	}
 }
 

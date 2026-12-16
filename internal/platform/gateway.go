@@ -165,13 +165,13 @@ func (c *control) request(workID string) error {
 	return err
 }
 
-// NewGateway prepares a gateway over the state at the store's path.
+// NewGateway prepares a gateway over the state behind the store.
 //
-// The certificate authority comes from the PKI directory next to the state
-// file — the same one the platform issues client certificates from, which
-// is what lets the two sides verify each other.
+// The certificate authority comes from the local PKI directory — the same
+// one the platform issues client certificates from, which is what lets the
+// two sides verify each other.
 func NewGateway(store *store.Store) (*Gateway, error) {
-	authority, err := pki.Load(pki.DirForState(store.Path()))
+	authority, err := pki.Load(pki.DefaultDir())
 	if err != nil {
 		return nil, err
 	}
@@ -217,12 +217,12 @@ func gatewayID() string {
 	return "gw_" + hex.EncodeToString(buf)
 }
 
-// NewGatewayAt opens a gateway over the database at path.
+// NewGatewayAt opens a gateway over the database named by dsn.
 //
 // This is the constructor the command line uses: the client-side packages
-// are not allowed to reach into the store, so the path is enough.
-func NewGatewayAt(statePath string) (*Gateway, error) {
-	return NewGateway(store.NewStore(statePath))
+// are not allowed to reach into the store, so the DSN is enough.
+func NewGatewayAt(dsn string) (*Gateway, error) {
+	return NewGateway(store.NewStore(dsn))
 }
 
 // SetLogger sends the tunnel log to w. Passing nil turns it off.

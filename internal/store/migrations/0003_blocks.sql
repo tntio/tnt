@@ -1,81 +1,66 @@
 -- Blocks: logical disks owned by projects.
---
--- A block's metadata lives here; the bytes live in the object store. The
--- objects are immutable and keyed by ticket and UUID, and a
--- manifest describes the extents of one published version.
 
 CREATE TABLE blocks (
-  id                TEXT NOT NULL PRIMARY KEY,
-  name              TEXT NOT NULL,
-  project_id        TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
-  size_bytes        INTEGER NOT NULL CHECK (size_bytes > 0),
-  fs                TEXT NOT NULL CHECK (fs IN ('ext4', 'xfs')),
-  public            INTEGER NOT NULL DEFAULT 0 CHECK (public IN (0, 1)),
-  parent_id         TEXT,
-  box_id            TEXT REFERENCES boxes (id) ON DELETE SET NULL,
-  state             TEXT NOT NULL DEFAULT 'detached'
-    CHECK (state IN ('detached', 'attached')),
-  head_manifest_key TEXT NOT NULL DEFAULT '',
-  writer_id         TEXT NOT NULL DEFAULT '',
-  ticket            TEXT NOT NULL DEFAULT '',
-  lease_expires_at  TEXT,
-  -- Writer lease epoch: bumped on every claim, release, failure or recovery.
-  lease_epoch       INTEGER NOT NULL DEFAULT 0,
-  -- The last writer that failed or was fenced out, for inspection.
-  failed_writer_id  TEXT NOT NULL DEFAULT '',
-  failed_at         TEXT,
-  failed_reason     TEXT NOT NULL DEFAULT '',
-  created_at        TEXT NOT NULL
+  id                VARCHAR(128) NOT NULL,
+  name              VARCHAR(255) NOT NULL,
+  project_id        VARCHAR(128) NOT NULL,
+  size_bytes        BIGINT NOT NULL,
+  fs                ENUM('ext4', 'xfs') NOT NULL,
+  public            TINYINT NOT NULL DEFAULT 0,
+  parent_id         VARCHAR(128),
+  box_id            VARCHAR(128),
+  state             ENUM('detached', 'attached') NOT NULL DEFAULT 'detached',
+  head_manifest_key VARCHAR(512) NOT NULL DEFAULT '',
+  writer_id         VARCHAR(255) NOT NULL DEFAULT '',
+  ticket            VARCHAR(255) NOT NULL DEFAULT '',
+  lease_expires_at  VARCHAR(64),
+  lease_epoch       BIGINT NOT NULL DEFAULT 0,
+  failed_writer_id  VARCHAR(255) NOT NULL DEFAULT '',
+  failed_at         VARCHAR(64),
+  failed_reason     VARCHAR(1024) NOT NULL DEFAULT '',
+  created_at        VARCHAR(64) NOT NULL,
+  PRIMARY KEY (id),
+  KEY blocks_project (project_id),
+  KEY blocks_public (public),
+  KEY blocks_box (box_id),
+  KEY blocks_lease (lease_expires_at),
+  FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE CASCADE,
+  FOREIGN KEY (box_id) REFERENCES boxes (id) ON DELETE SET NULL
 );
 
-CREATE INDEX blocks_project ON blocks (project_id);
-CREATE INDEX blocks_public ON blocks (public);
-CREATE INDEX blocks_box ON blocks (box_id);
-CREATE INDEX blocks_lease ON blocks (lease_expires_at);
-
--- Objects a writer has staged for upload under its current ticket.
 CREATE TABLE block_staged (
-  block_id   TEXT NOT NULL REFERENCES blocks (id) ON DELETE CASCADE,
-  ticket     TEXT NOT NULL,
-  object_key TEXT NOT NULL,
-  size       INTEGER NOT NULL,
-  kind       TEXT NOT NULL DEFAULT 'pack',
-  -- Multipart upload metadata for staged objects above the multipart threshold.
-  mode       TEXT NOT NULL DEFAULT 'single' CHECK (mode IN ('single', 'multipart')),
-  upload_id  TEXT NOT NULL DEFAULT '',
-  part_size  INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (block_id, ticket, object_key)
+  block_id   VARCHAR(128) NOT NULL,
+  ticket     VARCHAR(255) NOT NULL,
+  object_key VARCHAR(255) NOT NULL,
+  size       BIGINT NOT NULL,
+  kind       VARCHAR(32) NOT NULL DEFAULT 'pack',
+  mode       ENUM('single', 'multipart') NOT NULL DEFAULT 'single',
+  upload_id  VARCHAR(512) NOT NULL DEFAULT '',
+  part_size  BIGINT NOT NULL DEFAULT 0,
+  created_at VARCHAR(64) NOT NULL,
+  PRIMARY KEY (block_id, ticket, object_key),
+  KEY block_staged_ticket (block_id, ticket),
+  FOREIGN KEY (block_id) REFERENCES blocks (id) ON DELETE CASCADE
 );
 
-CREATE INDEX block_staged_ticket ON block_staged (block_id, ticket);
-
--- Persistent GC marks. first_unreferenced_at is preserved across restarts;
--- status is marked -> deleting -> deleted.
 CREATE TABLE block_gc_objects (
-  object_key            TEXT NOT NULL PRIMARY KEY,
-  first_unreferenced_at TEXT NOT NULL,
-  last_checked_at       TEXT NOT NULL,
-  status                TEXT NOT NULL DEFAULT 'marked'
-    CHECK (status IN ('marked', 'deleting', 'deleted')),
-  deleted_at            TEXT
+  object_key            VARCHAR(255) NOT NULL,
+  first_unreferenced_at VARCHAR(64) NOT NULL,
+  last_checked_at       VARCHAR(64) NOT NULL,
+  status                ENUM('marked', 'deleting', 'deleted') NOT NULL DEFAULT 'marked',
+  deleted_at            VARCHAR(64),
+  PRIMARY KEY (object_key),
+  KEY block_gc_objects_status (status, first_unreferenced_at)
 );
 
-CREATE INDEX block_gc_objects_status ON block_gc_objects (status, first_unreferenced_at);
-
--- Read-only mounts pin a published head so GC keeps the manifest and packs
--- that mount is reading. A pin is an independent lease and is not deleted
--- when the block it came from is deleted.
 CREATE TABLE block_readers (
-  id                TEXT NOT NULL PRIMARY KEY,
-  block_id          TEXT NOT NULL,
-  -- The caller's project. A pin outlives the block it was created from,
-  -- so this is what still authorizes refresh/release after deletion.
-  project_id        TEXT NOT NULL DEFAULT '',
-  head_manifest_key TEXT NOT NULL DEFAULT '',
-  created_at        TEXT NOT NULL,
-  expires_at        TEXT NOT NULL
+  id                VARCHAR(128) NOT NULL,
+  block_id          VARCHAR(128) NOT NULL,
+  project_id        VARCHAR(128) NOT NULL DEFAULT '',
+  head_manifest_key VARCHAR(512) NOT NULL DEFAULT '',
+  created_at        VARCHAR(64) NOT NULL,
+  expires_at        VARCHAR(64) NOT NULL,
+  PRIMARY KEY (id),
+  KEY block_readers_block (block_id),
+  KEY block_readers_expires (expires_at)
 );
-
-CREATE INDEX block_readers_block ON block_readers (block_id);
-CREATE INDEX block_readers_expires ON block_readers (expires_at);

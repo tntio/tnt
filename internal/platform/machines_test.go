@@ -37,7 +37,7 @@ func TestNode_AMachineThatBreaksTheRulesIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the control URL: %v", err)
 	}
-	project := loadTestProject(t, srv.store.Path(), "tok_abc")
+	project := loadTestProject(t, srv.store.DSN(), "tok_abc")
 	client := &node.Client{
 		URL:       url,
 		Project:   project.id,

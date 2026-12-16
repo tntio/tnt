@@ -143,6 +143,10 @@ func (r *Reconciler) promoteWaiting() {
 			continue
 		}
 
+		if placed.Node != "" {
+			r.hub.MarkPending(placed.Node, placed.ID)
+		}
+
 		var startBlock *nodecontrol.BlockStart
 		claimed, ticket, claimErr := r.hub.ClaimBoxBlock(placed.ID)
 		if claimErr != nil {

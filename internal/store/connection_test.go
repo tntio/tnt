@@ -1,8 +1,7 @@
 package store
 
 import (
-	"database/sql"
-	"path/filepath"
+	"gitea.com/tnthub/tnt/internal/testdb"
 	"testing"
 	"time"
 )
@@ -13,7 +12,7 @@ import (
 // when a client arrives, and the platform reads it to know whether a box
 // is in use.
 func TestOpenConnection_TheClientIsRecorded(t *testing.T) {
-	db := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	db := NewStore(testdb.DSN(t))
 	fixture := aBox(t, db, "web")
 
 	if err := db.OpenConnection(Connection{
@@ -50,7 +49,7 @@ func TestOpenConnection_TheClientIsRecorded(t *testing.T) {
 
 // TestCloseConnection_TheClientIsForgotten is the other half.
 func TestCloseConnection_TheClientIsForgotten(t *testing.T) {
-	db := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	db := NewStore(testdb.DSN(t))
 	fixture := aBox(t, db, "web")
 
 	if err := db.OpenConnection(Connection{ID: "con_1", Box: fixture.Box, Gateway: "gw_1"}); err != nil {
@@ -73,7 +72,7 @@ func TestCloseConnection_TheClientIsForgotten(t *testing.T) {
 //
 // A box somebody is connected to is a box that stays awake.
 func TestBoxBusy_SomebodyIsConnectedSoItIsBusy(t *testing.T) {
-	db := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	db := NewStore(testdb.DSN(t))
 	fixture := aBox(t, db, "web")
 
 	if err := db.OpenConnection(Connection{ID: "con_1", Box: fixture.Box, Gateway: "gw_1"}); err != nil {
@@ -97,7 +96,7 @@ func TestBoxBusy_SomebodyIsConnectedSoItIsBusy(t *testing.T) {
 // gateway that died takes its connections with it, and the platform must
 // stop counting them.
 func TestConnections_OneThatHasNotSpokenForAWhileDoesNotCount(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := testdb.DSN(t)
 	db := NewStore(path)
 	fixture := aBox(t, db, "web")
 
@@ -124,10 +123,7 @@ func TestConnections_OneThatHasNotSpokenForAWhileDoesNotCount(t *testing.T) {
 func ageConnection(t *testing.T, path, id string, age time.Duration) {
 	t.Helper()
 
-	db, err := sql.Open("sqlite", "file:"+path)
-	if err != nil {
-		t.Fatalf("open the database: %v", err)
-	}
+	db := testdb.Open(t, path)
 	defer db.Close()
 
 	res, err := db.Exec(
@@ -151,7 +147,7 @@ func ageConnection(t *testing.T, path, id string, age time.Duration) {
 // A gateway that starts up has no connections: the ones its last life
 // held died with it.
 func TestDropConnections_TheGatewayRestartClearsThem(t *testing.T) {
-	db := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	db := NewStore(testdb.DSN(t))
 	fixture := aBox(t, db, "web")
 
 	if err := db.OpenConnection(Connection{ID: "con_1", Box: fixture.Box, Gateway: "gw_1"}); err != nil {
@@ -183,7 +179,7 @@ func TestDropConnections_TheGatewayRestartClearsThem(t *testing.T) {
 // The gateway says so now and then, and the platform reads those words to
 // know which connections are still real.
 func TestTouchConnections_TheGatewaySaysItIsStillThere(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := testdb.DSN(t)
 	db := NewStore(path)
 	fixture := aBox(t, db, "web")
 

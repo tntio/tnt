@@ -11,7 +11,7 @@ import (
 func TestBlockSweeperDefersUnreferencedObjectsForGracePeriod(t *testing.T) {
 	srv, _ := newTestServer(t)
 	project := newProject(t, srv)
-	p := loadTestProject(t, srv.store.Path(), project)
+	p := loadTestProject(t, srv.store.DSN(), project)
 	b, err := srv.blocks.Create(context.Background(), p.id, "data", 1<<20, api.BlockFSExt4)
 	if err != nil {
 		t.Fatalf("create block: %v", err)

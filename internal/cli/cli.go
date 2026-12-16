@@ -66,9 +66,10 @@ type Env struct {
 	Output string
 	// Store keeps the local projects and their keys.
 	Store *project.Store
-	// StatePath is the path of the platform's database (projects, boxes).
-	// The server owns the file; the client only passes the path on.
-	StatePath string
+	// StateDSN is the MySQL/TiDB DSN of the platform's database (projects,
+	// boxes). The server owns the database; the client only passes the DSN
+	// on.
+	StateDSN string
 	// ServiceDir is where the service files live — the unit files, the
 	// pid files and the logs. Empty means the default, next to the
 	// project config.
@@ -99,27 +100,27 @@ type Env struct {
 // because the platform names it.
 func DefaultEnv() *Env {
 	return &Env{
-		Endpoint:  "",
-		Gateway:   "",
-		Output:    "text",
-		Store:     project.NewStore(),
-		StatePath: platform.DefaultStatePath(),
-		Dialer:    nil,
-		Stdin:     os.Stdin,
-		Stdout:    os.Stdout,
-		Stderr:    os.Stderr,
+		Endpoint: "",
+		Gateway:  "",
+		Output:   "text",
+		Store:    project.NewStore(),
+		StateDSN: platform.DefaultStateDSNValue(),
+		Dialer:   nil,
+		Stdin:    os.Stdin,
+		Stdout:   os.Stdout,
+		Stderr:   os.Stderr,
 	}
 }
 
-// statePath returns the path of the local database.
+// stateDSN returns the DSN of the platform database.
 //
-// The database belongs to the platform server. The client passes the path
-// on but never opens the file itself.
-func (env *Env) statePath() string {
-	if env.StatePath != "" {
-		return env.StatePath
+// The database belongs to the platform server. The client passes the DSN
+// on but never opens the database itself.
+func (env *Env) stateDSN() string {
+	if env.StateDSN != "" {
+		return env.StateDSN
 	}
-	return platform.DefaultStatePath()
+	return platform.DefaultStateDSNValue()
 }
 
 // globals holds the parsed global flags plus the remaining positional args.
@@ -158,7 +159,7 @@ type globals struct {
 	addr string
 	// addrSet records whether --addr was given.
 	addrSet bool
-	// state is the database for `tnt server`.
+	// state is the MySQL/TiDB DSN for `tnt server` and `tnt gateway`.
 	state string
 	// stateSet records whether --state was given.
 	stateSet bool

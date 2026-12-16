@@ -11,6 +11,7 @@ import (
 	"gitea.com/tnthub/tnt/internal/blockstore"
 	"gitea.com/tnthub/tnt/internal/sign"
 	"gitea.com/tnthub/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/testdb"
 )
 
 // testProject is a project a test speaks for: its id and the key that
@@ -37,10 +38,10 @@ type testKey struct {
 	PrivateKey string `json:"private_key"`
 }
 
-// testKeysPath is where the keys live: next to the database they
-// belong to, so that two tests never share them.
-func testKeysPath(statePath string) string {
-	return statePath + ".keys.json"
+// testKeysPath is where the keys live: a file named after the database
+// DSN they belong to, so that two tests never share them.
+func testKeysPath(stateDSN string) string {
+	return testdb.KeysPath(stateDSN)
 }
 
 // saveTestProject remembers a project and its key.
@@ -99,7 +100,7 @@ func loadTestProject(t *testing.T, statePath, name string) testProject {
 func newTestProject(t *testing.T, db *store.Store, name string) testProject {
 	t.Helper()
 
-	if p, ok := tryLoadTestProject(db.Path(), name); ok {
+	if p, ok := tryLoadTestProject(db.DSN(), name); ok {
 		return p
 	}
 
@@ -112,9 +113,9 @@ func newTestProject(t *testing.T, db *store.Store, name string) testProject {
 		t.Fatalf("create the project %s: %v", name, err)
 	}
 	project := testProject{id: p.ID, key: key}
-	saveTestProject(t, db.Path(), name, project)
+	saveTestProject(t, db.DSN(), name, project)
 	if p.System {
-		seedTestRootfsAt(t, db.Path(), p.ID)
+		seedTestRootfsAt(t, db.DSN(), p.ID)
 	}
 	return project
 }
@@ -167,6 +168,6 @@ func tryLoadTestProject(statePath, name string) (testProject, bool) {
 // store does not have it yet.
 func testBackend(t *testing.T, db *store.Store, name string) *store.Backend {
 	t.Helper()
-	project := loadTestProject(t, db.Path(), name)
+	project := loadTestProject(t, db.DSN(), name)
 	return store.NewBackend(db, project.id)
 }
