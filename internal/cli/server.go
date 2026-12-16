@@ -44,9 +44,10 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 		addr = DefaultServerAddr
 	}
 
-	stateDSN := g.state
-	if stateDSN == "" {
-		stateDSN = env.stateDSN()
+	stateDSN, err := env.stateDSN(g.state)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt server: %v\n", err)
+		return ExitError
 	}
 
 	srv := platform.NewLocalServer(stateDSN)

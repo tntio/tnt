@@ -77,18 +77,6 @@ const (
 	maxEventLimit     = 100
 )
 
-// DefaultStateDSN is the database the platform serves when --state is not
-// given. TNT_STATE_DSN overrides it.
-const defaultStateDSN = "root@tcp(127.0.0.1:4000)/tnt"
-
-// DefaultStateDSN returns the DSN of the platform's database.
-func DefaultStateDSNValue() string {
-	if dsn := strings.TrimSpace(os.Getenv("TNT_STATE_DSN")); dsn != "" {
-		return dsn
-	}
-	return defaultStateDSN
-}
-
 // Server serves the platform API over HTTP.
 type Server struct {
 	// store holds the users and the boxes.

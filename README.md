@@ -278,7 +278,7 @@ client adds the prefix when it is missing.
 | Flag | Meaning |
 |---|---|
 | `--addr <host:port>` | Listen address (default `127.0.0.1:8080`; port 0 picks a free one) |
-| `--state <dsn>` | MySQL/TiDB DSN to serve, e.g. `root@tcp(127.0.0.1:4000)/tnt` (default `root@tcp(127.0.0.1:4000)/tnt`, or `TNT_STATE_DSN`) |
+| `--state <dsn>` | MySQL/TiDB DSN to serve, or `@/path/to/file` to read it from a file, e.g. `root@tcp(127.0.0.1:4000)/tnt` (default `root@tcp(127.0.0.1:4000)/tnt`, or `TNT_STATE_DSN`, or the systemd credential `state-dsn`) |
 | `--block-repository <url>` | Object store for block packs and manifests (`s3://bucket` or `http://host:port/bucket`; also `TNT_BLOCK_REPOSITORY`) |
 | `--quiet` | Do not log the requests |
 
@@ -2254,7 +2254,7 @@ Server flags (`tnt server` and `tnt gateway` only):
 |---|---|
 | `--addr <host:port>` | Listen address (`127.0.0.1:8080` for the server, `127.0.0.1:8443` for the gateway) |
 | `--gateway <addr>` | The gateway's address (for `tnt server`: what it tells the machines and the clients) |
-| `--state <dsn>` | MySQL/TiDB DSN to serve, e.g. `root@tcp(127.0.0.1:4000)/tnt` (default `root@tcp(127.0.0.1:4000)/tnt`, or `TNT_STATE_DSN`) |
+| `--state <dsn>` | MySQL/TiDB DSN to serve, or `@/path/to/file` to read it from a file, e.g. `root@tcp(127.0.0.1:4000)/tnt` (default `root@tcp(127.0.0.1:4000)/tnt`, or `TNT_STATE_DSN`, or the systemd credential `state-dsn`) |
 | `--quiet` | Do not log the requests |
 | `--public-timeout <duration>` | How long a public connection waits for its box before it is closed (`tnt gateway` only; default `60s`) |
 
@@ -2266,7 +2266,8 @@ Environment:
 | Variable | Meaning |
 |---|---|
 | `TNT_CONFIG_DIR` | Directory holding `config.json`, `keys/`, `pki/`, `node.json`, `ssh_host_ed25519` and `services/` |
-| `TNT_STATE_DSN` | MySQL/TiDB DSN used when `--state` is not given |
+| `TNT_STATE_DSN` | MySQL/TiDB DSN used when `--state` is not given (also accepts `@/path/to/file`) |
+| `CREDENTIALS_DIRECTORY` | systemd credential directory; if it holds `state-dsn`, that file is used when neither `--state` nor `TNT_STATE_DSN` is set |
 | `TNT_BASE_URL` | The platform to talk to, instead of the stored one (unattended runs) |
 | `TNT_GATEWAY` | Same as `--gateway` |
 | `TNT_PROJECT` | The local project to speak for, instead of the current one |

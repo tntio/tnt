@@ -104,7 +104,7 @@ func DefaultEnv() *Env {
 		Gateway:  "",
 		Output:   "text",
 		Store:    project.NewStore(),
-		StateDSN: platform.DefaultStateDSNValue(),
+		StateDSN: "",
 		Dialer:   nil,
 		Stdin:    os.Stdin,
 		Stdout:   os.Stdout,
@@ -116,11 +116,12 @@ func DefaultEnv() *Env {
 //
 // The database belongs to the platform server. The client passes the DSN
 // on but never opens the database itself.
-func (env *Env) stateDSN() string {
-	if env.StateDSN != "" {
-		return env.StateDSN
+func (env *Env) stateDSN(flag string) (string, error) {
+	value := flag
+	if value == "" {
+		value = env.StateDSN
 	}
-	return platform.DefaultStateDSNValue()
+	return platform.ResolveStateDSN(value)
 }
 
 // globals holds the parsed global flags plus the remaining positional args.

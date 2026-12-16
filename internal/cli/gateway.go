@@ -52,9 +52,10 @@ func runGateway(ctx context.Context, g *globals, args []string, env *Env) int {
 		addr = DefaultGatewayAddr
 	}
 
-	stateDSN := g.state
-	if stateDSN == "" {
-		stateDSN = env.stateDSN()
+	stateDSN, err := env.stateDSN(g.state)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt gateway: %v\n", err)
+		return ExitError
 	}
 
 	gw, err := platform.NewGatewayAt(stateDSN)
