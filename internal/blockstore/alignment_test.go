@@ -56,6 +56,37 @@ func listGC(t *testing.T, bs *blockstore.SQLite) []blockstore.GCObject {
 	return out
 }
 
+func walkLiveObjectKeys(t *testing.T, bs *blockstore.SQLite) map[string]bool {
+	t.Helper()
+	keys := map[string]bool{}
+	if err := bs.WalkLiveObjectKeys(context.Background(), func(key string) error {
+		keys[key] = true
+		return nil
+	}); err != nil {
+		t.Fatalf("WalkLiveObjectKeys: %v", err)
+	}
+	return keys
+}
+
+func recordGCScan(t *testing.T, bs *blockstore.SQLite, present, live map[string]bool, now time.Time) {
+	t.Helper()
+	liveKeys := []string{}
+	garbageKeys := []string{}
+	for key := range present {
+		if live[key] {
+			liveKeys = append(liveKeys, key)
+		} else {
+			garbageKeys = append(garbageKeys, key)
+		}
+	}
+	if err := bs.RecordGCBatch(context.Background(), liveKeys, garbageKeys, now); err != nil {
+		t.Fatalf("record GC batch: %v", err)
+	}
+	if err := bs.FinishGCScan(context.Background(), now); err != nil {
+		t.Fatalf("finish GC scan: %v", err)
+	}
+}
+
 type committedBlock struct {
 	block       blockstore.Block
 	writer      string
@@ -109,9 +140,7 @@ func TestGCPersistenceAndDeletion(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	present := map[string]bool{cb.packKey: true, cb.manifestKey: true}
 	live := map[string]bool{}
-	if err := bs.RecordGCScan(ctx, present, live, now); err != nil {
-		t.Fatalf("record scan: %v", err)
-	}
+	recordGCScan(t, bs, present, live, now)
 	// The mark survives a close/reopen of the metadata database.
 	if err := bs.Close(); err != nil {
 		t.Fatalf("close: %v", err)
@@ -128,9 +157,7 @@ func TestGCPersistenceAndDeletion(t *testing.T) {
 	}
 	firstUnref := gc[0].FirstUnreferencedAt
 
-	if err := bs.RecordGCScan(ctx, present, live, now.Add(time.Second)); err != nil {
-		t.Fatalf("reward scan: %v", err)
-	}
+	recordGCScan(t, bs, present, live, now.Add(time.Second))
 	gc = listGC(t, bs)
 	for _, o := range gc {
 		if o.FirstUnreferencedAt != firstUnref {
@@ -161,9 +188,7 @@ func TestGCPersistenceAndDeletion(t *testing.T) {
 	}
 	// Deleted markers remain proof across a later scan that no longer lists
 	// the objects.
-	if err := bs.RecordGCScan(ctx, map[string]bool{}, live, now.Add(4*time.Second)); err != nil {
-		t.Fatalf("second scan: %v", err)
-	}
+	recordGCScan(t, bs, map[string]bool{}, live, now.Add(4*time.Second))
 	all := listGC(t, bs)
 	for _, o := range all {
 		if o.Status != "deleted" {
@@ -172,9 +197,7 @@ func TestGCPersistenceAndDeletion(t *testing.T) {
 	}
 
 	// Deleted markers are pruned after the retention horizon.
-	if err := bs.RecordGCScan(ctx, map[string]bool{}, live, now.Add(8*24*time.Hour)); err != nil {
-		t.Fatalf("late scan: %v", err)
-	}
+	recordGCScan(t, bs, map[string]bool{}, live, now.Add(8*24*time.Hour))
 	all = listGC(t, bs)
 	if len(all) != 0 {
 		t.Fatalf("old deleted gc markers remain: %+v", all)
@@ -206,31 +229,24 @@ func TestReaderPinSurvivesBlockDelete(t *testing.T) {
 	if refreshed.Manifest == nil || len(refreshed.Objects) != 1 || refreshed.Objects[0].Key != cb.packKey {
 		t.Fatalf("refreshed reader = %+v", refreshed)
 	}
-	live, err := bs.LiveObjectKeys(ctx)
-	if err != nil {
-		t.Fatalf("live keys: %v", err)
-	}
+	live := walkLiveObjectKeys(t, bs)
 	if !live[cb.packKey] || !live[cb.manifestKey] {
 		t.Fatalf("reader pin does not keep manifest and pack live: %v", live)
 	}
 	present := map[string]bool{cb.packKey: true, cb.manifestKey: true}
 	now := time.Now().UTC()
-	if err := bs.RecordGCScan(ctx, present, live, now); err != nil {
-		t.Fatalf("record scan: %v", err)
-	}
+	recordGCScan(t, bs, present, live, now)
 	if gc := listGC(t, bs); len(gc) != 0 {
 		t.Fatalf("live pinned objects were marked for gc: %+v", gc)
 	}
 	if err := bs.ReleaseReader(ctx, cb.block.ID, reader.ID); err != nil {
 		t.Fatalf("release reader: %v", err)
 	}
-	live, _ = bs.LiveObjectKeys(ctx)
+	live = walkLiveObjectKeys(t, bs)
 	if len(live) != 0 {
 		t.Fatalf("live keys after reader release = %v", live)
 	}
-	if err := bs.RecordGCScan(ctx, present, live, now.Add(time.Second)); err != nil {
-		t.Fatalf("record scan after release: %v", err)
-	}
+	recordGCScan(t, bs, present, live, now.Add(time.Second))
 	due, err := bs.ClaimGCDue(ctx, now.Add(2*time.Second), now.Add(2*time.Second), 100)
 	if err != nil || len(due) != 2 {
 		t.Fatalf("claim after reader release = %d, %v", len(due), err)

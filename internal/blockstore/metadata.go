@@ -147,10 +147,11 @@ type Metadata interface {
 	Snapshot(ctx context.Context, id string) (Snapshot, error)
 	Inspect(ctx context.Context, id string) (Inspect, error)
 	SweepExpired(ctx context.Context, now time.Time) (int, error)
-	LiveObjectKeys(ctx context.Context) (map[string]bool, error)
+	WalkLiveObjectKeys(ctx context.Context, visit func(key string) error) error
 	AllBlocks(ctx context.Context) ([]Block, error)
 
-	RecordGCScan(ctx context.Context, present, live map[string]bool, now time.Time) error
+	RecordGCBatch(ctx context.Context, liveKeys, garbageKeys []string, now time.Time) error
+	FinishGCScan(ctx context.Context, now time.Time) error
 	ClaimGCDue(ctx context.Context, cutoff, now time.Time, limit int) ([]GCObject, error)
 	FinishGCDelete(ctx context.Context, key string, success bool, now time.Time) error
 }

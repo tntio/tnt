@@ -7,79 +7,83 @@ import (
 
 const gcDeletedKeep = 7 * 24 * time.Hour
 
-// RecordGCScan folds one full object listing into the persistent GC marks.
-// Unreferenced objects are marked with the time they were first seen; keys
-// that vanished from the store are recorded as deleted.
-func (s *SQLite) RecordGCScan(ctx context.Context, present, live map[string]bool, now time.Time) error {
+// gcStamp is fixed-width so text ordering and scan markers remain exact.
+const gcTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+func gcStamp(t time.Time) string { return t.UTC().Format(gcTimeLayout) }
+
+// RecordGCBatch folds one page of a full object listing into the persistent
+// GC marks. Live keys clear stale marks; unreferenced keys are marked with
+// the time they were first seen. last_checked_at records that a key was seen
+// in this scan so FinishGCScan can identify keys that vanished from the store.
+func (s *SQLite) RecordGCBatch(ctx context.Context, liveKeys, garbageKeys []string, now time.Time) error {
+	if len(liveKeys) == 0 && len(garbageKeys) == 0 {
+		return nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	nowText := stamp(now)
-	rows, err := tx.Query(`SELECT object_key, first_unreferenced_at, last_checked_at, status, COALESCE(deleted_at,'')
-		FROM block_gc_objects`)
+	nowText := gcStamp(now)
+	if len(liveKeys) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `DELETE FROM block_gc_objects WHERE object_key = ?`)
+		if err != nil {
+			return err
+		}
+		for _, key := range liveKeys {
+			if _, err := stmt.ExecContext(ctx, key); err != nil {
+				stmt.Close()
+				return err
+			}
+		}
+		if err := stmt.Close(); err != nil {
+			return err
+		}
+	}
+	if len(garbageKeys) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO block_gc_objects
+			(object_key, first_unreferenced_at, last_checked_at, status)
+			VALUES (?, ?, ?, 'marked')
+			ON CONFLICT(object_key) DO UPDATE SET
+				first_unreferenced_at = CASE WHEN block_gc_objects.status = 'deleted'
+					THEN excluded.first_unreferenced_at ELSE block_gc_objects.first_unreferenced_at END,
+				last_checked_at = excluded.last_checked_at,
+				status = 'marked',
+				deleted_at = NULL`)
+		if err != nil {
+			return err
+		}
+		for _, key := range garbageKeys {
+			if _, err := stmt.ExecContext(ctx, key, nowText, nowText); err != nil {
+				stmt.Close()
+				return err
+			}
+		}
+		if err := stmt.Close(); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// FinishGCScan completes one full listing: keys not seen in this scan are
+// recorded as deleted, and old deleted markers are pruned.
+func (s *SQLite) FinishGCScan(ctx context.Context, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	existing := map[string]GCObject{}
-	for rows.Next() {
-		var o GCObject
-		if err := rows.Scan(&o.Key, &o.FirstUnreferencedAt, &o.LastCheckedAt, &o.Status, &o.DeletedAt); err != nil {
-			rows.Close()
-			return err
-		}
-		existing[o.Key] = o
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
+	defer tx.Rollback()
+	nowText := gcStamp(now)
+	if _, err := tx.ExecContext(ctx, `UPDATE block_gc_objects SET status = 'deleted',
+		deleted_at = ?, last_checked_at = ?
+		WHERE status != 'deleted' AND last_checked_at != ?`, nowText, nowText, nowText); err != nil {
 		return err
 	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	for key := range present {
-		if live[key] {
-			if _, ok := existing[key]; ok {
-				if _, err := tx.Exec(`DELETE FROM block_gc_objects WHERE object_key = ?`, key); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		row, ok := existing[key]
-		if !ok || row.Status == "deleted" {
-			if _, err := tx.Exec(`INSERT INTO block_gc_objects
-				(object_key, first_unreferenced_at, last_checked_at, status)
-				VALUES (?, ?, ?, 'marked')
-				ON CONFLICT(object_key) DO UPDATE SET
-				first_unreferenced_at = excluded.first_unreferenced_at,
-				last_checked_at = excluded.last_checked_at,
-				status = 'marked', deleted_at = NULL`, key, nowText, nowText); err != nil {
-				return err
-			}
-			continue
-		}
-		if _, err := tx.Exec(`UPDATE block_gc_objects SET last_checked_at = ?,
-			status = CASE WHEN status = 'deleting' THEN 'marked' ELSE status END
-			WHERE object_key = ?`, nowText, key); err != nil {
-			return err
-		}
-	}
-	for key, row := range existing {
-		if _, ok := present[key]; ok {
-			continue
-		}
-		if row.Status == "deleted" {
-			continue
-		}
-		if _, err := tx.Exec(`UPDATE block_gc_objects SET status = 'deleted',
-			deleted_at = ?, last_checked_at = ? WHERE object_key = ?`, nowText, nowText, key); err != nil {
-			return err
-		}
-	}
-	cutoff := stamp(now.Add(-gcDeletedKeep))
-	if _, err := tx.Exec(`DELETE FROM block_gc_objects WHERE status = 'deleted' AND deleted_at != '' AND deleted_at <= ?`, cutoff); err != nil {
+	cutoff := gcStamp(now.Add(-gcDeletedKeep))
+	if _, err := tx.ExecContext(ctx, `DELETE FROM block_gc_objects
+		WHERE status = 'deleted' AND deleted_at != '' AND deleted_at <= ?`, cutoff); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -98,7 +102,7 @@ func (s *SQLite) ClaimGCDue(ctx context.Context, cutoff, now time.Time, limit in
 	rows, err := tx.QueryContext(ctx, `SELECT object_key, first_unreferenced_at, last_checked_at, status, COALESCE(deleted_at,'')
 		FROM block_gc_objects
 		WHERE status = 'marked' AND first_unreferenced_at <= ?
-		ORDER BY first_unreferenced_at, object_key LIMIT ?`, stamp(cutoff), limit)
+		ORDER BY first_unreferenced_at, object_key LIMIT ?`, gcStamp(cutoff), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +122,7 @@ func (s *SQLite) ClaimGCDue(ctx context.Context, cutoff, now time.Time, limit in
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	nowText := stamp(now)
+	nowText := gcStamp(now)
 	for i := range out {
 		if _, err := tx.ExecContext(ctx, `UPDATE block_gc_objects SET status = 'deleting', last_checked_at = ?
 			WHERE object_key = ? AND status = 'marked'`, nowText, out[i].Key); err != nil {
@@ -135,7 +139,7 @@ func (s *SQLite) ClaimGCDue(ctx context.Context, cutoff, now time.Time, limit in
 
 // FinishGCDelete records the outcome of one object deletion.
 func (s *SQLite) FinishGCDelete(ctx context.Context, key string, success bool, now time.Time) error {
-	nowText := stamp(now)
+	nowText := gcStamp(now)
 	if success {
 		_, err := s.db.ExecContext(ctx, `UPDATE block_gc_objects
 			SET status = 'deleted', deleted_at = ?, last_checked_at = ?

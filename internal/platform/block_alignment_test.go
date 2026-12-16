@@ -94,9 +94,8 @@ func (o *blockTestStore) Delete(_ context.Context, key string) error {
 	o.deleted = append(o.deleted, key)
 	return nil
 }
-func (o *blockTestStore) List(_ context.Context, prefix string) ([]string, error) {
+func (o *blockTestStore) Walk(_ context.Context, prefix string, fn func(keys []string) error) error {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	o.listCalls++
 	out := []string{}
 	for key := range o.data {
@@ -104,8 +103,12 @@ func (o *blockTestStore) List(_ context.Context, prefix string) ([]string, error
 			out = append(out, key)
 		}
 	}
+	o.mu.Unlock()
 	sort.Strings(out)
-	return out, nil
+	if len(out) == 0 {
+		return nil
+	}
+	return fn(out)
 }
 
 func jsonBody(t *testing.T, v any) string {
