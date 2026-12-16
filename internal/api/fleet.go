@@ -197,12 +197,12 @@ func (c *Client) DeleteFleet(ctx context.Context, fleetID string) error {
 	return c.do(ctx, http.MethodDelete, fleetPath(pathFleet, fleetID), nil, nil)
 }
 
-// AddFleetMember puts an account on a fleet's member list.
+// AddFleetMember puts a project on a fleet's member list.
 //
-// An empty account adds the caller — that is `tnt fleet join`. Otherwise
-// the account is named by id.
-func (c *Client) AddFleetMember(ctx context.Context, fleetID, account string) (*Fleet, error) {
-	body, err := json.Marshal(map[string]string{"account": account})
+// An empty project adds the caller — that is `tnt fleet join`. Otherwise
+// the project is named by id.
+func (c *Client) AddFleetMember(ctx context.Context, fleetID, project string) (*Fleet, error) {
+	body, err := json.Marshal(map[string]string{"project": project})
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}

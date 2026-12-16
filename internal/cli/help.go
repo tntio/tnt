@@ -439,10 +439,15 @@ The ACCESS column says what you may do with the fleet: member (your
 project is on its member list), public (everybody may use it), or none
 (neither — you manage the fleet, but you may not put boxes on it).`)
 	case "fleet join":
-		writeHelp(w, "tnt fleet join", "Put yourself on a fleet's member list.", `  tnt fleet join <fleet-name>
+		writeHelp(w, "tnt fleet join", "Put a project on a fleet's member list.", `  tnt fleet join <fleet-name> [--project <project-id>]
 
-That is the right to put your own boxes on the fleet's machines. Creating
-a fleet grants nothing.`)
+Without --project this puts the current project on the member list. With
+--project it puts the named project id on the list, which may be any
+project, including one belonging to somebody else. The caller is still the
+current project (or TNT_PROJECT).
+
+That is the right to put the project's boxes on the fleet's machines.
+Creating a fleet grants nothing.`)
 	case "fleet delete":
 		writeHelp(w, "tnt fleet delete", "Delete a fleet you manage.", `  tnt fleet delete <fleet-name>`)
 	case "fleet connect":

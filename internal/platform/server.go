@@ -1426,9 +1426,9 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request, id string) 
 	writeJSON(w, http.StatusOK, map[string]any{"members": members})
 }
 
-// addMember puts an account on a fleet's member list.
+// addMember puts a project on a fleet's member list.
 //
-// An empty account means the caller. That is how `tnt fleet join` is
+// An empty project means the caller. That is how `tnt fleet join` is
 // spelled in the API: a member of the collection, not a verb.
 func (s *Server) addMember(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
@@ -1438,9 +1438,6 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request, id string) {
 	noteProject(r, project)
 
 	var body struct {
-		// Account is what the client and the API spec send. Project is
-		// the old spelling, kept so an existing script does not break.
-		Account string `json:"account"`
 		Project string `json:"project"`
 	}
 	raw, err := io.ReadAll(r.Body)
@@ -1455,13 +1452,8 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 
-	account := body.Account
-	if account == "" {
-		account = body.Project
-	}
-
 	backend := store.NewBackend(s.store, project.ID)
-	fleet, err := backend.AddMember(r.Context(), id, account)
+	fleet, err := backend.AddMember(r.Context(), id, body.Project)
 	if err != nil {
 		writeFault(r, w, err)
 		return

@@ -1355,16 +1355,16 @@ paths:
     post:
       operationId: addMember
       tags: [fleets]
-      summary: Put an account on a fleet's member list
+      summary: Put a project on a fleet's member list
       description: |
-        `tnt fleet join` is this call with the caller's own account: a
+        `tnt fleet join` is this call with the caller's own project: a
         member of the collection, not a verb.
 
-        An empty `account` means the caller. Otherwise the account is named
+        An empty `project` means the caller. Otherwise the project is named
         by **id** — an id is the project's identity, and a name can
         name more than one project.
 
-        Adding an account that is already a member changes nothing.
+        Adding a project that is already a member changes nothing.
 
         Administrators only.
       parameters:
@@ -1376,14 +1376,14 @@ paths:
             schema:
               type: object
               properties:
-                account:
+                project:
                   type: string
                   description: |
-                    The account id. Empty means the caller — that is what
+                    The project id. Empty means the caller — that is what
                     `tnt fleet join` sends.
-                  example: u_6f54e07c
+                  example: prj_6f54e07c
             example:
-              account: ""
+              project: ""
       responses:
         "201":
           description: The fleet, with the member list changed.

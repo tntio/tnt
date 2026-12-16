@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strings"
 	"text/tabwriter"
 
 	"gitea.com/tnthub/tnt/internal/api"
@@ -235,10 +236,10 @@ func fleetDelete(ctx context.Context, g *globals, args []string, env *Env) int {
 	return ExitOK
 }
 
-// fleetJoin puts the current account on a fleet's member list.
+// fleetJoin puts a project on a fleet's member list.
 //
-// That is the right to put its own boxes on the fleet's machines — the
-// same right the member list gives anybody else.
+// With no --project it is the current project; --project names any
+// project by id, including one that belongs to somebody else.
 func fleetJoin(ctx context.Context, g *globals, args []string, env *Env) int {
 	if err := rejectUnknown(g.unknown); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt fleet join: %v\n", err)
@@ -256,6 +257,11 @@ func fleetJoin(ctx context.Context, g *globals, args []string, env *Env) int {
 		fmt.Fprintln(env.Stderr, "tnt fleet join: expected exactly one fleet")
 		return ExitUsage
 	}
+	target := strings.TrimSpace(g.fleetJoinProject)
+	if g.fleetJoinProjectSet && target == "" {
+		fmt.Fprintln(env.Stderr, "tnt fleet join: --project needs a project id")
+		return ExitUsage
+	}
 
 	conn, err := g.connect(ctx, env)
 	if err != nil {
@@ -270,9 +276,9 @@ func fleetJoin(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitError
 	}
 
-	// Joining is adding yourself to the fleet's member list: a member of
+	// Joining is adding a project to the fleet's member list: a member of
 	// the collection, not a verb.
-	joined, err := conn.client.AddFleetMember(ctx, fleet.ID, "")
+	joined, err := conn.client.AddFleetMember(ctx, fleet.ID, target)
 	if err != nil {
 		reportAPIError(env, "tnt fleet join", err)
 		return ExitError
