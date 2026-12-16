@@ -120,6 +120,10 @@ type Server struct {
 	// no repository is configured.
 	objects    blockstore.ObjectStore
 	repository string
+	// blockGCMu makes sweepBlocks single-flight within this server: a
+	// sweep that runs while another one is active gives up instead of
+	// overlapping or queuing behind it.
+	blockGCMu sync.Mutex
 	// blockGCListedAt is when the sweeper last listed block objects.
 	blockGCListedAt time.Time
 }

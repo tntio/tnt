@@ -54,3 +54,17 @@ func TestBlockSweeperDefersUnreferencedObjectsForGracePeriod(t *testing.T) {
 		t.Fatalf("sweeper deleted live objects: %v", objects.deleted)
 	}
 }
+
+func TestBlockSweeperGivesUpWhenAnotherSweepIsRunning(t *testing.T) {
+	srv, _ := newTestServer(t)
+	objects := newBlockTestStore()
+	srv.setBlockObjects(objects)
+
+	srv.blockGCMu.Lock()
+	defer srv.blockGCMu.Unlock()
+	srv.sweepBlocks(context.Background())
+
+	if objects.listCalls != 0 {
+		t.Fatalf("second sweep listed S3 while another sweep was running: calls=%d", objects.listCalls)
+	}
+}

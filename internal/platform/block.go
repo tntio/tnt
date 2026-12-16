@@ -1120,11 +1120,22 @@ func (s *Server) runBlockSweeper(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.sweepBlocks(ctx)
+			// A sweep can outlast the ticker interval. Drop a tick that
+			// arrived while it was running instead of immediately starting
+			// another GC pass.
+			select {
+			case <-ticker.C:
+			default:
+			}
 		}
 	}
 }
 
 func (s *Server) sweepBlocks(ctx context.Context) {
+	if !s.blockGCMu.TryLock() {
+		return
+	}
+	defer s.blockGCMu.Unlock()
 	if s.blocks == nil {
 		return
 	}
