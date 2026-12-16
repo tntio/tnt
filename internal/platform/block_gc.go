@@ -8,11 +8,16 @@ import (
 )
 
 const (
-	liveKeyBloomInitialCapacity = 1 << 16
+	// liveKeyBloomDefaultCapacity is the cold-start capacity estimate for the
+	// live-key set. Later GC scans reuse the live key count observed by the
+	// previous scan, so a server that does not restart converges after one
+	// pass. An underestimate only raises false positives (delaying garbage
+	// collection), never false negatives.
+	liveKeyBloomDefaultCapacity = 1 << 20
 	liveKeyBloomFalsePositive   = 1e-4
 )
 
-// liveKeyFilter is a growable Bloom filter for one GC scan's live keys.
+// liveKeyFilter is a Bloom filter for one GC scan's live keys.
 //
 // A bloom.BloomFilter only supports concurrent reads; Add mutates the
 // underlying bitset with non-atomic read-modify-write operations. This
@@ -20,26 +25,24 @@ const (
 // goroutine unless the caller adds its own synchronization.
 type liveKeyFilter struct {
 	salt   []byte
-	layers []*bloom.BloomFilter
-	caps   []uint
-	used   []uint
+	filter *bloom.BloomFilter
+	used   uint
 	buf    []byte
 }
 
-func newLiveKeyFilter() (*liveKeyFilter, error) {
+func newLiveKeyFilter(capacity uint) (*liveKeyFilter, error) {
+	if capacity == 0 {
+		capacity = liveKeyBloomDefaultCapacity
+	}
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
 	}
-	f := &liveKeyFilter{salt: salt, buf: make([]byte, 0, 128)}
-	f.addLayer(liveKeyBloomInitialCapacity)
-	return f, nil
-}
-
-func (f *liveKeyFilter) addLayer(capacity uint) {
-	f.layers = append(f.layers, bloom.NewWithEstimates(capacity, liveKeyBloomFalsePositive))
-	f.caps = append(f.caps, capacity)
-	f.used = append(f.used, 0)
+	return &liveKeyFilter{
+		salt:   salt,
+		filter: bloom.NewWithEstimates(capacity, liveKeyBloomFalsePositive),
+		buf:    make([]byte, 0, 128),
+	}, nil
 }
 
 func (f *liveKeyFilter) keyBytes(key string) []byte {
@@ -49,27 +52,16 @@ func (f *liveKeyFilter) keyBytes(key string) []byte {
 }
 
 func (f *liveKeyFilter) Add(key string) {
-	i := len(f.layers) - 1
-	if f.used[i] >= f.caps[i] {
-		f.addLayer(f.caps[i] * 2)
-		i++
-	}
-	f.layers[i].Add(f.keyBytes(key))
-	f.used[i]++
+	f.filter.Add(f.keyBytes(key))
+	f.used++
 }
 
 func (f *liveKeyFilter) Test(key string) bool {
-	data := f.keyBytes(key)
-	for _, layer := range f.layers {
-		if layer.Test(data) {
-			return true
-		}
-	}
-	return false
+	return f.filter.Test(f.keyBytes(key))
 }
 
 func (s *Server) buildLiveKeyFilter(ctx context.Context) (*liveKeyFilter, error) {
-	filter, err := newLiveKeyFilter()
+	filter, err := newLiveKeyFilter(s.blockGCLiveKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -79,5 +71,6 @@ func (s *Server) buildLiveKeyFilter(ctx context.Context) (*liveKeyFilter, error)
 	}); err != nil {
 		return nil, err
 	}
+	s.blockGCLiveKeys = filter.used
 	return filter, nil
 }

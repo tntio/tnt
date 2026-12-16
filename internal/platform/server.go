@@ -126,6 +126,9 @@ type Server struct {
 	blockGCMu sync.Mutex
 	// blockGCListedAt is when the sweeper last listed block objects.
 	blockGCListedAt time.Time
+	// blockGCLiveKeys is the live key count observed by the previous GC
+	// scan, used as the next scan's Bloom filter capacity estimate.
+	blockGCLiveKeys uint
 }
 
 // SetGatewayAddr records where the gateway listens.
