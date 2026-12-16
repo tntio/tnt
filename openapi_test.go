@@ -360,7 +360,7 @@ func TestOpenAPIMatchesTheServer(t *testing.T) {
 			method: "POST", path: "/blocks/{id}/commit", want: 503,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
 				return request(t, http.MethodPost, base+"/blocks/"+dataBlockID+"/commit", project, map[string]any{
-					"writer": "w-test", "ticket": blockTicket, "expected_head": "", "manifest_key": "blocks/x/p/y.manifest", "manifest_size": 1, "manifest_sha256": "",
+					"writer": "w-test", "ticket": blockTicket, "expected_head": "", "manifest_key": "blocks/x/p/y.manifest", "manifest_size": 1,
 				})
 			},
 		},

@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package tnt.blockmanifest.v1;
+
+// BlockManifest is the protobuf wire format stored as a block's manifest
+// object in S3.
+//
+// Extents are columnar and delta encoded:
+//   - start_block_deltas: first value is the absolute start block, each
+//     following value is the difference from the previous extent's start.
+//   - length_blocks: extent length in 4 KiB blocks.
+//   - pack_indices: 0 means a zero extent; N >= 1 references packs[N-1].
+//   - pack_offset_deltas: packed sint64 (zigzag); the first value is the
+//     absolute pack offset block and the rest are deltas from the previous
+//     extent's pack offset block.
+//
+// The repeated numeric fields are protobuf packed repeated fields.
+message BlockManifest {
+  uint32 version = 1;
+  uint64 size_bytes = 2;
+  string fs = 3;
+  repeated string packs = 4;
+  uint64 extent_count = 5;
+  repeated uint64 start_block_deltas = 6 [packed = true];
+  repeated uint64 length_blocks = 7 [packed = true];
+  repeated uint32 pack_indices = 8 [packed = true];
+  repeated sint64 pack_offset_deltas = 9 [packed = true];
+}

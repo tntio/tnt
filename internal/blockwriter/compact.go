@@ -3,9 +3,6 @@ package blockwriter
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +10,7 @@ import (
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockmanifest"
 )
 
 const (
@@ -260,7 +258,6 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 	}
 	defer cleanup()
 	bw := bufio.NewWriterSize(packFile, 1<<20)
-	packHash := sha256.New()
 	var packOffset int64
 	newExtents := make([]api.BlockExtent, 0, len(base.Extents))
 	baseExtents := append([]api.BlockExtent(nil), base.Extents...)
@@ -319,10 +316,9 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 				if _, err := bw.Write(buf); err != nil {
 					return stats, err
 				}
-				packHash.Write(buf)
 				newExtents = append(newExtents, api.BlockExtent{
 					Start: pos, Length: copyLen, Pack: packKey,
-					Offset: packOffset, SHA256: sha256Hex(buf),
+					Offset: packOffset,
 				})
 				if plan.partial[e.Pack] > 0 {
 					plan.partial[e.Pack] -= copyLen
@@ -345,9 +341,6 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 			piece.Start = pos
 			piece.Length = keepLen
 			piece.Offset = e.Offset + at
-			if at != 0 || keepLen != e.Length {
-				piece.SHA256 = ""
-			}
 			newExtents = append(newExtents, piece)
 			at += keepLen
 		}
@@ -361,7 +354,7 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 	if packOffset == 0 {
 		return stats, nil
 	}
-	// Merge adjacent copied chunks up to the extent checksum chunk size.
+	// Merge adjacent copied chunks up to the extent chunk size.
 	merged := make([]api.BlockExtent, 0, len(newExtents))
 	for _, e := range newExtents {
 		if len(merged) > 0 {
@@ -371,34 +364,21 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 				last.Offset+last.Length == e.Offset &&
 				last.Length+e.Length <= compactChunkSize {
 				last.Length += e.Length
-				last.SHA256 = ""
 				continue
 			}
 		}
 		merged = append(merged, e)
 	}
-	for i := range merged {
-		if merged[i].Pack != packKey || merged[i].SHA256 != "" {
-			continue
-		}
-		buf := make([]byte, merged[i].Length)
-		if _, err := packFile.ReadAt(buf, merged[i].Offset); err != nil {
-			return stats, err
-		}
-		merged[i].SHA256 = sha256Hex(buf)
-	}
 	if _, err := packFile.Seek(0, io.SeekStart); err != nil {
 		return stats, err
 	}
 	manifest := &api.BlockManifest{Size: base.Size, FS: base.FS, Extents: merged}
-	manifestJSON, err := json.Marshal(manifest)
+	manifestRaw, err := blockmanifest.Encode(manifest)
 	if err != nil {
 		return stats, err
 	}
-	manifestSHA := sha256Hex(manifestJSON)
-	packSHA := hex.EncodeToString(packHash.Sum(nil))
-	objs := []api.BlockObject{{Key: packKey, Size: packOffset, SHA256: packSHA}}
-	objs = append(objs, api.BlockObject{Key: manifestKey, Size: int64(len(manifestJSON)), SHA256: manifestSHA})
+	objs := []api.BlockObject{{Key: packKey, Size: packOffset}}
+	objs = append(objs, api.BlockObject{Key: manifestKey, Size: int64(len(manifestRaw))})
 
 	stage, err := w.client.StageBlock(ctx, w.block.ID, w.writer, w.ticket, w.epoch, objs)
 	if err != nil {
@@ -411,13 +391,12 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 	if err := w.uploadStagedFile(ctx, uploads[packKey], packFile, packOffset); err != nil {
 		return stats, fmt.Errorf("upload compacted pack: %w", err)
 	}
-	if err := w.uploadStagedBytes(ctx, uploads[manifestKey], manifestJSON); err != nil {
+	if err := w.uploadStagedBytes(ctx, uploads[manifestKey], manifestRaw); err != nil {
 		return stats, fmt.Errorf("upload compacted manifest: %w", err)
 	}
 	lease, err := w.client.CommitBlock(ctx, w.block.ID, api.BlockCommitRequest{
 		Writer: w.writer, Ticket: w.ticket, Epoch: w.epoch, ExpectedHead: baseHead,
-		ManifestKey: manifestKey, ManifestSize: int64(len(manifestJSON)),
-		ManifestSHA256: manifestSHA,
+		ManifestKey: manifestKey, ManifestSize: int64(len(manifestRaw)),
 	})
 	committed := err == nil
 	if err != nil {
@@ -444,19 +423,13 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 		}
 		w.head = manifestKey
 		w.manifest = manifest
-		w.objectSize[manifestKey] = int64(len(manifestJSON))
+		w.objectSize[manifestKey] = int64(len(manifestRaw))
 		if packOffset > 0 {
 			w.objectSize[packKey] = packOffset
 		}
 	}
 	w.mu.Unlock()
 	_ = w.refreshURLs(ctx)
-	// Keep the verified map from growing forever across compactions.
-	w.mu.Lock()
-	if len(w.verified) > 4096 {
-		w.verified = map[string]bool{}
-	}
-	w.mu.Unlock()
 
 	after := map[string]int64{}
 	var afterTotal int64

@@ -156,8 +156,6 @@ type BlockExtent struct {
 	Pack string `json:"pack,omitempty"`
 	// Offset is where the range starts inside Pack.
 	Offset int64 `json:"offset,omitempty"`
-	// SHA256 is the checksum of the range's bytes inside Pack.
-	SHA256 string `json:"sha256,omitempty"`
 	// Zero means the range reads as zeros.
 	Zero bool `json:"zero,omitempty"`
 }
@@ -191,10 +189,9 @@ type BlockLease struct {
 
 // BlockObject is one object the platform signed a URL for.
 type BlockObject struct {
-	Key    string `json:"key"`
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256,omitempty"`
-	URL    string `json:"url,omitempty"`
+	Key  string `json:"key"`
+	Size int64  `json:"size"`
+	URL  string `json:"url,omitempty"`
 }
 
 // BlockOpen is the answer to opening a block as the writer.
@@ -226,7 +223,6 @@ type BlockInspect struct {
 	Block          Block             `json:"block"`
 	Head           string            `json:"head,omitempty"`
 	HeadSize       int64             `json:"head_size,omitempty"`
-	HeadSHA256     string            `json:"head_sha256,omitempty"`
 	Manifest       *BlockManifest    `json:"manifest,omitempty"`
 	Packs          []BlockPackInfo   `json:"packs"`
 	ZeroExtents    int               `json:"zero_extents"`
@@ -344,13 +340,12 @@ type BlockAbortUploadRequest struct {
 
 // BlockCommitRequest asks the platform to make a staged version the head.
 type BlockCommitRequest struct {
-	Writer         string `json:"writer"`
-	Ticket         string `json:"ticket"`
-	Epoch          int64  `json:"lease_epoch,omitempty"`
-	ExpectedHead   string `json:"expected_head"`
-	ManifestKey    string `json:"manifest_key"`
-	ManifestSize   int64  `json:"manifest_size"`
-	ManifestSHA256 string `json:"manifest_sha256"`
+	Writer       string `json:"writer"`
+	Ticket       string `json:"ticket"`
+	Epoch        int64  `json:"lease_epoch,omitempty"`
+	ExpectedHead string `json:"expected_head"`
+	ManifestKey  string `json:"manifest_key"`
+	ManifestSize int64  `json:"manifest_size"`
 }
 
 // BlockWriterRequest names the writer and its ticket.

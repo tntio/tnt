@@ -2,8 +2,6 @@ package platform
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,6 +12,7 @@ import (
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockmanifest"
 	"gitea.com/tnthub/tnt/internal/blockstore"
 )
 
@@ -82,14 +81,6 @@ func (o *blockTestStore) Get(_ context.Context, key string) ([]byte, error) {
 	}
 	return append([]byte(nil), data...), nil
 }
-func (o *blockTestStore) SHA256(_ context.Context, key string) (int64, string, error) {
-	data, err := o.Get(context.Background(), key)
-	if err != nil {
-		return 0, "", err
-	}
-	sum := sha256.Sum256(data)
-	return int64(len(data)), hex.EncodeToString(sum[:]), nil
-}
 func (o *blockTestStore) Put(_ context.Context, key string, data []byte) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -132,9 +123,13 @@ func errorCode(out map[string]any) string {
 	return code
 }
 
-func shaHex(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+func testManifestBytes(t *testing.T, m *api.BlockManifest) []byte {
+	t.Helper()
+	raw, err := blockmanifest.Encode(m)
+	if err != nil {
+		t.Fatalf("encode manifest: %v", err)
+	}
+	return raw
 }
 
 func createBlockAPI(t *testing.T, srv *Server, project, name string) string {
@@ -172,7 +167,7 @@ func claimBlockAPI(t *testing.T, srv *Server, project, id, writer string) claime
 	return claimedTestBlock{writer: writer, ticket: ticket, epoch: int64(epoch)}
 }
 
-func stageTestCheckpoint(t *testing.T, srv *Server, project, id string, claim claimedTestBlock) (packKey, manifestKey string, packData, manifestRaw []byte, manifestSHA string) {
+func stageTestCheckpoint(t *testing.T, srv *Server, project, id string, claim claimedTestBlock) (packKey, manifestKey string, packData, manifestRaw []byte) {
 	t.Helper()
 	const blockSize = int64(1 << 20)
 	packKey = "blocks/" + claim.ticket + "/p.pack"
@@ -183,32 +178,27 @@ func stageTestCheckpoint(t *testing.T, srv *Server, project, id string, claim cl
 	manifest := api.BlockManifest{
 		Size: blockSize, FS: api.BlockFSExt4,
 		Extents: []api.BlockExtent{{
-			Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0, SHA256: shaHex(packData),
+			Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0,
 		}},
 	}
-	var err error
-	manifestRaw, err = json.Marshal(&manifest)
-	if err != nil {
-		t.Fatalf("marshal manifest: %v", err)
-	}
-	manifestSHA = shaHex(manifestRaw)
+	manifestRaw = testManifestBytes(t, &manifest)
 	manifestKey = "blocks/" + claim.ticket + "/m.manifest"
 	code, out := do(t, srv, http.MethodPost, "/api/v1/blocks/"+id+"/stage", project,
 		jsonBody(t, api.BlockStageRequest{
 			Writer: claim.writer, Ticket: claim.ticket, Epoch: claim.epoch,
 			Objects: []api.BlockObject{
-				{Key: packKey, Size: int64(len(packData)), SHA256: shaHex(packData)},
-				{Key: manifestKey, Size: int64(len(manifestRaw)), SHA256: manifestSHA},
+				{Key: packKey, Size: int64(len(packData))},
+				{Key: manifestKey, Size: int64(len(manifestRaw))},
 			},
 		}))
 	if code != http.StatusOK {
 		t.Fatalf("stage checkpoint: status %d body %v", code, out)
 	}
-	return packKey, manifestKey, packData, manifestRaw, manifestSHA
+	return packKey, manifestKey, packData, manifestRaw
 }
 
 func commitTestCheckpoint(t *testing.T, srv *Server, project, id string, claim claimedTestBlock,
-	packKey, manifestKey string, packData, manifestRaw []byte, manifestSHA string,
+	packKey, manifestKey string, packData, manifestRaw []byte,
 	objects *blockTestStore, expectedHead string) {
 	t.Helper()
 	if objects != nil {
@@ -219,7 +209,7 @@ func commitTestCheckpoint(t *testing.T, srv *Server, project, id string, claim c
 		jsonBody(t, api.BlockCommitRequest{
 			Writer: claim.writer, Ticket: claim.ticket, Epoch: claim.epoch,
 			ExpectedHead: expectedHead, ManifestKey: manifestKey,
-			ManifestSize: int64(len(manifestRaw)), ManifestSHA256: manifestSHA,
+			ManifestSize: int64(len(manifestRaw)),
 		}))
 	if code != http.StatusOK {
 		t.Fatalf("commit checkpoint: status %d body %v", code, out)
@@ -243,20 +233,20 @@ func seedCommittedTestBlock(t *testing.T, srv *Server, projectID, name string, o
 	packData[0] = 0x33
 	manifest := api.BlockManifest{
 		Size: size, FS: api.BlockFSExt4,
-		Extents: []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0, SHA256: shaHex(packData)}},
+		Extents: []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0}},
 	}
-	raw, _ := json.Marshal(&manifest)
+	raw := testManifestBytes(t, &manifest)
 	manifestKey = "blocks/" + lease.Ticket + "/m.manifest"
 	objs := []api.BlockObject{
-		{Key: packKey, Size: int64(len(packData)), SHA256: shaHex(packData)},
-		{Key: manifestKey, Size: int64(len(raw)), SHA256: shaHex(raw)},
+		{Key: packKey, Size: int64(len(packData))},
+		{Key: manifestKey, Size: int64(len(raw))},
 	}
 	if _, err := srv.blocks.Stage(ctx, b.ID, lease.Writer, lease.Ticket, objs); err != nil {
 		t.Fatalf("stage: %v", err)
 	}
 	staged, _ := srv.blocks.Staged(ctx, b.ID, lease.Ticket)
 	if _, err := srv.blocks.Commit(ctx, b.ID, lease.Writer, lease.Ticket, "", manifestKey,
-		int64(len(raw)), shaHex(raw), raw, staged); err != nil {
+		int64(len(raw)), raw, staged); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
 	if objects != nil {
@@ -278,7 +268,7 @@ func TestBlockMultipartStagePartsCompleteAndAbort(t *testing.T) {
 
 	id := createBlockAPI(t, srv, project, "data")
 	claim := claimBlockAPI(t, srv, project, id, "w1")
-	packKey, manifestKey, packData, manifestRaw, manifestSHA := stageTestCheckpoint(t, srv, project, id, claim)
+	packKey, manifestKey, packData, manifestRaw := stageTestCheckpoint(t, srv, project, id, claim)
 
 	// Stage returned a multipart target for the pack and a single PUT for
 	// the small manifest.
@@ -286,8 +276,8 @@ func TestBlockMultipartStagePartsCompleteAndAbort(t *testing.T) {
 		jsonBody(t, api.BlockStageRequest{
 			Writer: claim.writer, Ticket: claim.ticket, Epoch: claim.epoch,
 			Objects: []api.BlockObject{
-				{Key: packKey, Size: int64(len(packData)), SHA256: shaHex(packData)},
-				{Key: manifestKey, Size: int64(len(manifestRaw)), SHA256: manifestSHA},
+				{Key: packKey, Size: int64(len(packData))},
+				{Key: manifestKey, Size: int64(len(manifestRaw))},
 			},
 		}))
 	if code != http.StatusOK {
@@ -372,16 +362,7 @@ func TestBlockMultipartStagePartsCompleteAndAbort(t *testing.T) {
 		t.Fatalf("complete size = %v, want %d", completeOut["size"], len(packData))
 	}
 
-	// The manifest checksum must match the staged value.
-	code, badCommit := do(t, srv, http.MethodPost, "/api/v1/blocks/"+id+"/commit", project,
-		jsonBody(t, api.BlockCommitRequest{
-			Writer: claim.writer, Ticket: claim.ticket, Epoch: claim.epoch,
-			ManifestKey: manifestKey, ManifestSize: int64(len(manifestRaw)), ManifestSHA256: "bad",
-		}))
-	if code != http.StatusBadRequest {
-		t.Fatalf("commit with wrong manifest sha: status %d body %v", code, badCommit)
-	}
-	commitTestCheckpoint(t, srv, project, id, claim, packKey, manifestKey, packData, manifestRaw, manifestSHA, nil, "")
+	commitTestCheckpoint(t, srv, project, id, claim, packKey, manifestKey, packData, manifestRaw, nil, "")
 	code, inspectOut := do(t, srv, http.MethodGet, "/api/v1/blocks/"+id+"/inspect", project, "")
 	if code != http.StatusOK {
 		t.Fatalf("inspect: status %d body %v", code, inspectOut)
@@ -395,7 +376,7 @@ func TestBlockMultipartStagePartsCompleteAndAbort(t *testing.T) {
 	code, stageOther := do(t, srv, http.MethodPost, "/api/v1/blocks/"+id+"/stage", project,
 		jsonBody(t, api.BlockStageRequest{
 			Writer: claim.writer, Ticket: claim.ticket, Epoch: claim.epoch,
-			Objects: []api.BlockObject{{Key: otherKey, Size: int64(len(packData)), SHA256: shaHex(packData)}},
+			Objects: []api.BlockObject{{Key: otherKey, Size: int64(len(packData))}},
 		}))
 	if code != http.StatusOK {
 		t.Fatalf("stage other: status %d body %v", code, stageOther)
@@ -414,44 +395,6 @@ func TestBlockMultipartStagePartsCompleteAndAbort(t *testing.T) {
 	if len(objects.aborted) != 1 || objects.aborted[0] != otherKey+":"+otherUploadID {
 		t.Fatalf("aborted uploads = %v", objects.aborted)
 	}
-}
-
-func TestCommitBlockVerifiesPackSHAAndManifestRequest(t *testing.T) {
-	srv, _ := newTestServer(t)
-	project := newProject(t, srv)
-	objects := newBlockTestStore()
-	srv.setBlockObjects(objects)
-	id := createBlockAPI(t, srv, project, "data")
-	claim := claimBlockAPI(t, srv, project, id, "w1")
-	packKey, manifestKey, packData, manifestRaw, manifestSHA := stageTestCheckpoint(t, srv, project, id, claim)
-
-	corrupt := append([]byte(nil), packData...)
-	corrupt[0] ^= 0xff
-	_ = objects.Put(context.Background(), packKey, corrupt)
-	_ = objects.Put(context.Background(), manifestKey, manifestRaw)
-	code, out := do(t, srv, http.MethodPost, "/api/v1/blocks/"+id+"/commit", project,
-		jsonBody(t, api.BlockCommitRequest{
-			Writer: claim.writer, Ticket: claim.ticket, Epoch: claim.epoch,
-			ManifestKey: manifestKey, ManifestSize: int64(len(manifestRaw)), ManifestSHA256: manifestSHA,
-		}))
-	if code != http.StatusBadGateway || errorCode(out) != "object_store_error" {
-		t.Fatalf("corrupt pack commit: status %d body %v, want 502 object_store_error", code, out)
-	}
-	_, inspectOut := do(t, srv, http.MethodGet, "/api/v1/blocks/"+id+"/inspect", project, "")
-	if head, _ := inspectOut["head"].(string); head != "" {
-		t.Fatalf("head advanced after corrupt pack: %q", head)
-	}
-
-	_ = objects.Put(context.Background(), packKey, packData)
-	code, out = do(t, srv, http.MethodPost, "/api/v1/blocks/"+id+"/commit", project,
-		jsonBody(t, api.BlockCommitRequest{
-			Writer: claim.writer, Ticket: claim.ticket, Epoch: claim.epoch,
-			ManifestKey: manifestKey, ManifestSize: int64(len(manifestRaw)), ManifestSHA256: "",
-		}))
-	if code != http.StatusBadRequest || errorCode(out) != "bad_request" {
-		t.Fatalf("empty manifest sha commit: status %d body %v, want 400", code, out)
-	}
-	commitTestCheckpoint(t, srv, project, id, claim, packKey, manifestKey, packData, manifestRaw, manifestSHA, nil, "")
 }
 
 func TestBlockReaderRefreshSurvivesDeletedBlockOverHTTP(t *testing.T) {
@@ -506,7 +449,7 @@ func TestBlockSweeperGCListIntervalAndDeletion(t *testing.T) {
 	project := newProject(t, srv)
 	p := loadTestProject(t, srv.store.Path(), project)
 	objects := newBlockTestStore()
-	objects.data["seed:rootfs"] = []byte(`{"size":10737418240,"fs":"ext4","extents":[]}`)
+	objects.data["seed:rootfs"] = testManifestBytes(t, &api.BlockManifest{Size: 10 << 30, FS: api.BlockFSExt4})
 	srv.setBlockObjects(objects)
 	blockID, packKey, manifestKey := seedCommittedTestBlock(t, srv, p.id, "data", objects)
 	stored, _ := srv.blocks.Get(context.Background(), blockID)

@@ -6,9 +6,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +19,7 @@ import (
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockmanifest"
 )
 
 const (
@@ -189,10 +188,6 @@ type Writer struct {
 	manifest   *api.BlockManifest
 	objectURLs map[string]string
 	objectSize map[string]int64
-	// verified records extent checksums already checked. Packs are immutable,
-	// so one check is good for the rest of the writer's life.
-	verified map[string]bool
-
 	// active receives new writes. frozen is a cut being published or waiting
 	// to be folded back after a failed publication.
 	active *writeLayer
@@ -226,11 +221,6 @@ func randomID(prefix string, n int) (string, error) {
 		return "", err
 	}
 	return prefix + hex.EncodeToString(buf), nil
-}
-
-func sha256Hex(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
 }
 
 // ForLocal claims the block as a local writer and opens its head.
@@ -280,8 +270,8 @@ func newReadWriter(ctx context.Context, client *api.Client, block api.Block, loc
 		client: client, block: block, size: size, fs: block.FS,
 		readOnly: true, localWrites: localWrites, active: active,
 		objectURLs: map[string]string{}, objectSize: map[string]int64{},
-		verified: map[string]bool{}, durableCh: make(chan struct{}),
-		stop: make(chan struct{}), wake: make(chan struct{}, 1),
+		durableCh: make(chan struct{}),
+		stop:      make(chan struct{}), wake: make(chan struct{}, 1),
 		rangeCache: newRangeCache(rangeCacheSlots),
 		prefetch:   map[rangeKey]bool{}, lastRange: map[string]int64{},
 	}
@@ -313,7 +303,6 @@ func newWriter(ctx context.Context, client *api.Client, block api.Block, writer,
 		client: client, block: block, size: size, fs: block.FS,
 		writer: writer, ticket: ticket,
 		objectURLs: map[string]string{}, objectSize: map[string]int64{},
-		verified:    map[string]bool{},
 		active:      active,
 		lastPublish: time.Now(),
 		durableCh:   make(chan struct{}),
@@ -381,7 +370,7 @@ func mustMarshalManifest(m *api.BlockManifest) []byte {
 	if m == nil {
 		return nil
 	}
-	raw, _ := json.Marshal(m)
+	raw, _ := blockmanifest.Encode(m)
 	return raw
 }
 
@@ -711,41 +700,11 @@ func (w *Writer) readPage(page int64, out []byte) error {
 		if length <= 0 || e.Zero {
 			continue
 		}
-		if err := w.verifyExtent(e); err != nil {
-			return err
-		}
 		packOff := e.Offset + (from - e.Start)
 		if err := w.readPackRange(e.Pack, packOff, length, out[from-start:from-start+length]); err != nil {
 			return err
 		}
 	}
-	return nil
-}
-
-// verifyExtent checks an extent's checksum once. New manifests split large
-// extents into at most extentChunkSize pieces, so verifying one piece only
-// touches its ranges rather than downloading a whole legacy pack extent.
-func (w *Writer) verifyExtent(e api.BlockExtent) error {
-	if e.SHA256 == "" || e.Length <= 0 || e.Length > extentChunkSize {
-		return nil
-	}
-	key := fmt.Sprintf("%s:%d:%d:%s", e.Pack, e.Offset, e.Length, e.SHA256)
-	w.mu.Lock()
-	if w.verified[key] {
-		w.mu.Unlock()
-		return nil
-	}
-	w.mu.Unlock()
-	data := make([]byte, e.Length)
-	if err := w.readPackRange(e.Pack, e.Offset, e.Length, data); err != nil {
-		return err
-	}
-	if sha256Hex(data) != e.SHA256 {
-		return fmt.Errorf("checksum mismatch in pack %s", e.Pack)
-	}
-	w.mu.Lock()
-	w.verified[key] = true
-	w.mu.Unlock()
 	return nil
 }
 
@@ -1308,7 +1267,7 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 	w.writeMu.Unlock()
 
 	// snapshot extents and build new pack outside all locks
-	manifest, packFile, packKey, packSize, packSHA, err := w.buildPack(frozen, baseManifest)
+	manifest, packFile, packKey, packSize, err := w.buildPack(frozen, baseManifest)
 	if err != nil {
 		w.foldFrozen()
 		return err
@@ -1322,7 +1281,7 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 	}
 	defer cleanupPack()
 
-	manifestJSON, err := json.Marshal(manifest)
+	manifestRaw, err := blockmanifest.Encode(manifest)
 	if err != nil {
 		w.foldFrozen()
 		return err
@@ -1331,12 +1290,11 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 	if packKey == "" {
 		manifestKey = "blocks/" + w.ticket + "/" + randomSuffix() + ".manifest"
 	}
-	manifestSHA := sha256Hex(manifestJSON)
 	objs := []api.BlockObject{}
 	if packSize > 0 {
-		objs = append(objs, api.BlockObject{Key: packKey, Size: packSize, SHA256: packSHA})
+		objs = append(objs, api.BlockObject{Key: packKey, Size: packSize})
 	}
-	objs = append(objs, api.BlockObject{Key: manifestKey, Size: int64(len(manifestJSON)), SHA256: manifestSHA})
+	objs = append(objs, api.BlockObject{Key: manifestKey, Size: int64(len(manifestRaw))})
 
 	stage, err := w.client.StageBlock(ctx, w.block.ID, w.writer, w.ticket, w.epoch, objs)
 	if err != nil {
@@ -1353,14 +1311,13 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 			return fmt.Errorf("upload pack: %w", err)
 		}
 	}
-	if err := w.uploadStagedBytes(ctx, uploads[manifestKey], manifestJSON); err != nil {
+	if err := w.uploadStagedBytes(ctx, uploads[manifestKey], manifestRaw); err != nil {
 		w.foldFrozen()
 		return fmt.Errorf("upload manifest: %w", err)
 	}
 	lease, err := w.client.CommitBlock(ctx, w.block.ID, api.BlockCommitRequest{
 		Writer: w.writer, Ticket: w.ticket, Epoch: w.epoch, ExpectedHead: baseHead,
-		ManifestKey: manifestKey, ManifestSize: int64(len(manifestJSON)),
-		ManifestSHA256: manifestSHA,
+		ManifestKey: manifestKey, ManifestSize: int64(len(manifestRaw)),
 	})
 	committed := err == nil
 	if err != nil {
@@ -1393,7 +1350,7 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 	}
 	w.head = manifestKey
 	w.manifest = manifest
-	w.objectSize[manifestKey] = int64(len(manifestJSON))
+	w.objectSize[manifestKey] = int64(len(manifestRaw))
 	if packSize > 0 {
 		w.objectSize[packKey] = packSize
 	}
@@ -1471,7 +1428,7 @@ func (w *Writer) foldFrozen() {
 	w.recountUnpublishedLocked()
 }
 
-func (w *Writer) buildPack(frozen *writeLayer, base *api.BlockManifest) (*api.BlockManifest, *os.File, string, int64, string, error) {
+func (w *Writer) buildPack(frozen *writeLayer, base *api.BlockManifest) (*api.BlockManifest, *os.File, string, int64, error) {
 	pagesSet := map[int64]bool{}
 	for p := range frozen.dirty {
 		pagesSet[p] = true
@@ -1499,7 +1456,7 @@ func (w *Writer) buildPack(frozen *writeLayer, base *api.BlockManifest) (*api.Bl
 
 	packFile, err := os.CreateTemp("", "tnt-pack-*")
 	if err != nil {
-		return nil, nil, "", 0, "", err
+		return nil, nil, "", 0, err
 	}
 	ok := false
 	defer func() {
@@ -1510,11 +1467,10 @@ func (w *Writer) buildPack(frozen *writeLayer, base *api.BlockManifest) (*api.Bl
 		}
 	}()
 	bw := bufio.NewWriterSize(packFile, 1<<20)
-	packHash := sha256.New()
 	var packOffset int64
 	uuid, err := randomID("", 8)
 	if err != nil {
-		return nil, nil, "", 0, "", err
+		return nil, nil, "", 0, err
 	}
 	packKey := "blocks/" + w.ticket + "/" + uuid + ".pack"
 	newExtents := []api.BlockExtent{}
@@ -1530,7 +1486,6 @@ func (w *Writer) buildPack(frozen *writeLayer, base *api.BlockManifest) (*api.Bl
 			continue
 		}
 		chunkStartPage := g.startPage
-		firstChunk := true
 		for chunkStartPage <= g.endPage {
 			chunkEndPage := chunkStartPage + pagesPerChunk - 1
 			if chunkEndPage > g.endPage {
@@ -1541,32 +1496,28 @@ func (w *Writer) buildPack(frozen *writeLayer, base *api.BlockManifest) (*api.Bl
 			for pi, p := 0, chunkStartPage; p <= chunkEndPage; p, pi = p+1, pi+1 {
 				n, err := frozen.file.ReadAt(buf[pi*int(pageSize):(pi+1)*int(pageSize)], p*pageSize)
 				if err != nil && err != io.EOF {
-					return nil, nil, "", 0, "", fmt.Errorf("read frozen layer: %w", err)
+					return nil, nil, "", 0, fmt.Errorf("read frozen layer: %w", err)
 				}
 				for i := n; i < int(pageSize); i++ {
 					buf[pi*int(pageSize)+i] = 0
 				}
 			}
 			if _, err := bw.Write(buf); err != nil {
-				return nil, nil, "", 0, "", err
+				return nil, nil, "", 0, err
 			}
-			packHash.Write(buf)
-			key := packKey
-			_ = firstChunk
-			firstChunk = false
 			newExtents = append(newExtents, api.BlockExtent{
 				Start: chunkStartPage * pageSize, Length: chunkLen,
-				Pack: key, Offset: packOffset, SHA256: sha256Hex(buf),
+				Pack: packKey, Offset: packOffset,
 			})
 			packOffset += chunkLen
 			chunkStartPage = chunkEndPage + 1
 		}
 	}
 	if err := bw.Flush(); err != nil {
-		return nil, nil, "", 0, "", err
+		return nil, nil, "", 0, err
 	}
 	if err := packFile.Sync(); err != nil {
-		return nil, nil, "", 0, "", err
+		return nil, nil, "", 0, err
 	}
 	baseExtents := []api.BlockExtent{}
 	if base != nil {
@@ -1579,17 +1530,16 @@ func (w *Writer) buildPack(frozen *writeLayer, base *api.BlockManifest) (*api.Bl
 	sort.SliceStable(extents, func(i, j int) bool { return extents[i].Start < extents[j].Start })
 	manifest := &api.BlockManifest{Size: w.size, FS: w.fs, Extents: extents}
 	if _, err := packFile.Seek(0, io.SeekStart); err != nil {
-		return nil, nil, "", 0, "", err
+		return nil, nil, "", 0, err
 	}
-	packSHA := hex.EncodeToString(packHash.Sum(nil))
 	ok = true
 	if packOffset == 0 {
 		name := packFile.Name()
 		packFile.Close()
 		os.Remove(name)
-		return manifest, nil, "", 0, "", nil
+		return manifest, nil, "", 0, nil
 	}
-	return manifest, packFile, packKey, packOffset, packSHA, nil
+	return manifest, packFile, packKey, packOffset, nil
 }
 
 // subtractExtents removes the ranges covered by holes from base.
@@ -1612,7 +1562,6 @@ func subtractExtents(base, holes []api.BlockExtent) []api.BlockExtent {
 				piece.Length = hs - cur
 				if !e.Zero {
 					piece.Offset = e.Offset + (cur - start)
-					piece.SHA256 = "" // the original checksum covers the whole extent
 				}
 				out = append(out, piece)
 			}
@@ -1626,9 +1575,6 @@ func subtractExtents(base, holes []api.BlockExtent) []api.BlockExtent {
 			piece.Length = end - cur
 			if !e.Zero {
 				piece.Offset = e.Offset + (cur - start)
-				if cur != start || piece.Length != e.Length {
-					piece.SHA256 = ""
-				}
 			}
 			out = append(out, piece)
 		}

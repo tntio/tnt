@@ -39,7 +39,6 @@ CREATE TABLE block_staged (
   ticket     TEXT NOT NULL,
   object_key TEXT NOT NULL,
   size       INTEGER NOT NULL,
-  sha256     TEXT NOT NULL DEFAULT '',
   kind       TEXT NOT NULL DEFAULT 'pack',
   -- Multipart upload metadata for staged objects above the multipart threshold.
   mode       TEXT NOT NULL DEFAULT 'single' CHECK (mode IN ('single', 'multipart')),
