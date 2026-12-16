@@ -2,9 +2,6 @@ package blockstore_test
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -12,6 +9,7 @@ import (
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockmanifest"
 	"gitea.com/tnthub/tnt/internal/blockstore"
 	"gitea.com/tnthub/tnt/internal/sign"
 	"gitea.com/tnthub/tnt/internal/store"
@@ -52,11 +50,6 @@ func testManifestStoreFor(bs *blockstore.SQLite) *testManifestStore {
 	return store
 }
 
-func sum(data []byte) string {
-	s := sha256.Sum256(data)
-	return hex.EncodeToString(s[:])
-}
-
 func openTestStore(t *testing.T) (*blockstore.SQLite, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "state.db")
@@ -78,27 +71,27 @@ func openTestStore(t *testing.T) (*blockstore.SQLite, string) {
 	return bs, p.ID
 }
 
-func stageVersion(t *testing.T, bs *blockstore.SQLite, blockID, writer, ticket, tag string, size int64, extents []api.BlockExtent, packs map[string][]byte) (string, []byte, string) {
+func stageVersion(t *testing.T, bs *blockstore.SQLite, blockID, writer, ticket, tag string, size int64, extents []api.BlockExtent, packs map[string][]byte) (string, []byte) {
 	t.Helper()
 	ctx := context.Background()
 	objs := []api.BlockObject{}
 	for key, data := range packs {
-		objs = append(objs, api.BlockObject{Key: key, Size: int64(len(data)), SHA256: sum(data)})
+		objs = append(objs, api.BlockObject{Key: key, Size: int64(len(data))})
 	}
 	m := api.BlockManifest{Size: size, FS: api.BlockFSExt4, Extents: extents}
-	raw, err := json.Marshal(&m)
+	raw, err := blockmanifest.Encode(&m)
 	if err != nil {
-		t.Fatalf("marshal manifest: %v", err)
+		t.Fatalf("encode manifest: %v", err)
 	}
 	manifestKey := "blocks/" + ticket + "/" + tag + ".manifest"
-	objs = append(objs, api.BlockObject{Key: manifestKey, Size: int64(len(raw)), SHA256: sum(raw)})
+	objs = append(objs, api.BlockObject{Key: manifestKey, Size: int64(len(raw))})
 	if _, err := bs.Stage(ctx, blockID, writer, ticket, objs); err != nil {
 		t.Fatalf("stage %s: %v", tag, err)
 	}
 	if store := testManifestStoreFor(bs); store != nil {
 		store.put(manifestKey, raw)
 	}
-	return manifestKey, raw, sum(raw)
+	return manifestKey, raw
 }
 
 func TestStageAndCommitExtendsPublishedHead(t *testing.T) {
@@ -117,13 +110,13 @@ func TestStageAndCommitExtendsPublishedHead(t *testing.T) {
 	p1key := "blocks/" + ticket + "/p1.pack"
 	p1data := make([]byte, api.BlockExtentSize)
 	p1data[0] = 0xAA
-	ext1 := []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: p1key, Offset: 0, SHA256: sum(p1data)}}
-	m1, raw1, sha1 := stageVersion(t, bs, b.ID, writer, ticket, "m1", size, ext1, map[string][]byte{p1key: p1data})
+	ext1 := []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: p1key, Offset: 0}}
+	m1, raw1 := stageVersion(t, bs, b.ID, writer, ticket, "m1", size, ext1, map[string][]byte{p1key: p1data})
 
 	// A heartbeat and a repeated stage call must not throw away the
 	// objects staged by the same, still-live ticket.
 	if _, err := bs.Stage(ctx, b.ID, writer, ticket, []api.BlockObject{
-		{Key: "blocks/" + ticket + "/extra.pack", Size: 1, SHA256: sum([]byte{1})},
+		{Key: "blocks/" + ticket + "/extra.pack", Size: 1},
 	}); err != nil {
 		t.Fatalf("stage extra: %v", err)
 	}
@@ -142,7 +135,7 @@ func TestStageAndCommitExtendsPublishedHead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("staged: %v", err)
 	}
-	lease2, err := bs.Commit(ctx, b.ID, writer, ticket, "", m1, int64(len(raw1)), sha1, raw1, stagedNow)
+	lease2, err := bs.Commit(ctx, b.ID, writer, ticket, "", m1, int64(len(raw1)), raw1, stagedNow)
 	if err != nil {
 		t.Fatalf("first commit: %v", err)
 	}
@@ -172,15 +165,15 @@ func TestStageAndCommitExtendsPublishedHead(t *testing.T) {
 	p2data := make([]byte, api.BlockExtentSize)
 	p2data[0] = 0xBB
 	ext2 := []api.BlockExtent{
-		{Start: 0, Length: api.BlockExtentSize, Pack: p1key, Offset: 0, SHA256: sum(p1data)},
-		{Start: api.BlockExtentSize, Length: api.BlockExtentSize, Pack: p2key, Offset: 0, SHA256: sum(p2data)},
+		{Start: 0, Length: api.BlockExtentSize, Pack: p1key, Offset: 0},
+		{Start: api.BlockExtentSize, Length: api.BlockExtentSize, Pack: p2key, Offset: 0},
 	}
-	m2, raw2, sha2 := stageVersion(t, bs, b.ID, writer, ticket, "m2", size, ext2, map[string][]byte{p2key: p2data})
+	m2, raw2 := stageVersion(t, bs, b.ID, writer, ticket, "m2", size, ext2, map[string][]byte{p2key: p2data})
 	staged2, err := bs.Staged(ctx, b.ID, ticket)
 	if err != nil {
 		t.Fatalf("staged2: %v", err)
 	}
-	lease3, err := bs.Commit(ctx, b.ID, writer, ticket, m1, m2, int64(len(raw2)), sha2, raw2, staged2)
+	lease3, err := bs.Commit(ctx, b.ID, writer, ticket, m1, m2, int64(len(raw2)), raw2, staged2)
 	if err != nil {
 		t.Fatalf("second commit referring to a published pack: %v", err)
 	}
@@ -218,7 +211,7 @@ func TestExpiredLeaseReleasesWriterAndStagedObjects(t *testing.T) {
 	}
 	key := "blocks/" + lease.Ticket + "/staged.pack"
 	if _, err := bs.Stage(ctx, b.ID, lease.Writer, lease.Ticket, []api.BlockObject{
-		{Key: key, Size: 4, SHA256: sum([]byte("data"))},
+		{Key: key, Size: 4},
 	}); err != nil {
 		t.Fatalf("stage: %v", err)
 	}
@@ -261,18 +254,18 @@ func TestCommitRetryAfterLostReplyIsIdempotent(t *testing.T) {
 	packKey := "blocks/" + ticket + "/p1.pack"
 	packData := make([]byte, api.BlockExtentSize)
 	packData[0] = 0x42
-	extents := []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0, SHA256: sum(packData)}}
-	manifestKey, raw, sha := stageVersion(t, bs, b.ID, writer, ticket, "m1", size, extents, map[string][]byte{packKey: packData})
+	extents := []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0}}
+	manifestKey, raw := stageVersion(t, bs, b.ID, writer, ticket, "m1", size, extents, map[string][]byte{packKey: packData})
 	staged, err := bs.Staged(ctx, b.ID, ticket)
 	if err != nil {
 		t.Fatalf("staged: %v", err)
 	}
-	first, err := bs.Commit(ctx, b.ID, writer, ticket, "", manifestKey, int64(len(raw)), sha, raw, staged)
+	first, err := bs.Commit(ctx, b.ID, writer, ticket, "", manifestKey, int64(len(raw)), raw, staged)
 	if err != nil {
 		t.Fatalf("first commit: %v", err)
 	}
 	// The client lost the first reply and retries the exact same request.
-	retry, err := bs.Commit(ctx, b.ID, writer, ticket, "", manifestKey, int64(len(raw)), sha, raw, staged)
+	retry, err := bs.Commit(ctx, b.ID, writer, ticket, "", manifestKey, int64(len(raw)), raw, staged)
 	if err != nil {
 		t.Fatalf("retried commit: %v", err)
 	}
@@ -280,8 +273,8 @@ func TestCommitRetryAfterLostReplyIsIdempotent(t *testing.T) {
 		t.Fatalf("retry head = %q, want %q", retry.Head, manifestKey)
 	}
 	// A different manifest under the stale expected head must still conflict.
-	otherKey, otherRaw, otherSHA := stageVersion(t, bs, b.ID, writer, ticket, "m2", size, extents, map[string][]byte{packKey: packData})
-	if _, err := bs.Commit(ctx, b.ID, writer, ticket, "", otherKey, int64(len(otherRaw)), otherSHA, otherRaw, nil); err == nil {
+	otherKey, otherRaw := stageVersion(t, bs, b.ID, writer, ticket, "m2", size, extents, map[string][]byte{packKey: packData})
+	if _, err := bs.Commit(ctx, b.ID, writer, ticket, "", otherKey, int64(len(otherRaw)), otherRaw, nil); err == nil {
 		t.Fatal("stale-head commit of a different manifest succeeded")
 	}
 }
@@ -300,7 +293,7 @@ func TestRecoverReleasesLeaseAndDropsStagedObjects(t *testing.T) {
 	}
 	writer, ticket := lease.Writer, lease.Ticket
 	if _, err := bs.Stage(ctx, b.ID, writer, ticket, []api.BlockObject{
-		{Key: "blocks/" + ticket + "/p1.pack", Size: 4096, SHA256: sum(make([]byte, 4096))},
+		{Key: "blocks/" + ticket + "/p1.pack", Size: 4096},
 	}); err != nil {
 		t.Fatalf("stage: %v", err)
 	}
@@ -368,15 +361,15 @@ func TestSnapshotAndInspectShowHeadWithoutChangingBlock(t *testing.T) {
 	packData := make([]byte, api.BlockExtentSize)
 	packData[0] = 0x42
 	extents := []api.BlockExtent{
-		{Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0, SHA256: sum(packData)},
+		{Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0},
 		{Start: api.BlockExtentSize, Length: api.BlockExtentSize, Zero: true},
 	}
-	m1, raw, sha := stageVersion(t, bs, b.ID, writer, ticket, "m1", size, extents, map[string][]byte{packKey: packData})
+	m1, raw := stageVersion(t, bs, b.ID, writer, ticket, "m1", size, extents, map[string][]byte{packKey: packData})
 	staged, err := bs.Staged(ctx, b.ID, ticket)
 	if err != nil {
 		t.Fatalf("staged: %v", err)
 	}
-	if _, err := bs.Commit(ctx, b.ID, writer, ticket, "", m1, int64(len(raw)), sha, raw, staged); err != nil {
+	if _, err := bs.Commit(ctx, b.ID, writer, ticket, "", m1, int64(len(raw)), raw, staged); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
 
@@ -426,11 +419,11 @@ func TestReaderPinKeepsManifestAndObjectsAlive(t *testing.T) {
 	p1 := "blocks/" + ticket + "/p1.pack"
 	p1data := make([]byte, api.BlockExtentSize)
 	p1data[0] = 0x11
-	m1, raw1, sha1 := stageVersion(t, bs, b.ID, writer, ticket, "m1", size,
-		[]api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: p1, Offset: 0, SHA256: sum(p1data)}},
+	m1, raw1 := stageVersion(t, bs, b.ID, writer, ticket, "m1", size,
+		[]api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: p1, Offset: 0}},
 		map[string][]byte{p1: p1data})
 	staged, _ := bs.Staged(ctx, b.ID, ticket)
-	if _, err := bs.Commit(ctx, b.ID, writer, ticket, "", m1, int64(len(raw1)), sha1, raw1, staged); err != nil {
+	if _, err := bs.Commit(ctx, b.ID, writer, ticket, "", m1, int64(len(raw1)), raw1, staged); err != nil {
 		t.Fatalf("commit m1: %v", err)
 	}
 
@@ -445,11 +438,11 @@ func TestReaderPinKeepsManifestAndObjectsAlive(t *testing.T) {
 	p2 := "blocks/" + ticket + "/p2.pack"
 	p2data := make([]byte, api.BlockExtentSize)
 	p2data[0] = 0x22
-	m2, raw2, sha2 := stageVersion(t, bs, b.ID, writer, ticket, "m2", size,
-		[]api.BlockExtent{{Start: api.BlockExtentSize, Length: api.BlockExtentSize, Pack: p2, Offset: 0, SHA256: sum(p2data)}},
+	m2, raw2 := stageVersion(t, bs, b.ID, writer, ticket, "m2", size,
+		[]api.BlockExtent{{Start: api.BlockExtentSize, Length: api.BlockExtentSize, Pack: p2, Offset: 0}},
 		map[string][]byte{p2: p2data})
 	staged, _ = bs.Staged(ctx, b.ID, ticket)
-	if _, err := bs.Commit(ctx, b.ID, writer, ticket, m1, m2, int64(len(raw2)), sha2, raw2, staged); err != nil {
+	if _, err := bs.Commit(ctx, b.ID, writer, ticket, m1, m2, int64(len(raw2)), raw2, staged); err != nil {
 		t.Fatalf("commit m2: %v", err)
 	}
 	live, err := bs.LiveObjectKeys(ctx)

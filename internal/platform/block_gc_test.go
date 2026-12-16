@@ -2,7 +2,6 @@ package platform
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -23,15 +22,12 @@ func TestBlockSweeperDefersUnreferencedObjectsForGracePeriod(t *testing.T) {
 	if _, err := srv.blocks.DB().Exec(`UPDATE blocks SET head_manifest_key = ? WHERE id = ?`, head, b.ID); err != nil {
 		t.Fatalf("set head: %v", err)
 	}
-	manifest, err := json.Marshal(api.BlockManifest{
+	manifest := testManifestBytes(t, &api.BlockManifest{
 		Size: 1 << 20, FS: api.BlockFSExt4,
 		Extents: []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: live, Offset: 0}},
 	})
-	if err != nil {
-		t.Fatalf("marshal manifest: %v", err)
-	}
 	objects := newBlockTestStore()
-	objects.data["seed:rootfs"] = []byte(`{"size":10737418240,"fs":"ext4","extents":[]}`)
+	objects.data["seed:rootfs"] = testManifestBytes(t, &api.BlockManifest{Size: 10 << 30, FS: api.BlockFSExt4})
 	objects.data[head] = manifest
 	objects.data[live] = make([]byte, api.BlockExtentSize)
 	objects.data[dead] = []byte("dead")

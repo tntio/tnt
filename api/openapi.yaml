@@ -2414,8 +2414,6 @@ components:
           type: string
         offset:
           type: integer
-        sha256:
-          type: string
         zero:
           type: boolean
 
@@ -2440,8 +2438,6 @@ components:
           type: string
         size:
           type: integer
-        sha256:
-          type: string
         url:
           type: string
 
@@ -2645,7 +2641,7 @@ components:
 
     BlockCommitRequest:
       type: object
-      required: [writer, ticket, expected_head, manifest_key, manifest_size, manifest_sha256]
+      required: [writer, ticket, expected_head, manifest_key, manifest_size]
       properties:
         writer:
           type: string
@@ -2659,8 +2655,6 @@ components:
           type: string
         manifest_size:
           type: integer
-        manifest_sha256:
-          type: string
 
     BlockPackInfo:
       type: object
@@ -2692,8 +2686,6 @@ components:
           type: string
         head_size:
           type: integer
-        head_sha256:
-          type: string
         manifest:
           $ref: "#/components/schemas/BlockManifest"
         packs:

@@ -2,9 +2,6 @@ package platform
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -238,7 +235,6 @@ func (s *Server) inspectBlock(w http.ResponseWriter, r *http.Request, id string)
 		Block:          s.blockView(project, b),
 		Head:           b.HeadManifestKey,
 		HeadSize:       ins.Size,
-		HeadSHA256:     ins.SHA256,
 		Manifest:       ins.Manifest,
 		Packs:          ins.Packs,
 		ZeroExtents:    ins.ZeroExtents,
@@ -989,17 +985,7 @@ func (s *Server) commitBlock(w http.ResponseWriter, r *http.Request, id string) 
 			"the manifest size does not match what was staged")
 		return
 	}
-	if manifestStaged.SHA256 == "" || req.ManifestSHA256 == "" || manifestStaged.SHA256 != req.ManifestSHA256 {
-		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest,
-			"the manifest checksum does not match what was staged")
-		return
-	}
 	for _, o := range staged {
-		if o.SHA256 == "" {
-			writeError(r, w, http.StatusBadRequest, api.CodeBadRequest,
-				fmt.Sprintf("staged object %q has no checksum", o.Key))
-			return
-		}
 		size, err := s.objects.Head(r.Context(), o.Key)
 		if err != nil {
 			writeError(r, w, http.StatusBadGateway, "object_store_error",
@@ -1011,39 +997,20 @@ func (s *Server) commitBlock(w http.ResponseWriter, r *http.Request, id string) 
 				fmt.Sprintf("staged object %q has size %d, expected %d", o.Key, size, o.Size))
 			return
 		}
-		if o.Kind == "pack" {
-			gotSize, gotSHA, err := s.objects.SHA256(r.Context(), o.Key)
-			if err != nil {
-				writeError(r, w, http.StatusBadGateway, "object_store_error",
-					fmt.Sprintf("could not verify the checksum of staged object %q: %v", o.Key, err))
-				return
-			}
-			if gotSize != o.Size || gotSHA != o.SHA256 {
-				writeError(r, w, http.StatusBadGateway, "object_store_error",
-					fmt.Sprintf("staged object %q failed its checksum verification", o.Key))
-				return
-			}
-		}
 	}
-	manifestJSON, err := s.objects.Get(r.Context(), req.ManifestKey)
+	manifestRaw, err := s.objects.Get(r.Context(), req.ManifestKey)
 	if err != nil {
 		writeError(r, w, http.StatusBadGateway, "object_store_error",
 			fmt.Sprintf("could not read the manifest: %v", err))
 		return
 	}
-	if int64(len(manifestJSON)) != req.ManifestSize {
+	if int64(len(manifestRaw)) != req.ManifestSize {
 		writeError(r, w, http.StatusBadGateway, "object_store_error",
-			fmt.Sprintf("the manifest has size %d, expected %d", len(manifestJSON), req.ManifestSize))
-		return
-	}
-	if got := sha256HexBytes(manifestJSON); got != req.ManifestSHA256 {
-		writeError(r, w, http.StatusBadGateway, "object_store_error",
-			"the manifest checksum does not match")
+			fmt.Sprintf("the manifest has size %d, expected %d", len(manifestRaw), req.ManifestSize))
 		return
 	}
 	lease, err := s.blocks.Commit(r.Context(), id, req.Writer, req.Ticket,
-		req.ExpectedHead, req.ManifestKey, req.ManifestSize, req.ManifestSHA256,
-		manifestJSON, staged)
+		req.ExpectedHead, req.ManifestKey, req.ManifestSize, manifestRaw, staged)
 	if err != nil {
 		writeFault(r, w, err)
 		return
@@ -1105,11 +1072,6 @@ func (s *Server) clearBlockLease(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"released": true})
-}
-
-func sha256HexBytes(raw []byte) string {
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
 }
 
 // claimBlockForBox claims the root block bound to a box, if any.
@@ -1243,5 +1205,3 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 func decodeOptional(r *http.Request) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 }
-
-var _ = json.Valid

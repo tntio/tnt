@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockmanifest"
 )
 
 type fakeBlockPlatform struct {
@@ -153,14 +154,14 @@ func (f *fakeBlockPlatform) handle(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"code":"bad_request","message":"manifest not uploaded"}`, 400)
 			return
 		}
-		var m api.BlockManifest
-		if err := json.Unmarshal(raw, &m); err != nil {
+		m, err := blockmanifest.Decode(raw)
+		if err != nil {
 			f.mu.Unlock()
 			http.Error(w, err.Error(), 400)
 			return
 		}
 		if f.head != req.ManifestKey {
-			f.manifests[req.ManifestKey] = &m
+			f.manifests[req.ManifestKey] = m
 			f.head = req.ManifestKey
 			f.commits++
 			for key := range f.staged {

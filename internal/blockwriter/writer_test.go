@@ -8,8 +8,8 @@ import (
 
 func TestSubtractExtentsCutsHolesAndKeepsOffsets(t *testing.T) {
 	base := []api.BlockExtent{
-		{Start: 0, Length: 16384, Pack: "p1", Offset: 100, SHA256: "sum"},
-		{Start: 32768, Length: 4096, Pack: "p2", Offset: 0, SHA256: "sum2"},
+		{Start: 0, Length: 16384, Pack: "p1", Offset: 100},
+		{Start: 32768, Length: 4096, Pack: "p2", Offset: 0},
 	}
 	holes := []api.BlockExtent{
 		{Start: 4096, Length: 4096, Pack: "p3"},
@@ -19,9 +19,9 @@ func TestSubtractExtentsCutsHolesAndKeepsOffsets(t *testing.T) {
 		t.Fatalf("subtractExtents returned %d extents, want 3: %+v", len(got), got)
 	}
 	want := []api.BlockExtent{
-		{Start: 0, Length: 4096, Pack: "p1", Offset: 100, SHA256: ""},
-		{Start: 8192, Length: 8192, Pack: "p1", Offset: 100 + 8192, SHA256: ""},
-		{Start: 32768, Length: 4096, Pack: "p2", Offset: 0, SHA256: "sum2"},
+		{Start: 0, Length: 4096, Pack: "p1", Offset: 100},
+		{Start: 8192, Length: 8192, Pack: "p1", Offset: 100 + 8192},
+		{Start: 32768, Length: 4096, Pack: "p2", Offset: 0},
 	}
 	for i := range want {
 		if got[i] != want[i] {

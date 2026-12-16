@@ -39,7 +39,6 @@ type Block struct {
 type StagedObject struct {
 	Key      string
 	Size     int64
-	SHA256   string
 	Kind     string
 	Mode     string
 	UploadID string
@@ -52,7 +51,6 @@ type Opened struct {
 	Manifest *api.BlockManifest
 	Raw      []byte
 	Size     int64
-	SHA256   string
 	Objects  []api.BlockObject
 }
 
@@ -62,7 +60,6 @@ type Snapshot struct {
 	Head     string
 	Manifest *api.BlockManifest
 	Size     int64
-	SHA256   string
 	Objects  []api.BlockObject
 }
 
@@ -71,7 +68,6 @@ type Inspect struct {
 	Block       Block
 	Manifest    *api.BlockManifest
 	Size        int64
-	SHA256      string
 	Packs       []api.BlockPackInfo
 	ZeroExtents int
 	Staged      []api.BlockStagedInfo
@@ -88,7 +84,6 @@ type Reader struct {
 	ExpiresAt       string
 	Manifest        *api.BlockManifest
 	Size            int64
-	SHA256          string
 	Objects         []api.BlockObject
 }
 
@@ -140,7 +135,7 @@ type Metadata interface {
 	Staged(ctx context.Context, id, ticket string) ([]StagedObject, error)
 	SetStagedMultipart(ctx context.Context, id, ticket, key, uploadID string, partSize int64) error
 	MultipartUploads(ctx context.Context) ([]MultipartUpload, error)
-	Commit(ctx context.Context, id, writer, ticket, expectedHead string, manifestKey string, manifestSize int64, manifestSHA string, manifestJSON []byte, objects []StagedObject) (api.BlockLease, error)
+	Commit(ctx context.Context, id, writer, ticket, expectedHead string, manifestKey string, manifestSize int64, manifestRaw []byte, objects []StagedObject) (api.BlockLease, error)
 	Release(ctx context.Context, id, writer, ticket string) error
 	Fail(ctx context.Context, id, writer, ticket, reason string) error
 	OpenReader(ctx context.Context, blockID, projectID string, ttl time.Duration) (Reader, error)

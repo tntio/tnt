@@ -2,12 +2,12 @@ package blockstore_test
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockmanifest"
 	"gitea.com/tnthub/tnt/internal/blockstore"
 	"gitea.com/tnthub/tnt/internal/sign"
 	"gitea.com/tnthub/tnt/internal/store"
@@ -64,7 +64,6 @@ type committedBlock struct {
 	packData    []byte
 	manifestKey string
 	manifestRaw []byte
-	manifestSHA string
 }
 
 func commitTestBlock(t *testing.T, bs *blockstore.SQLite, projectID, name string) committedBlock {
@@ -82,18 +81,18 @@ func commitTestBlock(t *testing.T, bs *blockstore.SQLite, projectID, name string
 	packKey := "blocks/" + lease.Ticket + "/p1.pack"
 	packData := make([]byte, api.BlockExtentSize)
 	packData[0] = 0x42
-	extents := []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0, SHA256: sum(packData)}}
-	manifestKey, raw, sha := stageVersion(t, bs, b.ID, lease.Writer, lease.Ticket, "m1", size, extents, map[string][]byte{packKey: packData})
+	extents := []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0}}
+	manifestKey, raw := stageVersion(t, bs, b.ID, lease.Writer, lease.Ticket, "m1", size, extents, map[string][]byte{packKey: packData})
 	staged, err := bs.Staged(ctx, b.ID, lease.Ticket)
 	if err != nil {
 		t.Fatalf("staged: %v", err)
 	}
-	if _, err := bs.Commit(ctx, b.ID, lease.Writer, lease.Ticket, "", manifestKey, int64(len(raw)), sha, raw, staged); err != nil {
+	if _, err := bs.Commit(ctx, b.ID, lease.Writer, lease.Ticket, "", manifestKey, int64(len(raw)), raw, staged); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
 	return committedBlock{
 		block: b, writer: lease.Writer, ticket: lease.Ticket,
-		packKey: packKey, packData: packData, manifestKey: manifestKey, manifestRaw: raw, manifestSHA: sha,
+		packKey: packKey, packData: packData, manifestKey: manifestKey, manifestRaw: raw,
 	}
 }
 
@@ -249,14 +248,10 @@ func TestCommitValidationRejectsInvalidManifest(t *testing.T) {
 		name string
 		mut  func(*api.BlockManifest, string)
 		size int64
-		sha  string
 		raw  []byte
 	}{
 		{name: "size mismatch", mut: func(m *api.BlockManifest, _ string) { m.Size += api.BlockExtentSize }},
 		{name: "fs mismatch", mut: func(m *api.BlockManifest, _ string) { m.FS = api.BlockFSXFS }},
-		{name: "unaligned start", mut: func(m *api.BlockManifest, p string) {
-			m.Extents = []api.BlockExtent{{Start: 1, Length: api.BlockExtentSize, Pack: p, Offset: 0}}
-		}},
 		{name: "zero length", mut: func(m *api.BlockManifest, p string) {
 			m.Extents = []api.BlockExtent{{Start: 0, Length: 0, Pack: p, Offset: 0}}
 		}},
@@ -269,20 +264,13 @@ func TestCommitValidationRejectsInvalidManifest(t *testing.T) {
 		{name: "extent beyond block", mut: func(m *api.BlockManifest, p string) {
 			m.Extents = []api.BlockExtent{{Start: m.Size, Length: api.BlockExtentSize, Pack: p, Offset: 0}}
 		}},
-		{name: "zero extent with pack", mut: func(m *api.BlockManifest, p string) {
-			m.Extents = []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Zero: true, Pack: p}}
-		}},
 		{name: "unstaged pack", mut: func(_ *api.BlockManifest, _ string) {
 			// filled below with a key that was never staged
-		}},
-		{name: "unaligned offset", mut: func(m *api.BlockManifest, p string) {
-			m.Extents = []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: p, Offset: 4}}
 		}},
 		{name: "offset beyond pack", mut: func(m *api.BlockManifest, p string) {
 			m.Extents = []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: p, Offset: api.BlockExtentSize}}
 		}},
 		{name: "manifest size mismatch", mut: func(*api.BlockManifest, string) {}, size: 1},
-		{name: "manifest sha mismatch", mut: func(*api.BlockManifest, string) {}, sha: "deadbeef"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -300,20 +288,20 @@ func TestCommitValidationRejectsInvalidManifest(t *testing.T) {
 			packData := make([]byte, api.BlockExtentSize)
 			packData[0] = 1
 			m := api.BlockManifest{Size: size, FS: api.BlockFSExt4, Extents: []api.BlockExtent{{
-				Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0, SHA256: sum(packData),
+				Start: 0, Length: api.BlockExtentSize, Pack: packKey, Offset: 0,
 			}}}
 			tc.mut(&m, packKey)
 			if tc.name == "unstaged pack" {
 				m.Extents[0].Pack = "blocks/" + lease.Ticket + "/missing.pack"
 			}
-			raw, err := json.Marshal(&m)
+			raw, err := blockmanifest.Encode(&m)
 			if err != nil {
-				t.Fatalf("marshal: %v", err)
+				t.Fatalf("encode manifest: %v", err)
 			}
 			manifestKey := "blocks/" + lease.Ticket + "/m1.manifest"
 			objs := []api.BlockObject{
-				{Key: packKey, Size: int64(len(packData)), SHA256: sum(packData)},
-				{Key: manifestKey, Size: int64(len(raw)), SHA256: sum(raw)},
+				{Key: packKey, Size: int64(len(packData))},
+				{Key: manifestKey, Size: int64(len(raw))},
 			}
 			if _, err := bs.Stage(ctx, b.ID, lease.Writer, lease.Ticket, objs); err != nil {
 				t.Fatalf("stage: %v", err)
@@ -323,11 +311,7 @@ func TestCommitValidationRejectsInvalidManifest(t *testing.T) {
 			if tc.size != 0 {
 				sizeArg = tc.size
 			}
-			shaArg := sum(raw)
-			if tc.sha != "" {
-				shaArg = tc.sha
-			}
-			if _, err := bs.Commit(ctx, b.ID, lease.Writer, lease.Ticket, "", manifestKey, sizeArg, shaArg, raw, staged); err == nil {
+			if _, err := bs.Commit(ctx, b.ID, lease.Writer, lease.Ticket, "", manifestKey, sizeArg, raw, staged); err == nil {
 				t.Fatalf("invalid manifest was committed")
 			}
 			got, err := bs.Get(ctx, b.ID)

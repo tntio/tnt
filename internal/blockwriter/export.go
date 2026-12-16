@@ -70,10 +70,6 @@ func Export(ctx context.Context, client *api.Client, block api.Block, path strin
 		if e.Zero {
 			continue
 		}
-		if err := w.verifyExtent(e); err != nil {
-			cleanup()
-			return ExportResult{}, err
-		}
 		for at := int64(0); at < e.Length; {
 			n := minInt64(extentChunkSize, e.Length-at)
 			buf := make([]byte, n)

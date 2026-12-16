@@ -298,9 +298,6 @@ func blockInspect(ctx context.Context, g *globals, args []string, env *Env) int 
 	fmt.Fprintf(env.Stdout, "Box:         %s\n", box)
 	fmt.Fprintf(env.Stdout, "Head:        %s\n", head)
 	fmt.Fprintf(env.Stdout, "Head size:   %d bytes\n", ins.HeadSize)
-	if ins.HeadSHA256 != "" {
-		fmt.Fprintf(env.Stdout, "Head SHA256: %s\n", ins.HeadSHA256)
-	}
 	fmt.Fprintf(env.Stdout, "Extents:     %d (%d zero, %d packed)\n", extents, ins.ZeroExtents, packed)
 	fmt.Fprintf(env.Stdout, "Live packs:  %d (%s)\n", len(ins.Packs), formatByteCount(liveBytes))
 	fmt.Fprintf(env.Stdout, "Writer:      %s\n", writer)
@@ -609,11 +606,10 @@ func blockCache(ctx context.Context, g *globals, args []string, env *Env) int {
 		}
 		if g.output == "json" {
 			return reportJSON(env, map[string]any{
-				"block":    block.Name,
-				"packs":    res.Packs,
-				"bytes":    res.Bytes,
-				"extents":  res.Extents,
-				"verified": res.Verified,
+				"block":   block.Name,
+				"packs":   res.Packs,
+				"bytes":   res.Bytes,
+				"extents": res.Extents,
 			})
 		}
 		fmt.Fprintf(env.Stdout, "Prewarmed %s (%d packs, %s cached)\n",

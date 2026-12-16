@@ -336,17 +336,14 @@ func ClearBlockCache() (CacheStatusInfo, error) {
 	return before, nil
 }
 
-// PrewarmResult says how much a prewarm pass fetched and verified.
+// PrewarmResult says how much a prewarm pass fetched.
 type PrewarmResult struct {
-	Packs    int   `json:"packs"`
-	Bytes    int64 `json:"bytes"`
-	Extents  int   `json:"extents"`
-	Verified int   `json:"verified"`
+	Packs   int   `json:"packs"`
+	Bytes   int64 `json:"bytes"`
+	Extents int   `json:"extents"`
 }
 
-// Prewarm reads a block's live extents into the shared range cache and
-// verifies each extent checksum, so a trusted cache fill either validates
-// completely or fails without leaving a half-trusted warm cache claim.
+// Prewarm reads a block's live extents into the shared range cache.
 func Prewarm(ctx context.Context, client *api.Client, block api.Block) (PrewarmResult, error) {
 	w, err := ForRead(ctx, client, block)
 	if err != nil {
@@ -365,15 +362,13 @@ func Prewarm(ctx context.Context, client *api.Client, block api.Block) (PrewarmR
 	w.mu.Unlock()
 	packs := map[string]bool{}
 	var bytes int64
-	extents, verified := 0, 0
+	extents := 0
 	for _, e := range manifest.Extents {
 		if e.Zero {
 			continue
 		}
 		extents++
 		packs[e.Pack] = true
-		hash := sha256.New()
-		var extentRead int64
 		for at := int64(0); at < e.Length; {
 			if err := ctx.Err(); err != nil {
 				return PrewarmResult{}, err
@@ -383,30 +378,9 @@ func Prewarm(ctx context.Context, client *api.Client, block api.Block) (PrewarmR
 			if err := w.readPackRange(e.Pack, e.Offset+at, n, buf); err != nil {
 				return PrewarmResult{}, err
 			}
-			hash.Write(buf)
 			bytes += n
-			extentRead += n
 			at += n
 		}
-		if e.SHA256 != "" {
-			if got := hexHash(hash.Sum(nil)); got != e.SHA256 {
-				return PrewarmResult{}, fmt.Errorf("checksum mismatch in pack %s at %d", e.Pack, e.Start)
-			}
-			verified++
-		}
-		if extentRead != e.Length {
-			return PrewarmResult{}, fmt.Errorf("short extent %d in pack %s", e.Start, e.Pack)
-		}
 	}
-	return PrewarmResult{Packs: len(packs), Bytes: bytes, Extents: extents, Verified: verified}, nil
-}
-
-func hexHash(data []byte) string {
-	const digits = "0123456789abcdef"
-	out := make([]byte, len(data)*2)
-	for i, b := range data {
-		out[i*2] = digits[b>>4]
-		out[i*2+1] = digits[b&0x0f]
-	}
-	return string(out)
+	return PrewarmResult{Packs: len(packs), Bytes: bytes, Extents: extents}, nil
 }

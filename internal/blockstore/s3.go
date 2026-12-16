@@ -26,8 +26,8 @@ type UploadedPart struct {
 // ObjectStore is the object-store side of blocks.
 //
 // The platform is the only holder of long-lived credentials: it signs
-// short-lived URLs for writers and readers, and verifies staged objects
-// itself with HEAD and (for non-empty checksums) a streaming SHA256.
+// short-lived URLs for writers and readers, and verifies staged object
+// sizes itself with HEAD.
 type ObjectStore interface {
 	PresignPut(key string, ttl time.Duration) (string, error)
 	PresignGet(key string, ttl time.Duration) (string, error)
@@ -37,7 +37,6 @@ type ObjectStore interface {
 	AbortMultipartUpload(ctx context.Context, key, uploadID string) error
 	Head(ctx context.Context, key string) (int64, error)
 	Get(ctx context.Context, key string) ([]byte, error)
-	SHA256(ctx context.Context, key string) (int64, string, error)
 	Put(ctx context.Context, key string, data []byte) error
 	Delete(ctx context.Context, key string) error
 	List(ctx context.Context, prefix string) ([]string, error)
@@ -427,25 +426,6 @@ func (s *S3) Get(ctx context.Context, key string) ([]byte, error) {
 		return nil, s3Error(resp, body)
 	}
 	return io.ReadAll(resp.Body)
-}
-
-// SHA256 streams an object and returns its size and hex SHA256 digest.
-func (s *S3) SHA256(ctx context.Context, key string) (int64, string, error) {
-	resp, err := s.request(ctx, http.MethodGet, key, nil, nil, nil)
-	if err != nil {
-		return 0, "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return 0, "", s3Error(resp, body)
-	}
-	h := sha256.New()
-	n, err := io.Copy(h, resp.Body)
-	if err != nil {
-		return 0, "", err
-	}
-	return n, hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // IsObjectNotFound reports whether an object-store error means the key is
