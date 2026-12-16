@@ -404,7 +404,7 @@ func TestBlockReaderRefreshSurvivesDeletedBlockOverHTTP(t *testing.T) {
 	srv, _ := newTestServer(t)
 	owner := newProject(t, srv)
 	other := newProject(t, srv)
-	p := loadTestProject(t, srv.store.Path(), owner)
+	p := loadTestProject(t, srv.store.DSN(), owner)
 	objects := newBlockTestStore()
 	srv.setBlockObjects(objects)
 	blockID, _, _ := seedCommittedTestBlock(t, srv, p.id, "data", objects)
@@ -450,7 +450,7 @@ func TestBlockReaderRefreshSurvivesDeletedBlockOverHTTP(t *testing.T) {
 func TestBlockSweeperGCListIntervalAndDeletion(t *testing.T) {
 	srv, _ := newTestServer(t)
 	project := newProject(t, srv)
-	p := loadTestProject(t, srv.store.Path(), project)
+	p := loadTestProject(t, srv.store.DSN(), project)
 	objects := newBlockTestStore()
 	objects.data["seed:rootfs"] = testManifestBytes(t, &api.BlockManifest{Size: 10 << 30, FS: api.BlockFSExt4})
 	srv.setBlockObjects(objects)

@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,12 +13,12 @@ func runServerBlockCLI(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	env := &Env{
-		Output:    "text",
-		Store:     project.NewStore(),
-		StatePath: filepath.Join(t.TempDir(), "state.db"),
-		Stdin:     strings.NewReader(""),
-		Stdout:    &out,
-		Stderr:    &errOut,
+		Output:   "text",
+		Store:    project.NewStore(),
+		StateDSN: "root@tcp(127.0.0.1:4000)/tnt",
+		Stdin:    strings.NewReader(""),
+		Stdout:   &out,
+		Stderr:   &errOut,
 	}
 	code := Run(context.Background(), args, env)
 	return code, out.String(), errOut.String()

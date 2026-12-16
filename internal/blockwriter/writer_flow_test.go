@@ -213,7 +213,7 @@ func (f *fakeBlockPlatform) snapshotLocked(readerID string) api.BlockSnapshot {
 }
 
 // manifestPacks returns the pack keys referenced by a manifest; it is a
-// helper for the fake platform, which does not keep tnt's SQLite object table.
+// helper for the fake platform, which does not keep tnt's object table.
 func manifestPacks(m *api.BlockManifest) map[string]bool {
 	out := map[string]bool{}
 	if m == nil {

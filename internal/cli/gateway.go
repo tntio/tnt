@@ -6,6 +6,7 @@ import (
 
 	"gitea.com/tnthub/tnt/internal/gateway"
 	"gitea.com/tnthub/tnt/internal/platform"
+	"gitea.com/tnthub/tnt/internal/store"
 )
 
 // DefaultGatewayAddr is the address the gateway listens on.
@@ -51,12 +52,13 @@ func runGateway(ctx context.Context, g *globals, args []string, env *Env) int {
 		addr = DefaultGatewayAddr
 	}
 
-	statePath := g.state
-	if statePath == "" {
-		statePath = env.statePath()
+	stateDSN, err := env.stateDSN(g.state)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt gateway: %v\n", err)
+		return ExitError
 	}
 
-	gw, err := platform.NewGatewayAt(statePath)
+	gw, err := platform.NewGatewayAt(stateDSN)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt gateway: %v\n", err)
 		return ExitError
@@ -88,7 +90,7 @@ func runGateway(ctx context.Context, g *globals, args []string, env *Env) int {
 
 	fmt.Fprintf(env.Stdout, "tnt gateway listening on %s\n", ln.Addr().String())
 	fmt.Fprintf(env.Stdout, "publishes: <publish-id>%s\n", gateway.SNISuffix)
-	fmt.Fprintf(env.Stdout, "state database: %s\n", statePath)
+	fmt.Fprintf(env.Stdout, "state database: %s\n", store.RedactDSN(stateDSN))
 
 	if err := gw.Serve(ctx, ln); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt gateway: %v\n", err)

@@ -19,7 +19,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -39,6 +38,7 @@ import (
 	"gitea.com/tnthub/tnt/internal/platform"
 	"gitea.com/tnthub/tnt/internal/sandbox"
 	"gitea.com/tnthub/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/testdb"
 )
 
 // specDoc is the part of the OpenAPI document this test reads.
@@ -145,7 +145,8 @@ func TestOpenAPIMatchesTheServer(t *testing.T) {
 
 	// The platform, running for real, over real HTTP, out of a local
 	// database.
-	statePath := filepath.Join(t.TempDir(), "state.db")
+	t.Setenv("TNT_CONFIG_DIR", t.TempDir())
+	statePath := testdb.DSN(t)
 	srv := platform.NewLocalServer(statePath)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -746,14 +747,11 @@ func isNoSuchEndpoint(body []byte) bool {
 // boxes created without --block have a root to fork.
 func seedOpenAPIRootfs(t *testing.T, statePath, projectID string) {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+statePath)
-	if err != nil {
-		t.Fatalf("open state db: %v", err)
-	}
+	db := testdb.Open(t, statePath)
 	defer db.Close()
 	id := "blk_000000000001"
 	now := time.Now().UTC().Format(time.RFC3339)
-	if _, err := db.Exec(`INSERT OR IGNORE INTO blocks
+	if _, err := db.Exec(`INSERT IGNORE INTO blocks
 		(id, name, project_id, size_bytes, fs, public, parent_id, box_id, state,
 		 head_manifest_key, writer_id, ticket, lease_expires_at, created_at)
 		VALUES (?, 'rootfs', ?, 10737418240, 'ext4', 1, NULL, NULL, 'detached', 'seed:rootfs', '', '', NULL, ?)`,
@@ -765,12 +763,9 @@ func seedOpenAPIRootfs(t *testing.T, statePath, projectID string) {
 // seedOpenAPIHead marks a block as having a bootable published head.
 func seedOpenAPIHead(t *testing.T, statePath, blockID string) {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+statePath)
-	if err != nil {
-		t.Fatalf("open state db: %v", err)
-	}
+	db := testdb.Open(t, statePath)
 	defer db.Close()
-	if _, err := db.Exec(`UPDATE blocks SET head_manifest_key = 'seed:' || id WHERE id = ?`, blockID); err != nil {
+	if _, err := db.Exec(`UPDATE blocks SET head_manifest_key = CONCAT('seed:', id) WHERE id = ?`, blockID); err != nil {
 		t.Fatalf("seed head: %v", err)
 	}
 }

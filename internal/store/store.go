@@ -4,9 +4,10 @@
 // 404 for every path. Until it does, the platform lives in this package: a
 // local database holding the projects and the boxes.
 //
-// The data lives in one SQLite file next to the project config:
+// The data lives in a MySQL-compatible server (TiDB in the test
+// environment), named by the --state DSN:
 //
-//	~/.config/tnt/state.db
+//	user:password@tcp(host:4000)/database
 //
 // The rules mirror the platform's, so switching to the real API later does
 // not change any behaviour that is observable from the command line:
@@ -125,8 +126,8 @@ type state struct {
 // boxes, and the rules are easier to write down on a copy than on a set
 // of queries.
 type Store struct {
-	// path is where the database lives.
-	path string
+	// dsn is the address of the database.
+	dsn string
 	// db is the open database.
 	db *sql.DB
 	// logger receives the store's own complaints. nil means no logging.
@@ -141,18 +142,14 @@ type Store struct {
 	base state
 }
 
-// NewStore opens (or creates) the database at path.
-//
-// The directory is made here, once: a write does not make it, so that a
-// process that is holding a stale path — the gateway writing to a
-// database whose directory is gone — does not bring the directory back.
+// NewStore opens (or creates) the database named by dsn.
 //
 // The database is empty the first time it is opened, and that is all
 // right: there is nothing in the platform yet.
-func NewStore(path string) *Store {
-	s := &Store{path: path}
+func NewStore(dsn string) *Store {
+	s := &Store{dsn: dsn}
 
-	db, err := openDatabase(path)
+	db, err := openDatabase(dsn)
 	if err != nil {
 		// A database that cannot be opened is a database that cannot be
 		// served; the first write says so.
@@ -726,13 +723,9 @@ func (s *Store) ProjectByID(id string) (Project, bool) {
 	return Project{}, false
 }
 
-// Path returns the database the store serves.
-//
-// The platform derives things that belong next to the data from it — the
-// certificate authority, for one — so the path is part of the store's
-// identity.
-func (s *Store) Path() string {
-	return s.path
+// DSN returns the database the store serves.
+func (s *Store) DSN() string {
+	return s.dsn
 }
 
 // BoxByProject looks a box up by name for a project id.

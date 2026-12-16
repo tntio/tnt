@@ -2,9 +2,9 @@ package platform
 
 import (
 	"context"
+	"gitea.com/tnthub/tnt/internal/testdb"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -20,7 +20,7 @@ import (
 func startKeeperHub(t *testing.T) (*Server, *httptest.Server, string) {
 	t.Helper()
 
-	statePath := filepath.Join(t.TempDir(), "state.db")
+	statePath := testdb.DSN(t)
 	db := store.NewStore(statePath)
 	newTestProject(t, db, "tok_abc")
 	backend := testBackend(t, db, "tok_abc")

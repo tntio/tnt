@@ -99,11 +99,11 @@
     当 project 可以换成客户端证书
 
   场景: 服务器可以指定自己的状态数据库
-    假如 我启动 "tnt server --addr 127.0.0.1:0 --state <dir>/other-state.db"
+    假如 我启动 "tnt server --addr 127.0.0.1:0 --state <其他状态>"
     那么 平台 API 服务器已就绪
-    并且 输出应该包含 other-state.db
+    并且 输出应该包含 state database:
     当 我清空输出
     并且 我执行 "tnt project create web"
     那么 退出码应该是 0
-    并且 状态数据库 <dir>/other-state.db 里有 project
+    并且 状态数据库 <其他状态> 里有 project
     当 我停止它

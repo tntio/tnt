@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"gitea.com/tnthub/tnt/internal/testdb"
 	"io"
 	"net"
 	"net/http"
@@ -184,7 +185,7 @@ func TestPublish_NoMachineMeansWaitingAtOnce(t *testing.T) {
 // The machine is told how big the fleet's boxes are, so it can tell the
 // runtime.
 func TestWelcome_TheFleetTellsTheMachineHowBigABoxIs(t *testing.T) {
-	statePath := t.TempDir() + "/state.db"
+	statePath := testdb.DSN(t)
 	db := store.NewStore(statePath)
 	newTestProject(t, db, "tok_abc")
 	backend := storeBackend(t, statePath, "tok_abc")
@@ -212,7 +213,7 @@ func TestWelcome_TheFleetTellsTheMachineHowBigABoxIs(t *testing.T) {
 	// The stand-in sandbox records what it was told.
 	stand := &recordingSandbox{}
 
-	project := loadTestProject(t, srv.store.Path(), "tok_abc")
+	project := loadTestProject(t, srv.store.DSN(), "tok_abc")
 	client := &node.Client{
 		URL:       url,
 		Project:   project.id,

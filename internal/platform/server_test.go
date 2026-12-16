@@ -5,9 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"gitea.com/tnthub/tnt/internal/testdb"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -19,7 +19,7 @@ import (
 // newTestServer returns a server backed by a temporary database.
 func newTestServer(t *testing.T) (*Server, *store.Store) {
 	t.Helper()
-	store := store.NewStore(filepath.Join(t.TempDir(), "state.db"))
+	store := store.NewStore(testdb.DSN(t))
 	return NewServer(store), store
 }
 
@@ -39,7 +39,7 @@ func do(t *testing.T, s *Server, method, path, project string, body string) (int
 
 	req := httptest.NewRequest(method, path, rdr)
 	if project != "" {
-		p := loadTestProject(t, s.store.Path(), project)
+		p := loadTestProject(t, s.store.DSN(), project)
 		sig, err := sign.Sign(p.key, p.id, method, path, []byte(body))
 		if err != nil {
 			t.Fatalf("sign the request: %v", err)
@@ -86,7 +86,7 @@ func newProject(t *testing.T, s *Server) string {
 	if id == "" {
 		t.Fatalf("create project: no id in %v", out)
 	}
-	saveTestProject(t, s.store.Path(), name, testProject{id: id, key: key})
+	saveTestProject(t, s.store.DSN(), name, testProject{id: id, key: key})
 	if system, _ := out["system"].(bool); system && s.blocks != nil {
 		seedTestRootfs(t, s, id)
 	}

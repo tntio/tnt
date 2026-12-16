@@ -3,7 +3,7 @@ package blockstore_test
 import (
 	"context"
 	"fmt"
-	"path/filepath"
+	"gitea.com/tnthub/tnt/internal/testdb"
 	"sync"
 	"testing"
 	"time"
@@ -38,21 +38,21 @@ func (m *testManifestStore) put(key string, data []byte) {
 	m.objects[key] = append([]byte(nil), data...)
 }
 
-func attachTestManifestStore(bs *blockstore.SQLite) {
+func attachTestManifestStore(bs *blockstore.MySQL) {
 	store := &testManifestStore{objects: map[string][]byte{}}
 	bs.SetManifestReader(store)
 	testManifestStores.Store(bs, store)
 }
 
-func testManifestStoreFor(bs *blockstore.SQLite) *testManifestStore {
+func testManifestStoreFor(bs *blockstore.MySQL) *testManifestStore {
 	v, _ := testManifestStores.Load(bs)
 	store, _ := v.(*testManifestStore)
 	return store
 }
 
-func openTestStore(t *testing.T) (*blockstore.SQLite, string) {
+func openTestStore(t *testing.T) (*blockstore.MySQL, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := testdb.DSN(t)
 	st := store.NewStore(path)
 	key, err := sign.Generate()
 	if err != nil {
@@ -71,7 +71,7 @@ func openTestStore(t *testing.T) (*blockstore.SQLite, string) {
 	return bs, p.ID
 }
 
-func stageVersion(t *testing.T, bs *blockstore.SQLite, blockID, writer, ticket, tag string, size int64, extents []api.BlockExtent, packs map[string][]byte) (string, []byte) {
+func stageVersion(t *testing.T, bs *blockstore.MySQL, blockID, writer, ticket, tag string, size int64, extents []api.BlockExtent, packs map[string][]byte) (string, []byte) {
 	t.Helper()
 	ctx := context.Background()
 	objs := []api.BlockObject{}

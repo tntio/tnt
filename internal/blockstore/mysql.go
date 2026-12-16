@@ -6,8 +6,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
-	"net/url"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -15,16 +13,11 @@ import (
 	"gitea.com/tnthub/tnt/internal/api"
 	"gitea.com/tnthub/tnt/internal/blockmanifest"
 
-	_ "modernc.org/sqlite"
+	"github.com/go-sql-driver/mysql"
 )
 
 // LeaseTTL is how long a writer lease lasts without a heartbeat.
 const LeaseTTL = 60 * time.Second
-
-const blockPragmas = "_pragma=busy_timeout(5000)" +
-	"&_pragma=journal_mode(WAL)" +
-	"&_pragma=foreign_keys(1)" +
-	"&_pragma=synchronous(NORMAL)"
 
 // Package variables so tests can exercise the limits with small manifests.
 var (
@@ -37,25 +30,25 @@ type ManifestReader interface {
 	Get(ctx context.Context, key string) ([]byte, error)
 }
 
-// SQLite is the SQLite implementation of Metadata.
-type SQLite struct {
+// MySQL is the MySQL/TiDB implementation of Metadata.
+type MySQL struct {
 	db        *sql.DB
 	manifests ManifestReader
 }
 
 // SetManifestReader configures where manifest objects are read from.
-func (s *SQLite) SetManifestReader(reader ManifestReader) {
+func (s *MySQL) SetManifestReader(reader ManifestReader) {
 	s.manifests = reader
 }
 
-// Open opens the block metadata tables in the database at path.
-func Open(path string) (*SQLite, error) {
-	absolute, err := filepath.Abs(path)
+// Open opens the block metadata tables in the database named by dsn.
+func Open(dsn string) (*MySQL, error) {
+	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
-		absolute = path
+		return nil, fmt.Errorf("open block metadata: %w", err)
 	}
-	u := url.URL{Scheme: "file", Path: absolute}
-	db, err := sql.Open("sqlite", u.String()+"?"+blockPragmas)
+	cfg.MultiStatements = true
+	db, err := sql.Open("mysql", cfg.FormatDSN())
 	if err != nil {
 		return nil, fmt.Errorf("open block metadata: %w", err)
 	}
@@ -65,14 +58,14 @@ func Open(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("open block metadata: %w", err)
 	}
-	return &SQLite{db: db}, nil
+	return &MySQL{db: db}, nil
 }
 
 // Close closes the database.
-func (s *SQLite) Close() error { return s.db.Close() }
+func (s *MySQL) Close() error { return s.db.Close() }
 
 // DB exposes the database for tests.
-func (s *SQLite) DB() *sql.DB { return s.db }
+func (s *MySQL) DB() *sql.DB { return s.db }
 
 const blockColumns = `bl.id, bl.name, bl.project_id, bl.size_bytes, bl.fs, bl.public,
 	COALESCE(bl.parent_id, ''), COALESCE(bl.box_id, ''), COALESCE(bx.name, ''),
@@ -123,7 +116,7 @@ func randomToken(prefix string, n int) (string, error) {
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
-func (s *SQLite) expireTx(tx *sql.Tx, now time.Time) error {
+func (s *MySQL) expireTx(tx *sql.Tx, now time.Time) error {
 	rows, err := tx.Query(`SELECT id, ticket, COALESCE(lease_expires_at,'') FROM blocks
 		WHERE writer_id != '' AND lease_expires_at IS NOT NULL AND lease_expires_at != ''`)
 	if err != nil {
@@ -150,9 +143,9 @@ func (s *SQLite) expireTx(tx *sql.Tx, now time.Time) error {
 		if l.expires == "" || l.expires > cutoff {
 			continue
 		}
-		if _, err := tx.Exec(`UPDATE blocks SET state = ?, writer_id = '', ticket = '',
-			lease_expires_at = NULL, lease_epoch = lease_epoch + 1,
-			failed_writer_id = writer_id,
+		if _, err := tx.Exec(`UPDATE blocks SET state = ?, failed_writer_id = writer_id,
+			writer_id = '', ticket = '', lease_expires_at = NULL,
+			lease_epoch = lease_epoch + 1,
 			failed_at = ?, failed_reason = 'lease expired'
 			WHERE id = ? AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?`,
 			api.BlockStateDetached, cutoff, l.id, cutoff); err != nil {
@@ -167,7 +160,7 @@ func (s *SQLite) expireTx(tx *sql.Tx, now time.Time) error {
 	return nil
 }
 
-func (s *SQLite) ListVisible(ctx context.Context, projectID string) ([]Block, error) {
+func (s *MySQL) ListVisible(ctx context.Context, projectID string) ([]Block, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+blockColumns+blockFrom+`
 		WHERE bl.project_id = ? OR bl.public = 1 ORDER BY bl.name, bl.id`, projectID)
 	if err != nil {
@@ -185,7 +178,7 @@ func (s *SQLite) ListVisible(ctx context.Context, projectID string) ([]Block, er
 	return blocks, rows.Err()
 }
 
-func (s *SQLite) Get(ctx context.Context, id string) (Block, error) {
+func (s *MySQL) Get(ctx context.Context, id string) (Block, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+blockColumns+blockFrom+` WHERE bl.id = ?`, id)
 	b, err := scanBlock(row)
 	if err == sql.ErrNoRows {
@@ -194,7 +187,7 @@ func (s *SQLite) Get(ctx context.Context, id string) (Block, error) {
 	return b, err
 }
 
-func (s *SQLite) Create(ctx context.Context, projectID, name string, sizeBytes int64, fs string) (Block, error) {
+func (s *MySQL) Create(ctx context.Context, projectID, name string, sizeBytes int64, fs string) (Block, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Block{}, api.NewFault(400, api.CodeBadRequest, "the block name is required")
@@ -221,7 +214,7 @@ func (s *SQLite) Create(ctx context.Context, projectID, name string, sizeBytes i
 	return s.Get(ctx, id)
 }
 
-func (s *SQLite) Delete(ctx context.Context, projectID string, system bool, id string) error {
+func (s *MySQL) Delete(ctx context.Context, projectID string, system bool, id string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -265,7 +258,7 @@ func (s *SQLite) Delete(ctx context.Context, projectID string, system bool, id s
 	return tx.Commit()
 }
 
-func (s *SQLite) SetPublic(ctx context.Context, projectID string, system bool, id string, public bool) (Block, error) {
+func (s *MySQL) SetPublic(ctx context.Context, projectID string, system bool, id string, public bool) (Block, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Block{}, err
@@ -292,7 +285,7 @@ func (s *SQLite) SetPublic(ctx context.Context, projectID string, system bool, i
 	return s.Get(ctx, id)
 }
 
-func (s *SQLite) Fork(ctx context.Context, projectID, parentID, name string) (Block, error) {
+func (s *MySQL) Fork(ctx context.Context, projectID, parentID, name string) (Block, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Block{}, api.NewFault(400, api.CodeBadRequest, "the block name is required")
@@ -329,7 +322,7 @@ func (s *SQLite) Fork(ctx context.Context, projectID, parentID, name string) (Bl
 	return s.Get(ctx, id)
 }
 
-func (s *SQLite) PublicByName(ctx context.Context, name string) ([]Block, error) {
+func (s *MySQL) PublicByName(ctx context.Context, name string) ([]Block, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+blockColumns+blockFrom+`
 		WHERE bl.public = 1 AND bl.name = ? ORDER BY bl.created_at, bl.id`, name)
 	if err != nil {
@@ -347,7 +340,7 @@ func (s *SQLite) PublicByName(ctx context.Context, name string) ([]Block, error)
 	return blocks, rows.Err()
 }
 
-func (s *SQLite) Bind(ctx context.Context, blockID, boxID string) (Block, error) {
+func (s *MySQL) Bind(ctx context.Context, blockID, boxID string) (Block, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Block{}, err
@@ -374,7 +367,7 @@ func (s *SQLite) Bind(ctx context.Context, blockID, boxID string) (Block, error)
 	return s.Get(ctx, blockID)
 }
 
-func (s *SQLite) UnbindBox(ctx context.Context, boxID string) error {
+func (s *MySQL) UnbindBox(ctx context.Context, boxID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -393,17 +386,17 @@ func (s *SQLite) UnbindBox(ctx context.Context, boxID string) error {
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE blocks SET box_id = NULL,
 		state = CASE WHEN writer_id = ? THEN ? ELSE state END,
-		writer_id = CASE WHEN writer_id = ? THEN '' ELSE writer_id END,
 		ticket = CASE WHEN writer_id = ? THEN '' ELSE ticket END,
 		lease_expires_at = CASE WHEN writer_id = ? THEN NULL ELSE lease_expires_at END,
-		lease_epoch = CASE WHEN writer_id = ? THEN lease_epoch + 1 ELSE lease_epoch END
+		lease_epoch = CASE WHEN writer_id = ? THEN lease_epoch + 1 ELSE lease_epoch END,
+		writer_id = CASE WHEN writer_id = ? THEN '' ELSE writer_id END
 		WHERE box_id = ? OR writer_id = ?`, writer, api.BlockStateDetached, writer, writer, writer, writer, boxID, writer); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func (s *SQLite) BlockForBox(ctx context.Context, boxID string) (Block, bool, error) {
+func (s *MySQL) BlockForBox(ctx context.Context, boxID string) (Block, bool, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+blockColumns+blockFrom+` WHERE bl.box_id = ? LIMIT 1`, boxID)
 	b, err := scanBlock(row)
 	if err == sql.ErrNoRows {
@@ -444,7 +437,7 @@ func leaseOf(b Block) api.BlockLease {
 	}
 }
 
-func (s *SQLite) Claim(ctx context.Context, projectID string, id, writer string) (api.BlockLease, error) {
+func (s *MySQL) Claim(ctx context.Context, projectID string, id, writer string) (api.BlockLease, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return api.BlockLease{}, err
@@ -499,7 +492,7 @@ func (s *SQLite) Claim(ctx context.Context, projectID string, id, writer string)
 	return leaseOf(updated), nil
 }
 
-func (s *SQLite) ClaimForBox(ctx context.Context, boxID, writer string) (Block, string, error) {
+func (s *MySQL) ClaimForBox(ctx context.Context, boxID, writer string) (Block, string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Block{}, "", err
@@ -545,7 +538,7 @@ func (s *SQLite) ClaimForBox(ctx context.Context, boxID, writer string) (Block, 
 	return updated, ticket, nil
 }
 
-func (s *SQLite) ReleaseBox(ctx context.Context, boxID string) error {
+func (s *MySQL) ReleaseBox(ctx context.Context, boxID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -573,7 +566,7 @@ func (s *SQLite) ReleaseBox(ctx context.Context, boxID string) error {
 	return tx.Commit()
 }
 
-func (s *SQLite) Open(ctx context.Context, id, writer, ticket string) (Opened, error) {
+func (s *MySQL) Open(ctx context.Context, id, writer, ticket string) (Opened, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Opened{}, err
@@ -609,7 +602,7 @@ func (s *SQLite) Open(ctx context.Context, id, writer, ticket string) (Opened, e
 	return opened, tx.Commit()
 }
 
-func (s *SQLite) Heartbeat(ctx context.Context, id, writer, ticket string) (api.BlockHeartbeat, error) {
+func (s *MySQL) Heartbeat(ctx context.Context, id, writer, ticket string) (api.BlockHeartbeat, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return api.BlockHeartbeat{}, err
@@ -641,7 +634,7 @@ func validObjectKey(b Block, ticket, key string) bool {
 	return strings.HasPrefix(key, prefix) && len(key) > len(prefix) && !strings.Contains(key, "..")
 }
 
-func (s *SQLite) Stage(ctx context.Context, id, writer, ticket string, objects []api.BlockObject) ([]StagedObject, error) {
+func (s *MySQL) Stage(ctx context.Context, id, writer, ticket string, objects []api.BlockObject) ([]StagedObject, error) {
 	if len(objects) == 0 {
 		return nil, api.NewFault(400, api.CodeBadRequest, "no objects staged")
 	}
@@ -679,9 +672,9 @@ func (s *SQLite) Stage(ctx context.Context, id, writer, ticket string, objects [
 		if _, err := tx.ExecContext(ctx, `INSERT INTO block_staged
 			(block_id, ticket, object_key, size, kind, mode, upload_id, part_size, created_at)
 			VALUES (?, ?, ?, ?, ?, 'single', '', 0, ?)
-			ON CONFLICT(block_id, ticket, object_key) DO UPDATE SET
-			size = excluded.size, kind = excluded.kind,
-			mode = 'single', upload_id = '', part_size = 0, created_at = excluded.created_at`,
+			ON DUPLICATE KEY UPDATE
+			size = VALUES(size), kind = VALUES(kind),
+			mode = 'single', upload_id = '', part_size = 0, created_at = VALUES(created_at)`,
 			id, ticket, o.Key, o.Size, kind, stamp(now)); err != nil {
 			return nil, err
 		}
@@ -693,7 +686,7 @@ func (s *SQLite) Stage(ctx context.Context, id, writer, ticket string, objects [
 	return out, nil
 }
 
-func (s *SQLite) Staged(ctx context.Context, id, ticket string) ([]StagedObject, error) {
+func (s *MySQL) Staged(ctx context.Context, id, ticket string) ([]StagedObject, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT object_key, size, kind, mode, upload_id, part_size
 		FROM block_staged WHERE block_id = ? AND ticket = ? ORDER BY object_key`, id, ticket)
 	if err != nil {
@@ -727,7 +720,7 @@ func scanStaged(rows *sql.Rows) ([]StagedObject, error) {
 
 // SetStagedMultipart records the S3 multipart upload assigned to a staged
 // object.
-func (s *SQLite) SetStagedMultipart(ctx context.Context, id, ticket, key, uploadID string, partSize int64) error {
+func (s *MySQL) SetStagedMultipart(ctx context.Context, id, ticket, key, uploadID string, partSize int64) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE block_staged SET mode = 'multipart', upload_id = ?, part_size = ?
 		WHERE block_id = ? AND ticket = ? AND object_key = ?`, uploadID, partSize, id, ticket, key)
 	if err != nil {
@@ -741,7 +734,7 @@ func (s *SQLite) SetStagedMultipart(ctx context.Context, id, ticket, key, upload
 
 // MultipartUploads lists every in-flight multipart upload recorded in the
 // staging table.
-func (s *SQLite) MultipartUploads(ctx context.Context) ([]MultipartUpload, error) {
+func (s *MySQL) MultipartUploads(ctx context.Context) ([]MultipartUpload, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT block_id, ticket, object_key, upload_id, part_size
 		FROM block_staged WHERE mode = 'multipart' AND upload_id != '' ORDER BY block_id, ticket, object_key`)
 	if err != nil {
@@ -759,7 +752,7 @@ func (s *SQLite) MultipartUploads(ctx context.Context) ([]MultipartUpload, error
 	return out, rows.Err()
 }
 
-func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead string, manifestKey string, manifestSize int64, manifestRaw []byte, objects []StagedObject) (api.BlockLease, error) {
+func (s *MySQL) Commit(ctx context.Context, id, writer, ticket, expectedHead string, manifestKey string, manifestSize int64, manifestRaw []byte, objects []StagedObject) (api.BlockLease, error) {
 	if len(manifestRaw) > maxManifestBytes {
 		return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest,
 			"the manifest is too large: %d bytes", len(manifestRaw))
@@ -918,15 +911,15 @@ func (s *SQLite) Commit(ctx context.Context, id, writer, ticket, expectedHead st
 	return leaseOf(updated), nil
 }
 
-func (s *SQLite) Release(ctx context.Context, id, writer, ticket string) error {
+func (s *MySQL) Release(ctx context.Context, id, writer, ticket string) error {
 	return s.clearLease(ctx, id, writer, ticket, false, "")
 }
 
-func (s *SQLite) Fail(ctx context.Context, id, writer, ticket, reason string) error {
+func (s *MySQL) Fail(ctx context.Context, id, writer, ticket, reason string) error {
 	return s.clearLease(ctx, id, writer, ticket, true, reason)
 }
 
-func (s *SQLite) clearLease(ctx context.Context, id, writer, ticket string, failed bool, reason string) error {
+func (s *MySQL) clearLease(ctx context.Context, id, writer, ticket string, failed bool, reason string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -969,7 +962,7 @@ func (s *SQLite) clearLease(ctx context.Context, id, writer, ticket string, fail
 
 // Recover releases the block's writer lease (and drops its staged objects).
 // Without force it refuses a lease that has not expired.
-func (s *SQLite) Recover(ctx context.Context, id string, force bool) (RecoverResult, error) {
+func (s *MySQL) Recover(ctx context.Context, id string, force bool) (RecoverResult, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return RecoverResult{}, err
@@ -1022,7 +1015,7 @@ func (s *SQLite) Recover(ctx context.Context, id string, force bool) (RecoverRes
 
 // Snapshot reads the published head and its referenced objects without a
 // writer lease or any state change.
-func (s *SQLite) Snapshot(ctx context.Context, id string) (Snapshot, error) {
+func (s *MySQL) Snapshot(ctx context.Context, id string) (Snapshot, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Snapshot{}, err
@@ -1057,7 +1050,7 @@ func (s *SQLite) Snapshot(ctx context.Context, id string) (Snapshot, error) {
 }
 
 // Inspect returns the metadata summary of a block.
-func (s *SQLite) Inspect(ctx context.Context, id string) (Inspect, error) {
+func (s *MySQL) Inspect(ctx context.Context, id string) (Inspect, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Inspect{}, err
@@ -1124,7 +1117,7 @@ func (s *SQLite) Inspect(ctx context.Context, id string) (Inspect, error) {
 	return out, nil
 }
 
-func (s *SQLite) loadManifestRawTx(ctx context.Context, _ *sql.Tx, manifestKey string) ([]byte, int64, error) {
+func (s *MySQL) loadManifestRawTx(ctx context.Context, _ *sql.Tx, manifestKey string) ([]byte, int64, error) {
 	if s.manifests == nil {
 		return nil, 0, fmt.Errorf("block repository is not configured")
 	}
@@ -1157,7 +1150,7 @@ func manifestObjects(m *api.BlockManifest) []api.BlockObject {
 	return out
 }
 
-func (s *SQLite) loadManifestTx(ctx context.Context, tx *sql.Tx, manifestKey string) (*api.BlockManifest, int64, []api.BlockObject, error) {
+func (s *MySQL) loadManifestTx(ctx context.Context, tx *sql.Tx, manifestKey string) (*api.BlockManifest, int64, []api.BlockObject, error) {
 	raw, size, err := s.loadManifestRawTx(ctx, tx, manifestKey)
 	if err != nil {
 		return nil, 0, nil, err
@@ -1170,7 +1163,7 @@ func (s *SQLite) loadManifestTx(ctx context.Context, tx *sql.Tx, manifestKey str
 }
 
 // OpenReader creates a read-only pin for the block's current published head.
-func (s *SQLite) OpenReader(ctx context.Context, blockID, projectID string, ttl time.Duration) (Reader, error) {
+func (s *MySQL) OpenReader(ctx context.Context, blockID, projectID string, ttl time.Duration) (Reader, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Reader{}, err
@@ -1211,7 +1204,7 @@ func (s *SQLite) OpenReader(ctx context.Context, blockID, projectID string, ttl 
 }
 
 // Reader returns the metadata of one reader pin without extending it.
-func (s *SQLite) Reader(ctx context.Context, blockID, readerID string) (Reader, error) {
+func (s *MySQL) Reader(ctx context.Context, blockID, readerID string) (Reader, error) {
 	var reader Reader
 	err := s.db.QueryRowContext(ctx, `SELECT id, block_id, project_id, head_manifest_key, created_at, expires_at
 		FROM block_readers WHERE id = ? AND block_id = ?`, readerID, blockID).
@@ -1227,7 +1220,7 @@ func (s *SQLite) Reader(ctx context.Context, blockID, readerID string) (Reader, 
 }
 
 // RefreshReader extends a reader pin and returns its manifest data again.
-func (s *SQLite) RefreshReader(ctx context.Context, blockID, readerID string, ttl time.Duration) (Reader, error) {
+func (s *MySQL) RefreshReader(ctx context.Context, blockID, readerID string, ttl time.Duration) (Reader, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Reader{}, err
@@ -1273,13 +1266,13 @@ func (s *SQLite) RefreshReader(ctx context.Context, blockID, readerID string, tt
 }
 
 // ReleaseReader drops a reader pin.
-func (s *SQLite) ReleaseReader(ctx context.Context, blockID, readerID string) error {
+func (s *MySQL) ReleaseReader(ctx context.Context, blockID, readerID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM block_readers WHERE id = ? AND block_id = ?`, readerID, blockID)
 	return err
 }
 
 // SweepExpiredReaders deletes reader pins whose lease has expired.
-func (s *SQLite) SweepExpiredReaders(ctx context.Context, now time.Time) (int, error) {
+func (s *MySQL) SweepExpiredReaders(ctx context.Context, now time.Time) (int, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM block_readers WHERE expires_at <= ?`, stamp(now))
 	if err != nil {
 		return 0, err
@@ -1288,7 +1281,7 @@ func (s *SQLite) SweepExpiredReaders(ctx context.Context, now time.Time) (int, e
 	return int(n), nil
 }
 
-func (s *SQLite) SweepExpired(ctx context.Context, now time.Time) (int, error) {
+func (s *MySQL) SweepExpired(ctx context.Context, now time.Time) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -1319,8 +1312,9 @@ func (s *SQLite) SweepExpired(ctx context.Context, now time.Time) (int, error) {
 				return 0, err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, writer_id = '', ticket = '', lease_expires_at = NULL,
-			lease_epoch = lease_epoch + 1, failed_writer_id = writer_id,
+		if _, err := tx.ExecContext(ctx, `UPDATE blocks SET state = ?, failed_writer_id = writer_id,
+			writer_id = '', ticket = '', lease_expires_at = NULL,
+			lease_epoch = lease_epoch + 1,
 			failed_at = ?, failed_reason = 'lease expired' WHERE id = ?`,
 			api.BlockStateDetached, cutoff, e.id); err != nil {
 			return 0, err
@@ -1335,7 +1329,7 @@ func (s *SQLite) SweepExpired(ctx context.Context, now time.Time) (int, error) {
 // WalkLiveObjectKeys visits every object key referenced by a published block,
 // a reader pin, or a staged upload. Manifest keys are read in bounded batches
 // so the caller can build a memory-bounded membership filter.
-func (s *SQLite) WalkLiveObjectKeys(ctx context.Context, visit func(key string) error) error {
+func (s *MySQL) WalkLiveObjectKeys(ctx context.Context, visit func(key string) error) error {
 	const manifestBatch = 256
 	last := ""
 	for {
@@ -1424,7 +1418,7 @@ func (s *SQLite) WalkLiveObjectKeys(ctx context.Context, visit func(key string) 
 	}
 	return closeErr
 }
-func (s *SQLite) AllBlocks(ctx context.Context) ([]Block, error) {
+func (s *MySQL) AllBlocks(ctx context.Context) ([]Block, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+blockColumns+blockFrom+` ORDER BY bl.id`)
 	if err != nil {
 		return nil, err

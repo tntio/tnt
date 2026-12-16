@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"gitea.com/tnthub/tnt/internal/testdb"
 	"strings"
 	"testing"
 
@@ -15,10 +16,10 @@ func newFleetBackend(t *testing.T, name string) (*Store, *Backend) {
 	return store, backendFor(t, store, name)
 }
 
-// statePath returns a temporary database path.
+// statePath returns the test database DSN.
 func statePath(t *testing.T) string {
 	t.Helper()
-	return t.TempDir() + "/state.db"
+	return testdb.DSN(t)
 }
 
 // createFleet makes a fleet owned by the backend's account.
@@ -239,7 +240,7 @@ func TestCreateBox_NotPublicComesFirst(t *testing.T) {
 	other := secondSystem(t, store, "tok_other")
 	createFleet(t, other, "theirs")
 	addMachine(t, other, "theirs")
-	otherStore := NewStore(store.path)
+	otherStore := NewStore(store.dsn)
 	for i := range otherStore.data.Fleets {
 		if otherStore.data.Fleets[i].Name == "theirs" {
 			otherStore.data.Fleets[i].Public = true
@@ -266,7 +267,7 @@ func TestCreateBox_OnlyPublicMeansTheNewest(t *testing.T) {
 	addMachine(t, b, "one")
 	addMachine(t, b, "two")
 
-	store := NewStore(b.store.path)
+	store := NewStore(b.store.dsn)
 	for i := range store.data.Fleets {
 		store.data.Fleets[i].Public = true
 	}
@@ -331,7 +332,7 @@ func TestCreateBox_AnOrdinaryUserSeesNoFleets(t *testing.T) {
 	other := secondUser(t, store, "tok_other")
 
 	// Give the account usage rights, without making it an system project.
-	ownerStore := NewStore(store.path)
+	ownerStore := NewStore(store.dsn)
 	userID := mustProjectID(t, ownerStore, "tok_other")
 	for i := range ownerStore.data.Fleets {
 		if ownerStore.data.Fleets[i].Name == "team" {
@@ -370,7 +371,7 @@ func TestAUserOnTheListMayUseTheFleet(t *testing.T) {
 
 	// The system project edits the state by hand: the account goes on the
 	// fleet's member list.
-	otherStore := NewStore(store.path)
+	otherStore := NewStore(store.dsn)
 	userID := mustProjectID(t, otherStore, "tok_other")
 	for i := range otherStore.data.Fleets {
 		if otherStore.data.Fleets[i].Name == "team" {
@@ -495,7 +496,7 @@ func TestUseIsNotMembership(t *testing.T) {
 	createFleet(t, other, "theirs")
 
 	// The owner opens the fleet to everybody.
-	ownerStore := NewStore(store.path)
+	ownerStore := NewStore(store.dsn)
 	for i := range ownerStore.data.Fleets {
 		if ownerStore.data.Fleets[i].Name == "team" {
 			ownerStore.data.Fleets[i].Public = true
@@ -520,7 +521,7 @@ func TestUseIsNotMembership(t *testing.T) {
 	}
 
 	// …but it is not on the roster.
-	ownerStore = NewStore(store.path)
+	ownerStore = NewStore(store.dsn)
 	for _, f := range ownerStore.data.Fleets {
 		if f.Name == "team" && len(f.Members) != 0 {
 			t.Errorf("Members = %v, want the roster to be empty", f.Members)
@@ -569,7 +570,7 @@ func TestDeleteBox_OthersInTheFleetCannotDeleteIt(t *testing.T) {
 
 	// Add it as a member: it may use the machines now, and the box is
 	// still not its own.
-	otherStore := NewStore(store.path)
+	otherStore := NewStore(store.dsn)
 	userID := mustProjectID(t, otherStore, "tok_other")
 	for i := range otherStore.data.Fleets {
 		if otherStore.data.Fleets[i].Name == "team" {

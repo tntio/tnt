@@ -18,8 +18,8 @@ package main_test
 //	tnt box delete web      删沙箱
 //	tnt fleet disconnect    机器离开机群
 //
-// 数据在本地：一个 state.db，平台和网关读的是同一份，证书权威也在它
-// 旁边。平台和网关都把沙箱模拟出来：22 端口回声，其它端口答一段 HTTP。
+// 数据在 MySQL/TiDB 里：平台和网关读的是同一份，证书权威在本地配置
+// 目录的 pki/ 里。平台和网关都把沙箱模拟出来：22 端口回声，其它端口答一段 HTTP。
 //
 // 这个测试不 fork 客户端以外的任何东西，也不连外网 —— 但它连的东西都是
 // 真的：真的进程、真的 socket、真的 TLS 握手、真的平台签的证书。
@@ -28,7 +28,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +43,7 @@ import (
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/blockstore"
+	"gitea.com/tnthub/tnt/internal/testdb"
 )
 
 // e2eTimeout is how long the test waits for a process to say something.
@@ -130,7 +130,7 @@ func newE2E(t *testing.T) *e2e {
 		t:         t,
 		bin:       sharedBinary(t),
 		configDir: dir,
-		statePath: filepath.Join(dir, "state.db"),
+		statePath: testdb.DSN(t),
 	}
 }
 
@@ -255,12 +255,9 @@ func (e *e2e) createProject() {
 func (e *e2e) seedRootfs() {
 	e.t.Helper()
 
-	db, err := sql.Open("sqlite", e.statePath)
-	if err != nil {
-		e.t.Fatalf("打开数据库失败: %v", err)
-	}
+	db := testdb.Open(e.t, e.statePath)
 	var projectID string
-	err = db.QueryRow(`SELECT id FROM projects WHERE system = 1 LIMIT 1`).Scan(&projectID)
+	err := db.QueryRow(`SELECT id FROM projects WHERE system = 1 LIMIT 1`).Scan(&projectID)
 	db.Close()
 	if err != nil {
 		e.t.Fatalf("找不到系统 project: %v", err)
@@ -413,10 +410,7 @@ func (e *e2e) ssh() {
 func (e *e2e) checkLocalData() {
 	e.t.Helper()
 
-	db, err := sql.Open("sqlite", "file:"+e.statePath)
-	if err != nil {
-		e.t.Fatalf("打开数据库失败: %v", err)
-	}
+	db := testdb.Open(e.t, e.statePath)
 	defer db.Close()
 
 	var projects int

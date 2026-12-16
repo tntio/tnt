@@ -6,214 +6,157 @@
 -- The migration format is the one Loop uses: numbered .sql files, applied
 -- in order, each one recorded in schema_migrations.
 --
--- Times are RFC 3339 text, because that is what the API hands out.
--- SQLite has no date type of its own.
+-- Times are RFC 3339 text, because that is what the API hands out and a
+-- fixed-width string sorts the same way everywhere.
 --
--- The connection must enable foreign keys: `PRAGMA foreign_keys = ON`.
--- The platform and the gateway open the same file, and the schema is the
--- last line of defence for the rules they enforce.
+-- The schema targets MySQL 8 and TiDB. Indexes are declared in the table
+-- so the whole schema is one short DDL batch.
 
 CREATE TABLE schema_migrations (
-  version    TEXT NOT NULL,
-  name       TEXT NOT NULL,
-  applied_at TEXT NOT NULL,
+  version    VARCHAR(64) NOT NULL,
+  name       VARCHAR(255) NOT NULL,
+  applied_at VARCHAR(64) NOT NULL,
   PRIMARY KEY (version)
 );
 
 -- A project.
---
--- A project is a key pair. The platform keeps the public half and
--- nothing else — the private key never comes here — and the id is
--- derived from that public key, so the same key always names the same
--- project.
---
--- The name is what a person calls the project. It is not identity, and
--- a project is not a user: there is no login, no OS account and no
--- password, because the key is the whole credential.
---
--- System marks the platform's own project — tnt itself. It is the one
--- project that may run the fleet commands; an operator sets the flag in
--- the database.
 CREATE TABLE projects (
-  id         TEXT NOT NULL PRIMARY KEY,
-  name       TEXT NOT NULL,
-  public_key TEXT NOT NULL,
-  system     INTEGER NOT NULL DEFAULT 0 CHECK (system IN (0, 1)),
-  created_at TEXT NOT NULL
+  id         VARCHAR(128) NOT NULL,
+  name       VARCHAR(255) NOT NULL,
+  public_key VARCHAR(1024) NOT NULL,
+  system     TINYINT NOT NULL DEFAULT 0,
+  created_at VARCHAR(64) NOT NULL,
+  PRIMARY KEY (id),
+  KEY projects_name (name)
 );
-
-CREATE INDEX projects_name ON projects (name);
 
 -- A pool of machines.
 --
--- Nothing is keyed by the name: a person reads it, and the name is how a
--- fleet is addressed by the commands. Created_at is the creation order,
--- and it decides which fleet a new box goes into: a non-public fleet
--- first, and the newest of those; only when every fleet the project may
--- use is public does a public one get the box. The choice is made once —
--- a fleet without room leaves the box waiting rather than falling back
--- to another fleet.
---
--- The oversubscription ratio is how full a machine of this fleet may get.
--- Zero means the default — one — and the platform reads it that way.
+-- Seq is the insertion order, a tie-breaker for fleets created in the
+-- same second.
 CREATE TABLE fleets (
-  id                    TEXT NOT NULL PRIMARY KEY,
-  name                  TEXT NOT NULL,
-  public                INTEGER NOT NULL DEFAULT 0 CHECK (public IN (0, 1)),
-  created_at            TEXT NOT NULL,
-  idle_minutes          INTEGER NOT NULL DEFAULT 0 CHECK (idle_minutes >= 0),
-  cpus                  INTEGER NOT NULL DEFAULT 0 CHECK (cpus >= 0),
-  memory_mib            INTEGER NOT NULL DEFAULT 0 CHECK (memory_mib >= 0),
-  oversubscription_ratio REAL NOT NULL DEFAULT 1.0
-    CHECK (oversubscription_ratio >= 0)
+  id                     VARCHAR(128) NOT NULL,
+  seq                    BIGINT NOT NULL AUTO_INCREMENT UNIQUE,
+  name                   VARCHAR(255) NOT NULL,
+  public                 TINYINT NOT NULL DEFAULT 0,
+  created_at             VARCHAR(64) NOT NULL,
+  idle_minutes           BIGINT NOT NULL DEFAULT 0,
+  cpus                   BIGINT NOT NULL DEFAULT 0,
+  memory_mib             BIGINT NOT NULL DEFAULT 0,
+  oversubscription_ratio DOUBLE NOT NULL DEFAULT 1.0,
+  PRIMARY KEY (id),
+  UNIQUE KEY fleets_name (name),
+  KEY fleets_created (created_at)
 );
-
-CREATE UNIQUE INDEX fleets_name ON fleets (name);
-CREATE INDEX fleets_created ON fleets (created_at);
 
 -- The projects that may use a fleet.
---
--- A fleet belongs to the platform, not to a project, so membership is a
--- relation of its own rather than a column on either side.
 CREATE TABLE fleet_members (
-  fleet_id   TEXT NOT NULL REFERENCES fleets (id) ON DELETE CASCADE,
-  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
-  PRIMARY KEY (fleet_id, project_id)
+  fleet_id   VARCHAR(128) NOT NULL,
+  project_id VARCHAR(128) NOT NULL,
+  PRIMARY KEY (fleet_id, project_id),
+  KEY fleet_members_project (project_id),
+  FOREIGN KEY (fleet_id) REFERENCES fleets (id) ON DELETE CASCADE,
+  FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE CASCADE
 );
-
-CREATE INDEX fleet_members_project ON fleet_members (project_id);
 
 -- A machine serving a fleet.
---
--- A node is known by the fleet and its host name, so joining twice is the
--- same machine coming back rather than a second one. Disconnected_at is
--- empty while the machine holds its connection; it is when the platform
--- started the grace period before taking the machine's boxes away.
 CREATE TABLE nodes (
-  id              TEXT NOT NULL PRIMARY KEY,
-  fleet_id        TEXT NOT NULL REFERENCES fleets (id) ON DELETE RESTRICT,
-  host            TEXT NOT NULL,
-  state           TEXT NOT NULL CHECK (state IN ('ready', 'lost')),
-  last_seen       TEXT NOT NULL,
-  disconnected_at TEXT,
-  cpus            INTEGER NOT NULL DEFAULT 0 CHECK (cpus >= 0),
-  memory_mib      INTEGER NOT NULL DEFAULT 0 CHECK (memory_mib >= 0),
-  shared_fs       INTEGER NOT NULL DEFAULT 0 CHECK (shared_fs IN (0, 1)),
-  UNIQUE (fleet_id, host)
+  id              VARCHAR(128) NOT NULL,
+  fleet_id        VARCHAR(128) NOT NULL,
+  host            VARCHAR(255) NOT NULL,
+  state           ENUM('ready', 'lost') NOT NULL,
+  last_seen       VARCHAR(64) NOT NULL,
+  disconnected_at VARCHAR(64),
+  cpus            BIGINT NOT NULL DEFAULT 0,
+  memory_mib      BIGINT NOT NULL DEFAULT 0,
+  shared_fs       TINYINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (id),
+  UNIQUE KEY nodes_fleet_host (fleet_id, host),
+  KEY nodes_fleet (fleet_id),
+  FOREIGN KEY (fleet_id) REFERENCES fleets (id) ON DELETE RESTRICT
 );
-
-CREATE INDEX nodes_fleet ON nodes (fleet_id);
 
 -- A sandbox.
---
--- A box belongs to one project and lives in one fleet; it runs on one
--- machine of that fleet, or on none while it waits for capacity.
---
--- The name is a label the project gave the box, and it is not unique: two
--- boxes of the same project may carry the same name, and the id is what
--- tells them apart. The client asks for the id when a name is not enough.
 CREATE TABLE boxes (
-  id         TEXT NOT NULL PRIMARY KEY,
-  name       TEXT NOT NULL,
-  state      TEXT NOT NULL
-    CHECK (state IN ('running', 'suspend', 'error', 'waiting_capacity')),
-  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
-  fleet_id   TEXT NOT NULL REFERENCES fleets (id) ON DELETE RESTRICT,
-  node_id    TEXT REFERENCES nodes (id) ON DELETE RESTRICT
+  id         VARCHAR(128) NOT NULL,
+  name       VARCHAR(255) NOT NULL,
+  state      ENUM('running', 'suspend', 'error', 'waiting_capacity') NOT NULL,
+  project_id VARCHAR(128) NOT NULL,
+  fleet_id   VARCHAR(128) NOT NULL,
+  node_id    VARCHAR(128),
+  PRIMARY KEY (id),
+  KEY boxes_project (project_id),
+  KEY boxes_fleet (fleet_id),
+  KEY boxes_node (node_id),
+  KEY boxes_state (state),
+  FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE RESTRICT,
+  FOREIGN KEY (fleet_id) REFERENCES fleets (id) ON DELETE RESTRICT,
+  FOREIGN KEY (node_id) REFERENCES nodes (id) ON DELETE RESTRICT
 );
 
-CREATE INDEX boxes_project ON boxes (project_id);
-CREATE INDEX boxes_fleet ON boxes (fleet_id);
-CREATE INDEX boxes_node ON boxes (node_id);
-CREATE INDEX boxes_state ON boxes (state);
-
 -- What happened to a box.
---
--- The state says where the box is; these say how it got there. The store
--- keeps the last ten per box, and the table holds those: created_at says
--- in which order they happened.
 CREATE TABLE box_events (
-  box_id     TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
-  created_at TEXT NOT NULL,
-  kind       TEXT NOT NULL,
-  message    TEXT NOT NULL DEFAULT '',
-  PRIMARY KEY (box_id, created_at)
+  box_id     VARCHAR(128) NOT NULL,
+  created_at VARCHAR(64) NOT NULL,
+  kind       VARCHAR(128) NOT NULL,
+  message    TEXT NOT NULL,
+  PRIMARY KEY (box_id, created_at),
+  FOREIGN KEY (box_id) REFERENCES boxes (id) ON DELETE CASCADE
 );
 
 -- A way into a port of a box.
---
--- A publish is a name the gateway resolves back to a box and a port. It
--- belongs to the project that asked for it. Which machine carries the
--- box is the box's own business: the machine is read from boxes.node_id,
--- so a publish follows the box when it moves.
--- A publish is one client's way in: a name the gateway can resolve.
---
--- Two kinds: a port of the box, or the box itself. A shell publish has no
--- port -- the session runs in the box, not in a port of it.
 CREATE TABLE publishes (
-  id         TEXT NOT NULL PRIMARY KEY,
-  box_id     TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
-  port       INTEGER,
-  kind       TEXT NOT NULL DEFAULT 'port' CHECK (kind IN ('port', 'shell')),
-  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
-  created_at TEXT NOT NULL,
-  CHECK (
-    (kind = 'port' AND port BETWEEN 1 AND 65535) OR
-    (kind = 'shell' AND port IS NULL)
-  )
+  id         VARCHAR(128) NOT NULL,
+  box_id     VARCHAR(128) NOT NULL,
+  port       INT,
+  kind       ENUM('port', 'shell') NOT NULL DEFAULT 'port',
+  project_id VARCHAR(128) NOT NULL,
+  created_at VARCHAR(64) NOT NULL,
+  PRIMARY KEY (id),
+  KEY publishes_box (box_id),
+  KEY publishes_project (project_id),
+  FOREIGN KEY (box_id) REFERENCES boxes (id) ON DELETE CASCADE,
+  FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE RESTRICT
 );
-
-CREATE INDEX publishes_box ON publishes (box_id);
-CREATE INDEX publishes_project ON publishes (project_id);
 
 -- A client certificate the platform signed.
---
--- The gateway looks a certificate up by serial number on every handshake,
--- which is how a revoked one stops working before it expires. An expired
--- record is kept for a day and then dropped; a revocation of it still
--- means something while it is alive.
 CREATE TABLE certificates (
-  serial     TEXT NOT NULL PRIMARY KEY,
-  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
-  issued_at  TEXT NOT NULL,
-  expires_at TEXT NOT NULL,
-  revoked_at TEXT
+  serial     VARCHAR(128) NOT NULL,
+  project_id VARCHAR(128) NOT NULL,
+  issued_at  VARCHAR(64) NOT NULL,
+  expires_at VARCHAR(64) NOT NULL,
+  revoked_at VARCHAR(64),
+  PRIMARY KEY (serial),
+  KEY certificates_project (project_id, expires_at),
+  KEY certificates_expiry (expires_at),
+  FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE CASCADE
 );
-
-CREATE INDEX certificates_project ON certificates (project_id, expires_at);
-CREATE INDEX certificates_expiry ON certificates (expires_at);
 
 -- A client connection into a box, right now.
---
--- This is not an event: an event is history, and a connection is now. The
--- gateway writes these and says it is still there; a connection whose
--- gateway has been silent too long is dropped by the platform.
 CREATE TABLE connections (
-  id         TEXT NOT NULL PRIMARY KEY,
-  box_id     TEXT NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
-  publish_id TEXT REFERENCES publishes (id) ON DELETE CASCADE,
-  project_id TEXT REFERENCES projects (id) ON DELETE SET NULL,
-  client     TEXT NOT NULL DEFAULT '',
-  since      TEXT NOT NULL,
-  last_seen  TEXT NOT NULL,
-  gateway    TEXT NOT NULL DEFAULT ''
+  id         VARCHAR(128) NOT NULL,
+  box_id     VARCHAR(128) NOT NULL,
+  publish_id VARCHAR(128),
+  project_id VARCHAR(128),
+  client     VARCHAR(255) NOT NULL DEFAULT '',
+  since      VARCHAR(64) NOT NULL,
+  last_seen  VARCHAR(64) NOT NULL,
+  gateway    VARCHAR(255) NOT NULL DEFAULT '',
+  PRIMARY KEY (id),
+  KEY connections_box (box_id),
+  KEY connections_publish (publish_id),
+  KEY connections_gateway (gateway),
+  FOREIGN KEY (box_id) REFERENCES boxes (id) ON DELETE CASCADE,
+  FOREIGN KEY (publish_id) REFERENCES publishes (id) ON DELETE CASCADE,
+  FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE SET NULL
 );
-
-CREATE INDEX connections_box ON connections (box_id);
-CREATE INDEX connections_publish ON connections (publish_id);
-CREATE INDEX connections_gateway ON connections (gateway);
 
 -- The nonces that have been used.
---
--- A request carries a nonce, and the platform refuses one it has seen
--- before: that is what makes a signature single use. The rows are short
--- lived — as long as the signature they belong to could still be
--- accepted — and are dropped after that.
 CREATE TABLE request_nonces (
-  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
-  nonce      TEXT NOT NULL,
-  at         TEXT NOT NULL,
-  PRIMARY KEY (project_id, nonce)
+  project_id VARCHAR(128) NOT NULL,
+  nonce      VARCHAR(255) NOT NULL,
+  at         VARCHAR(64) NOT NULL,
+  PRIMARY KEY (project_id, nonce),
+  KEY request_nonces_at (at),
+  FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE CASCADE
 );
-
-CREATE INDEX request_nonces_at ON request_nonces (at);

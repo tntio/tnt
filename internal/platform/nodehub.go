@@ -382,6 +382,17 @@ func (h *NodeHub) Start(nodeID, boxID, box string) error {
 	return h.StartWithBlock(nodeID, boxID, box, nil)
 }
 
+// MarkPending says the platform is about to start a box on this machine.
+//
+// It is called as soon as the box has a machine, before the root block is
+// claimed: a machine's periodic running list must not reclaim a box whose
+// start message has not been sent yet.
+func (h *NodeHub) MarkPending(nodeID, boxID string) {
+	if conn, ok := h.connection(nodeID); ok {
+		conn.markPending(boxID)
+	}
+}
+
 // StartWithBlock asks a machine to boot a box with its root block.
 func (h *NodeHub) StartWithBlock(nodeID, boxID, box string, block *node.BlockStart) error {
 	conn, ok := h.connection(nodeID)

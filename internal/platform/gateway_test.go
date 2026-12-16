@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"gitea.com/tnthub/tnt/internal/testdb"
 	"io"
 	"net"
 	"path/filepath"
@@ -40,7 +41,7 @@ func startTestGateway(t *testing.T) *testGateway {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	statePath := filepath.Join(t.TempDir(), "state.db")
+	statePath := testdb.DSN(t)
 	db := store.NewStore(statePath)
 	newTestProject(t, db, "tok_abc")
 
@@ -131,7 +132,7 @@ func startTestGateway(t *testing.T) *testGateway {
 // authorityOf returns the state's certificate authority.
 func authorityOf(t *testing.T, statePath string) *pki.Authority {
 	t.Helper()
-	authority, err := pki.Load(pki.DirForState(statePath))
+	authority, err := pki.Load(pki.DefaultDir())
 	if err != nil {
 		t.Fatalf("pki.Load failed: %v", err)
 	}

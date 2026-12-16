@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"gitea.com/tnthub/tnt/internal/testdb"
 	"testing"
 	"time"
 )
@@ -24,7 +25,7 @@ func freshCertificate(project, serial string, ttl time.Duration) Certificate {
 // cannot be written down.
 func newCertificateStore(t *testing.T) (*Store, string, string) {
 	t.Helper()
-	s := NewStore(t.TempDir() + "/state.db")
+	s := NewStore(testdb.DSN(t))
 	return s, ensureProject(t, s, "u_a").ID, ensureProject(t, s, "u_b").ID
 }
 

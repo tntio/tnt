@@ -1,6 +1,6 @@
 package main_test
 
-// 端到端场景：真的二进制、真的平台进程、真的网关进程、真的 SQLite
+// 端到端场景：真的二进制、真的平台进程、真的网关进程、真的 MySQL/TiDB
 // 数据库，走一遍 feature 文件里写的那些场景。
 //
 // BDD 套件（features_test.go）钉的是命令行这一侧：它调了哪些路径、怎么
@@ -12,14 +12,13 @@ package main_test
 //   - 平台是另一个进程（tnt server），客户端真的走 HTTP。
 //   - 网关是另一个进程（tnt gateway），端口转发真的穿过它。
 //   - 机器是另一个进程（tnt fleet node），它真的占着控制通道。
-//   - 数据在真的 SQLite 文件里，两个进程真的同时开着它。
+//   - 数据在真的 MySQL/TiDB 数据库里，两个进程真的同时开着它。
 //
 // 场景的名字就是 feature 文件里的场景名：跑完能一眼看出哪些场景真的
 // 走了一遍。
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -32,6 +31,7 @@ import (
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/sign"
+	"gitea.com/tnthub/tnt/internal/testdb"
 )
 
 // TestEndToEndScenarios walks the scenarios of the feature files.
@@ -583,10 +583,7 @@ func readAll(t *testing.T, resp *http.Response) string {
 func (e *e2e) boxID(t *testing.T, name string) string {
 	t.Helper()
 
-	db, err := sql.Open("sqlite", "file:"+e.statePath)
-	if err != nil {
-		t.Fatalf("打开数据库失败: %v", err)
-	}
+	db := testdb.Open(t, e.statePath)
 	defer db.Close()
 
 	var id string
@@ -603,10 +600,7 @@ func (e *e2e) boxID(t *testing.T, name string) string {
 func (e *e2e) queryOne(t *testing.T, query string, args ...any) int {
 	t.Helper()
 
-	db, err := sql.Open("sqlite", "file:"+e.statePath)
-	if err != nil {
-		t.Fatalf("打开数据库失败: %v", err)
-	}
+	db := testdb.Open(t, e.statePath)
 	defer db.Close()
 
 	var n int

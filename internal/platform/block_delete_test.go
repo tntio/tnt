@@ -70,7 +70,7 @@ func startMachineWithMounter(t *testing.T, srv *Server, ts *httptest.Server, tok
 		t.Fatalf("the control URL: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	project := loadTestProject(t, srv.store.Path(), token)
+	project := loadTestProject(t, srv.store.DSN(), token)
 	client := &node.Client{
 		URL:          url,
 		Project:      project.id,

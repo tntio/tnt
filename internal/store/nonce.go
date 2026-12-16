@@ -9,7 +9,7 @@ package store
 //
 // The nonces are in the database and not in memory. That way a platform
 // that is restarted does not accept a request it has already seen, and
-// the platform and the gateway — two processes with the same file open —
+// the platform and the gateway — two processes with the same database open —
 // agree on what has been used.
 
 import (
@@ -49,8 +49,7 @@ func (s *Store) ClaimNonce(projectID, nonce string, at time.Time) (bool, error) 
 	// writing a row: that is the whole of "this request has been made
 	// before".
 	res, err := s.db.Exec(
-		`INSERT INTO request_nonces (project_id, nonce, at) VALUES (?, ?, ?)
-		 ON CONFLICT (project_id, nonce) DO NOTHING`,
+		`INSERT IGNORE INTO request_nonces (project_id, nonce, at) VALUES (?, ?, ?)`,
 		projectID, nonce, at.UTC().Format(time.RFC3339),
 	)
 	if err != nil {

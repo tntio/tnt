@@ -16,7 +16,7 @@ func gcStamp(t time.Time) string { return t.UTC().Format(gcTimeLayout) }
 // GC marks. Live keys clear stale marks; unreferenced keys are marked with
 // the time they were first seen. last_checked_at records that a key was seen
 // in this scan so FinishGCScan can identify keys that vanished from the store.
-func (s *SQLite) RecordGCBatch(ctx context.Context, liveKeys, garbageKeys []string, now time.Time) error {
+func (s *MySQL) RecordGCBatch(ctx context.Context, liveKeys, garbageKeys []string, now time.Time) error {
 	if len(liveKeys) == 0 && len(garbageKeys) == 0 {
 		return nil
 	}
@@ -45,10 +45,10 @@ func (s *SQLite) RecordGCBatch(ctx context.Context, liveKeys, garbageKeys []stri
 		stmt, err := tx.PrepareContext(ctx, `INSERT INTO block_gc_objects
 			(object_key, first_unreferenced_at, last_checked_at, status)
 			VALUES (?, ?, ?, 'marked')
-			ON CONFLICT(object_key) DO UPDATE SET
-				first_unreferenced_at = CASE WHEN block_gc_objects.status = 'deleted'
-					THEN excluded.first_unreferenced_at ELSE block_gc_objects.first_unreferenced_at END,
-				last_checked_at = excluded.last_checked_at,
+			ON DUPLICATE KEY UPDATE
+				first_unreferenced_at = IF(block_gc_objects.status = 'deleted',
+					VALUES(first_unreferenced_at), block_gc_objects.first_unreferenced_at),
+				last_checked_at = VALUES(last_checked_at),
 				status = 'marked',
 				deleted_at = NULL`)
 		if err != nil {
@@ -69,7 +69,7 @@ func (s *SQLite) RecordGCBatch(ctx context.Context, liveKeys, garbageKeys []stri
 
 // FinishGCScan completes one full listing: keys not seen in this scan are
 // recorded as deleted, and old deleted markers are pruned.
-func (s *SQLite) FinishGCScan(ctx context.Context, now time.Time) error {
+func (s *MySQL) FinishGCScan(ctx context.Context, now time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -90,7 +90,7 @@ func (s *SQLite) FinishGCScan(ctx context.Context, now time.Time) error {
 }
 
 // ClaimGCDue takes ownership of marked objects whose grace period expired.
-func (s *SQLite) ClaimGCDue(ctx context.Context, cutoff, now time.Time, limit int) ([]GCObject, error) {
+func (s *MySQL) ClaimGCDue(ctx context.Context, cutoff, now time.Time, limit int) ([]GCObject, error) {
 	if limit <= 0 {
 		limit = 1000
 	}
@@ -138,7 +138,7 @@ func (s *SQLite) ClaimGCDue(ctx context.Context, cutoff, now time.Time, limit in
 }
 
 // FinishGCDelete records the outcome of one object deletion.
-func (s *SQLite) FinishGCDelete(ctx context.Context, key string, success bool, now time.Time) error {
+func (s *MySQL) FinishGCDelete(ctx context.Context, key string, success bool, now time.Time) error {
 	nowText := gcStamp(now)
 	if success {
 		_, err := s.db.ExecContext(ctx, `UPDATE block_gc_objects

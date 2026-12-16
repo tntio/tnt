@@ -480,21 +480,21 @@ reach each other.`)
 Flags:
   --addr <host:port>            Listen address (default `+DefaultServerAddr+`)
   --gateway <addr>              Where the machines publish (default the gateway address)
-  --state <path>                Database to serve (default the platform's database)
+  --state <dsn>                 MySQL/TiDB DSN to serve, or @file (default root@tcp(127.0.0.1:4000)/tnt)
   --block-repository <url>      Object store for blocks (or TNT_BLOCK_REPOSITORY)
   --quiet                       Do not log the requests`)
 	case "server service", "server service install", "server service start", "server service stop", "server service status":
-		writeHelp(w, "tnt server service", "Manage the platform server service.", `  tnt server service install|start|stop|status [--addr <host:port>] [--state <path>]`)
+		writeHelp(w, "tnt server service", "Manage the platform server service.", `  tnt server service install|start|stop|status [--addr <host:port>] [--state <dsn>]`)
 	case "gateway":
 		writeHelp(w, "tnt gateway", "Serve the box gateway locally.", `  tnt gateway [flags]
   tnt gateway service install|start|stop|status
 
 Flags:
   --addr <host:port>     Listen address (default `+DefaultGatewayAddr+`)
-  --state <path>         Database to serve (default the platform's database)
+  --state <dsn>          MySQL/TiDB DSN to serve, or @file (default root@tcp(127.0.0.1:4000)/tnt)
   --quiet                Do not log the tunnels`)
 	case "gateway service", "gateway service install", "gateway service start", "gateway service stop", "gateway service status":
-		writeHelp(w, "tnt gateway service", "Manage the gateway service.", `  tnt gateway service install|start|stop|status [--addr <host:port>] [--state <path>]`)
+		writeHelp(w, "tnt gateway service", "Manage the gateway service.", `  tnt gateway service install|start|stop|status [--addr <host:port>] [--state <dsn>]`)
 	case "version":
 		writeHelp(w, "tnt version", "Print the version.", `  tnt version`)
 	case "help":

@@ -53,11 +53,11 @@ tnt box create demo
 tnt box port-forward demo 8080:80                  # in another terminal
 ```
 
-**The client never opens the platform's database.** `state.db` belongs
-to the server.
+**The client never opens the platform's database.** The MySQL/TiDB state
+database belongs to the server.
 
 ```
-internal/cli ──HTTP────▶ internal/platform ──▶ internal/store ──▶ state.db
+internal/cli ──HTTP────▶ internal/platform ──▶ internal/store ──▶ MySQL/TiDB
               ──mTLS──▶ internal/platform (gateway)   (routes by publish name)
 internal/node ──WS─────▶ internal/platform (control channel)
               ──mTLS──▶ internal/platform (gateway)   (publishes, one per client)
@@ -208,7 +208,7 @@ $ tnt server
 tnt server listening on 127.0.0.1:8080
 platform API base URL: http://127.0.0.1:8080/api/v1
 gateway: 127.0.0.1:8443
-state database: /Users/joshua/.config/tnt/state.db
+state database: root@tcp(127.0.0.1:4000)/tnt
 ```
 
 In another terminal:
@@ -278,7 +278,7 @@ client adds the prefix when it is missing.
 | Flag | Meaning |
 |---|---|
 | `--addr <host:port>` | Listen address (default `127.0.0.1:8080`; port 0 picks a free one) |
-| `--state <path>` | Database to serve (default the platform's database) |
+| `--state <dsn>` | MySQL/TiDB DSN to serve, or `@/path/to/file` to read it from a file, e.g. `root@tcp(127.0.0.1:4000)/tnt` (default `root@tcp(127.0.0.1:4000)/tnt`, or `TNT_STATE_DSN`, or the systemd credential `state-dsn`) |
 | `--block-repository <url>` | Object store for block packs and manifests (`s3://bucket` or `http://host:port/bucket`; also `TNT_BLOCK_REPOSITORY`) |
 | `--quiet` | Do not log the requests |
 
@@ -891,10 +891,13 @@ web   box_f2a2e4b464dc  running
 
 ### The database, by hand
 
-The platform's data is one SQLite file, `~/.config/tnt/state.db`. The
-schema is in `internal/store/migrations/`, one numbered file per change,
-and the platform re-reads the database before every operation: an edit
-takes effect immediately and nothing has to be restarted.
+The platform's data lives in a MySQL-compatible database: TiDB in the
+test environment, addressed by the server's `--state` DSN (for example
+`root@tcp(127.0.0.1:4000)/tnt`). On a fresh DSN the server creates the
+database and applies the schema in `internal/store/migrations/` — one
+numbered file per change. The platform re-reads the database before every
+operation: a SQL edit takes effect immediately and nothing has to be
+restarted.
 
 **The projects.**
 
@@ -1803,7 +1806,7 @@ The gateway is its own process, and `tnt gateway` starts it:
 $ tnt gateway --addr 127.0.0.1:8443
 tnt gateway listening on 127.0.0.1:8443
 publishes: <name>.tnthub.app
-state database: /home/joshua/.config/tnt/state.db
+state database: root@tcp(127.0.0.1:4000)/tnt
 ```
 
 ```
@@ -2251,7 +2254,7 @@ Server flags (`tnt server` and `tnt gateway` only):
 |---|---|
 | `--addr <host:port>` | Listen address (`127.0.0.1:8080` for the server, `127.0.0.1:8443` for the gateway) |
 | `--gateway <addr>` | The gateway's address (for `tnt server`: what it tells the machines and the clients) |
-| `--state <path>` | Database to serve (default the platform's database) |
+| `--state <dsn>` | MySQL/TiDB DSN to serve, or `@/path/to/file` to read it from a file, e.g. `root@tcp(127.0.0.1:4000)/tnt` (default `root@tcp(127.0.0.1:4000)/tnt`, or `TNT_STATE_DSN`, or the systemd credential `state-dsn`) |
 | `--quiet` | Do not log the requests |
 | `--public-timeout <duration>` | How long a public connection waits for its box before it is closed (`tnt gateway` only; default `60s`) |
 
@@ -2262,7 +2265,9 @@ Environment:
 
 | Variable | Meaning |
 |---|---|
-| `TNT_CONFIG_DIR` | Directory holding `config.json`, `keys/`, `state.db`, `pki/`, `node.json`, `ssh_host_ed25519` and `services/` |
+| `TNT_CONFIG_DIR` | Directory holding `config.json`, `keys/`, `pki/`, `node.json`, `ssh_host_ed25519` and `services/` |
+| `TNT_STATE_DSN` | MySQL/TiDB DSN used when `--state` is not given (also accepts `@/path/to/file`) |
+| `CREDENTIALS_DIRECTORY` | systemd credential directory; if it holds `state-dsn`, that file is used when neither `--state` nor `TNT_STATE_DSN` is set |
 | `TNT_BASE_URL` | The platform to talk to, instead of the stored one (unattended runs) |
 | `TNT_GATEWAY` | Same as `--gateway` |
 | `TNT_PROJECT` | The local project to speak for, instead of the current one |
@@ -2287,7 +2292,6 @@ ran in the box, so a script can see how it ended.
 ```
 $XDG_CONFIG_HOME/tnt/config.json          (or ~/.config/tnt/config.json)
 $XDG_CONFIG_HOME/tnt/keys/<name>.json     the project's private key (0600)
-$XDG_CONFIG_HOME/tnt/state.db            (or ~/.config/tnt/state.db)
 $XDG_CONFIG_HOME/tnt/pki/ca.crt          the authority's certificate
 $XDG_CONFIG_HOME/tnt/pki/ca.key          its private key (0600)
 $XDG_CONFIG_HOME/tnt/node.json           which fleet this machine serves
@@ -2300,15 +2304,14 @@ current. `keys/<name>.json` holds a project's private key and is written
 with mode 0600. Both are the client's files, and the private key never
 leaves this machine — the platform only ever sees the public half.
 
-`state.db` is the platform's **database**. It is the server's file — the
-client never opens it, it only tells the server where it is. It holds the
-projects, the boxes, the fleets, the machines, the publishes, the
-certificates and the open connections.
+The platform's **database** is a MySQL/TiDB database named by the
+server's `--state` DSN. The client never opens it, it only tells the
+server where it is. It holds the projects, the boxes, the fleets, the
+machines, the publishes, the certificates and the open connections.
 
-It is one SQLite file, and the schema is in
-[`internal/store/migrations/`](internal/store/migrations): numbered `.sql`
-files, applied in order, each one recorded in `schema_migrations`. So the
-data is not a pile of JSON any more:
+The schema is in [`internal/store/migrations/`](internal/store/migrations):
+numbered `.sql` files, applied in order, each one recorded in
+`schema_migrations`. So the data is not a pile of JSON any more:
 
 - **The schema says what the data is.** A fleet's name is unique, a
   box's state is one of the
@@ -2317,21 +2320,21 @@ data is not a pile of JSON any more:
 - **A write is a transaction.** A box and the event that says it was
   created go in together, or not at all.
 - **Two processes write at once without a lock file of our own.** The
-  platform and the gateway have the same file open; SQLite's own locking
-  is what keeps them apart. The platform writes the boxes, the fleets and
-  the machines; the gateway writes the connections; neither rolls the
+  platform and the gateway share the same database; the server's
+  transactions keep them apart. The platform writes the boxes, the fleets
+  and the machines; the gateway writes the connections; neither rolls the
   other back.
 
 A **fleet** is a pool of machines and its members are the **nodes**; a
 **box** is a workload that runs on one of those nodes, so its record says
-which node it landed on. The operator edits the database by hand —
-`sqlite3 ~/.config/tnt/state.db` — and the change takes effect at once:
-the platform reads the database fresh before every operation.
+which node it landed on. The operator edits the database by hand with any
+MySQL client — and the change takes effect at once: the platform reads the
+database fresh before every operation.
 
-`pki/` is the platform's certificate authority. It lives next to the
-database so the platform and the gateway — two processes serving the same
-data — use the same root: the platform signs client certificates with it,
-and the gateway checks them against it.
+`pki/` is the platform's certificate authority. It lives in the local
+config directory so the platform and the gateway — two processes serving
+the same data — use the same root: the platform signs client certificates
+with it, and the gateway checks them against it.
 
 The database's `certificates` table is the other half: every certificate
 the platform signs, by serial number, with a `revoked_at` when it stops
@@ -2343,6 +2346,10 @@ Deleting `pki/` is the blunt way to invalidate every certificate at once —
 every chain breaks, including the gateway's own.
 
 ## Running the tests
+
+The tests need a MySQL/TiDB server. They use `TNT_TEST_STATE_DSN` (default
+`root@tcp(127.0.0.1:4000)/`) and give every test process its own database
+named `tnt_test_<pid>`:
 
 ```bash
 cd tnt
@@ -2388,7 +2395,7 @@ It is slow, so `go test -short` skips it.
 `e2e_scenarios_test.go` walks the scenarios of the feature files with the
 same real pieces: the binary is a process, the platform is a process, the
 gateway is a process, the machine is a process, and the data is a real
-SQLite file that two of them have open at the same time.
+MySQL/TiDB database that two of them have open at the same time.
 
 The journeys are named after the features they come from — the identity
 (`project.feature`), the fleets and the boxes (`fleet.feature`,
@@ -2463,7 +2470,7 @@ tnt/
 ├── openapi_test.go          The spec against the server, both ways
 └── internal/
     ├── api/                 Platform API client (HTTP)
-    ├── blockstore/          Block metadata (SQLite behind Metadata) + S3 signing/object client
+    ├── blockstore/          Block metadata (MySQL/TiDB behind Metadata) + S3 signing/object client
     ├── blockwriter/         Block writer: sparse layer, checkpoints, Linux NBD mount
     ├── cli/                 Command dispatch, project, box, block, fleet, server, gateway, service
     ├── project/             Local projects: the config file and the keys
@@ -2476,7 +2483,7 @@ tnt/
     ├── pki/                 The certificate authority: client and server certificates
     ├── platform/            The platform: API server + gateway
     ├── service/             Long-running daemons: unit files, pid files, logs
-    └── store/               The platform's storage (SQLite database and migrations, including block metadata)
+    └── store/               The platform's storage (MySQL/TiDB and migrations, including block metadata)
 ```
 
 ### How the feature files are split
@@ -2536,7 +2543,7 @@ harmless — rename the function after pasting.)
 | `golang.org/x/crypto` | the SSH protocol, client side: `tnt box ssh` |
 | `golang.org/x/term` | the local terminal: is there one, and how big is it |
 | `golang.org/x/sys` | the system calls behind the terminal and service code |
-| `modernc.org/sqlite` | the platform's database — the pure Go SQLite, so no cgo |
+| `github.com/go-sql-driver/mysql` | the platform's database — pure Go, so no cgo |
 
 All of them are pure Go: no cgo, so the binary still cross-compiles like a Go
 binary does.

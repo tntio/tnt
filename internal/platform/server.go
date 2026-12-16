@@ -5,11 +5,9 @@
 // server that speaks the same API, so the CLI can be exercised over real
 // HTTP instead of against a hand-written fake.
 //
-// The data lives in one database, which the server owns:
-//
-//	~/.config/tnt/state.db
-//
-// The client never opens that file. It talks to this server over HTTP.
+// The data lives in a MySQL-compatible database (TiDB) named by the
+// server's --state DSN. The client never opens that database. It talks to
+// this server over HTTP.
 //
 // The endpoints are:
 //
@@ -50,7 +48,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,7 +57,6 @@ import (
 	"gitea.com/tnthub/tnt/internal/blockstore"
 	"gitea.com/tnthub/tnt/internal/node"
 	"gitea.com/tnthub/tnt/internal/pki"
-	"gitea.com/tnthub/tnt/internal/project"
 	"gitea.com/tnthub/tnt/internal/store"
 )
 
@@ -80,13 +76,6 @@ const (
 	defaultEventLimit = 10
 	maxEventLimit     = 100
 )
-
-// DefaultStatePath returns the path of the platform's database.
-//
-// It sits next to the project config, so the two live together.
-func DefaultStatePath() string {
-	return filepath.Join(filepath.Dir(project.DefaultConfigPath()), "state.db")
-}
 
 // Server serves the platform API over HTTP.
 type Server struct {
@@ -114,8 +103,8 @@ type Server struct {
 	// have room.
 	reconciler *Reconciler
 
-	// blocks is the block metadata store in the same SQLite database.
-	blocks *blockstore.SQLite
+	// blocks is the block metadata store in the same database.
+	blocks *blockstore.MySQL
 	// objects is the object store the platform signs URLs for; nil when
 	// no repository is configured.
 	objects    blockstore.ObjectStore
@@ -143,7 +132,7 @@ func (s *Server) SetGatewayAddr(addr string) {
 // NewServer returns a server backed by a local store.
 func NewServer(store *store.Store) *Server {
 	s := &Server{store: store}
-	blocks, err := blockstore.Open(store.Path())
+	blocks, err := blockstore.Open(store.DSN())
 	if err == nil {
 		s.blocks = blocks
 	}
@@ -174,7 +163,7 @@ func (s *Server) pki() (*pki.Authority, error) {
 	if s.authority != nil {
 		return s.authority, nil
 	}
-	authority, err := pki.Load(pki.DirForState(s.store.Path()))
+	authority, err := pki.Load(pki.DefaultDir())
 	if err != nil {
 		return nil, err
 	}
@@ -182,13 +171,13 @@ func (s *Server) pki() (*pki.Authority, error) {
 	return authority, nil
 }
 
-// NewLocalServer returns a server backed by the database at path.
+// NewLocalServer returns a server backed by the database named by dsn.
 //
 // It reads TNT_BLOCK_REPOSITORY from the environment so `tnt server` and
 // tests can configure the block repository the same way. The CLI client
 // never calls this: it always talks to a platform server over HTTP.
-func NewLocalServer(statePath string) *Server {
-	s := NewServer(store.NewStore(statePath))
+func NewLocalServer(dsn string) *Server {
+	s := NewServer(store.NewStore(dsn))
 	// The server is the only component with the object-store address:
 	// TNT_BLOCK_REPOSITORY supplies it, and tnt server's flag overrides.
 	if repo := strings.TrimSpace(os.Getenv("TNT_BLOCK_REPOSITORY")); repo != "" {
@@ -868,6 +857,9 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 		writeFault(r, w, err)
 		return
 	}
+	if stored, found := s.store.BoxByID(box.ID); found && stored.Node != "" {
+		s.hub.MarkPending(stored.Node, box.ID)
+	}
 
 	if forkFrom != "" {
 		forked, err := s.blocks.Fork(r.Context(), project.ID, forkFrom, body.Name)
@@ -1037,6 +1029,9 @@ func (s *Server) startBox(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	if left != "" {
 		s.hub.Release(left, placed.ID, placed.Name)
+	}
+	if placed.Node != "" {
+		s.hub.MarkPending(placed.Node, placed.ID)
 	}
 
 	var startBlock *node.BlockStart
