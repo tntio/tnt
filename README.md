@@ -251,7 +251,7 @@ The endpoints it serves:
 | `PATCH` | `/api/v1/fleets/<id>` | Change its properties (today: `public`) |
 | `DELETE` | `/api/v1/fleets/<id>` | Delete a fleet |
 | `GET` | `/api/v1/fleets/<id>/members` | The accounts on its member list |
-| `POST` | `/api/v1/fleets/<id>/members` | Put an account on the list (empty = you) |
+| `POST` | `/api/v1/fleets/<id>/members` | Put a project on the list (empty = you) |
 | `DELETE` | `/api/v1/fleets/<id>/members/<id>` | Take an account off the list |
 | `GET` | `/api/v1/fleets/<id>/nodes` | The machines serving the fleet |
 | `POST` | `/api/v1/fleets/<id>/nodes` | Register this machine as a node |
@@ -806,10 +806,11 @@ other projects put there: those stay theirs, and nobody else may see or
 delete them.
 
 `tnt fleet join <name>` is the self-service half of the member list: it
-POSTs to `/fleets/{id}/members` with the caller's own project. With an
-account id in the body it adds somebody else. The list is a collection —
-there is no `/join` verb — and it is managed by the system project, which is
-what may run the fleet commands at all.
+POSTs to `/fleets/{id}/members` with the caller's own project. With a
+project id in the body it adds somebody else — `--project <project-id>` on
+the command line does the same, and may name any project. The list is a
+collection — there is no `/join` verb — and it is managed by the system
+project, which is what may run the fleet commands at all.
 
 `public` is a property of the fleet itself, not a membership: it is
 changed with `PATCH /fleets/{id}` and the fleet keeps its member list
@@ -1089,15 +1090,17 @@ copied here, so renaming a box does not leave a stale name behind.
 ### Joining
 
 `tnt fleet join <name>` puts **your** project on the fleet's member list:
-`POST /fleets/{id}/members` with an empty project. The system project may
+`POST /fleets/{id}/members` with an empty `project`. The system project may
 join any fleet — there is no ownership to get in the way — and it has to
 join one to put its own boxes there. Joining a fleet you already joined
 succeeds and changes nothing.
 
-To add somebody else, name their project id in the body:
+To add somebody else, name their project id in the body — or pass
+`--project <project-id>` on the command line, which may name any project,
+including one belonging to somebody else:
 
 ```
-POST /api/v1/fleets/flt_25671f528c0a/members   {"account": "prj_6f54e07c"}
+POST /api/v1/fleets/flt_25671f528c0a/members   {"project": "prj_6f54e07c"}
 DELETE /api/v1/fleets/flt_25671f528c0a/members/prj_6f54e07c
 ```
 

@@ -2554,9 +2554,24 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 			// The member list holds project ids, and the name is how a
 			// scenario names a project. Members are managed by an
-			// system project, which is the move being made here.
-			if err := addMember(st, project, name); err != nil {
+			// system project, which is the move being made here: run
+			// the real command with the target project id.
+			db, err := platformDB(st.statePath)
+			if err != nil {
 				return ctx, err
+			}
+			id, err := projectID(db, project)
+			db.Close()
+			if err != nil {
+				return ctx, err
+			}
+			if id == "" {
+				return ctx, fmt.Errorf("the database has no project named %q", project)
+			}
+			code := runCLI(ctx, st, "tnt fleet join "+name+" --project "+id, apiURL, gw, gwTLS)
+			if code != 0 {
+				return ctx, fmt.Errorf("tnt fleet join %s --project %s failed with exit code %d\nstdout:\n%s\nstderr:\n%s",
+					name, id, code, st.out(), st.errOut())
 			}
 			return ctx, nil
 		})

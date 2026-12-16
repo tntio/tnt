@@ -147,7 +147,12 @@ type globals struct {
 	project string
 	// projectSet records whether --project was given.
 	projectSet bool
-	output     string
+	// fleetJoinProject is the project `tnt fleet join --project` adds to
+	// a fleet's member list. It is an id, not a local project name: the
+	// project may belong to somebody else.
+	fleetJoinProject    string
+	fleetJoinProjectSet bool
+	output              string
 
 	// addr is the listen address for `tnt server`.
 	addr string
@@ -508,6 +513,17 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 		default:
 			g.unknown = append(g.unknown, arg)
 		}
+	}
+
+	// On `tnt fleet join`, --project names the project to add rather than
+	// the local credential speaking. The caller is still the current
+	// project (or TNT_PROJECT), so moving the value keeps the system
+	// project authenticated while the target can be any project id.
+	if len(g.rest) >= 2 && g.rest[0] == "fleet" && g.rest[1] == "join" && g.projectSet {
+		g.fleetJoinProject = g.project
+		g.fleetJoinProjectSet = true
+		g.project = env.Project
+		g.projectSet = false
 	}
 
 	return g, nil
