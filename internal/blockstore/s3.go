@@ -39,7 +39,7 @@ type ObjectStore interface {
 	Get(ctx context.Context, key string) ([]byte, error)
 	Put(ctx context.Context, key string, data []byte) error
 	Delete(ctx context.Context, key string) error
-	List(ctx context.Context, prefix string) ([]string, error)
+	Walk(ctx context.Context, prefix string, fn func(keys []string) error) error
 }
 
 // S3 is a path-style S3 / MinIO / versitygw object store.
@@ -467,10 +467,10 @@ func (s *S3) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
-// List lists object keys under a prefix, following continuation tokens so a
-// bucket with more than one ListObjects page is never silently truncated.
-func (s *S3) List(ctx context.Context, prefix string) ([]string, error) {
-	keys := []string{}
+// Walk lists object keys under a prefix one ListObjects page at a time and
+// hands each page to fn. The page slice is reused only for the callback; the
+// caller must not retain it after fn returns.
+func (s *S3) Walk(ctx context.Context, prefix string, fn func(keys []string) error) error {
 	token := ""
 	for {
 		q := url.Values{}
@@ -483,12 +483,12 @@ func (s *S3) List(ctx context.Context, prefix string) ([]string, error) {
 		}
 		resp, err := s.request(ctx, http.MethodGet, "", q, nil, nil)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 			resp.Body.Close()
-			return nil, s3Error(resp, body)
+			return s3Error(resp, body)
 		}
 		var out struct {
 			Contents []struct {
@@ -500,16 +500,22 @@ func (s *S3) List(ctx context.Context, prefix string) ([]string, error) {
 		err = xml.NewDecoder(resp.Body).Decode(&out)
 		resp.Body.Close()
 		if err != nil {
-			return nil, err
+			return err
 		}
-		for _, c := range out.Contents {
-			keys = append(keys, c.Key)
+		if len(out.Contents) > 0 {
+			keys := make([]string, len(out.Contents))
+			for i, c := range out.Contents {
+				keys[i] = c.Key
+			}
+			if err := fn(keys); err != nil {
+				return err
+			}
 		}
 		if !out.IsTruncated {
-			return keys, nil
+			return nil
 		}
 		if out.NextContinuationToken == "" || out.NextContinuationToken == token {
-			return nil, fmt.Errorf("object store returned a truncated listing without a next continuation token")
+			return fmt.Errorf("object store returned a truncated listing without a next continuation token")
 		}
 		token = out.NextContinuationToken
 	}

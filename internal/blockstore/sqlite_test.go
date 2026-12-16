@@ -187,10 +187,7 @@ func TestStageAndCommitExtendsPublishedHead(t *testing.T) {
 	if len(opened.Objects) != 2 {
 		t.Fatalf("second head objects = %+v, want both packs", opened.Objects)
 	}
-	live, err := bs.LiveObjectKeys(ctx)
-	if err != nil {
-		t.Fatalf("live keys: %v", err)
-	}
+	live := walkLiveObjectKeys(t, bs)
 	for _, key := range []string{p1key, p2key, m2} {
 		if !live[key] {
 			t.Fatalf("live keys miss %s: %v", key, live)
@@ -445,10 +442,7 @@ func TestReaderPinKeepsManifestAndObjectsAlive(t *testing.T) {
 	if _, err := bs.Commit(ctx, b.ID, writer, ticket, m1, m2, int64(len(raw2)), raw2, staged); err != nil {
 		t.Fatalf("commit m2: %v", err)
 	}
-	live, err := bs.LiveObjectKeys(ctx)
-	if err != nil {
-		t.Fatalf("LiveObjectKeys: %v", err)
-	}
+	live := walkLiveObjectKeys(t, bs)
 	if !live[m1] || !live[p1] || !live[m2] || !live[p2] {
 		t.Fatalf("live keys with reader = %v", live)
 	}
@@ -462,7 +456,7 @@ func TestReaderPinKeepsManifestAndObjectsAlive(t *testing.T) {
 	if err := bs.ReleaseReader(ctx, b.ID, reader.ID); err != nil {
 		t.Fatalf("release reader: %v", err)
 	}
-	live, _ = bs.LiveObjectKeys(ctx)
+	live = walkLiveObjectKeys(t, bs)
 	if live[m1] || live[p1] {
 		t.Fatalf("old head still live after release: %v", live)
 	}

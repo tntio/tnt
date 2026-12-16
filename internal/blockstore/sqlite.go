@@ -1332,65 +1332,98 @@ func (s *SQLite) SweepExpired(ctx context.Context, now time.Time) (int, error) {
 	return len(list), nil
 }
 
-func (s *SQLite) LiveObjectKeys(ctx context.Context) (map[string]bool, error) {
-	keys := map[string]bool{}
-	rows, err := s.db.QueryContext(ctx, `SELECT head_manifest_key FROM blocks WHERE head_manifest_key != ''
-		UNION SELECT head_manifest_key FROM block_readers WHERE head_manifest_key != ''`)
-	if err != nil {
-		return nil, err
+// WalkLiveObjectKeys visits every object key referenced by a published block,
+// a reader pin, or a staged upload. Manifest keys are read in bounded batches
+// so the caller can build a memory-bounded membership filter.
+func (s *SQLite) WalkLiveObjectKeys(ctx context.Context, visit func(key string) error) error {
+	const manifestBatch = 256
+	last := ""
+	for {
+		rows, err := s.db.QueryContext(ctx, `SELECT head_manifest_key FROM blocks
+			WHERE head_manifest_key != '' AND head_manifest_key > ?
+			UNION
+			SELECT head_manifest_key FROM block_readers
+			WHERE head_manifest_key != '' AND head_manifest_key > ?
+			ORDER BY 1 LIMIT ?`, last, last, manifestBatch)
+		if err != nil {
+			return err
+		}
+		batch := make([]string, 0, manifestBatch)
+		for rows.Next() {
+			var k string
+			if err := rows.Scan(&k); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, k)
+		}
+		rowsErr := rows.Err()
+		closeErr := rows.Close()
+		if rowsErr != nil {
+			return rowsErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if len(batch) == 0 {
+			break
+		}
+		if s.manifests == nil {
+			return fmt.Errorf("block repository is not configured")
+		}
+		for _, manifestKey := range batch {
+			if err := visit(manifestKey); err != nil {
+				return err
+			}
+			raw, err := s.manifests.Get(ctx, manifestKey)
+			if err != nil {
+				return fmt.Errorf("read live manifest %s: %w", manifestKey, err)
+			}
+			m, err := blockmanifest.Decode(raw)
+			if err != nil {
+				return fmt.Errorf("parse live manifest %s: %w", manifestKey, err)
+			}
+			seen := make(map[string]struct{})
+			for _, e := range m.Extents {
+				if e.Zero || e.Pack == "" {
+					continue
+				}
+				if _, ok := seen[e.Pack]; ok {
+					continue
+				}
+				seen[e.Pack] = struct{}{}
+				if err := visit(e.Pack); err != nil {
+					return err
+				}
+			}
+		}
+		last = batch[len(batch)-1]
+		if len(batch) < manifestBatch {
+			break
+		}
 	}
-	manifests := []string{}
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT object_key FROM block_staged`)
+	if err != nil {
+		return err
+	}
 	for rows.Next() {
 		var k string
 		if err := rows.Scan(&k); err != nil {
 			rows.Close()
-			return nil, err
+			return err
 		}
-		if !keys[k] {
-			manifests = append(manifests, k)
-		}
-		keys[k] = true
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if s.manifests == nil && len(manifests) > 0 {
-		return nil, fmt.Errorf("block repository is not configured")
-	}
-	for _, manifestKey := range manifests {
-		raw, err := s.manifests.Get(ctx, manifestKey)
-		if err != nil {
-			return nil, fmt.Errorf("read live manifest %s: %w", manifestKey, err)
-		}
-		m, err := blockmanifest.Decode(raw)
-		if err != nil {
-			return nil, fmt.Errorf("parse live manifest %s: %w", manifestKey, err)
-		}
-		for _, e := range m.Extents {
-			if !e.Zero && e.Pack != "" {
-				keys[e.Pack] = true
-			}
+		if err := visit(k); err != nil {
+			rows.Close()
+			return err
 		}
 	}
-	r2, err := s.db.QueryContext(ctx, `SELECT DISTINCT object_key FROM block_staged`)
-	if err != nil {
-		return nil, err
+	rowsErr := rows.Err()
+	closeErr := rows.Close()
+	if rowsErr != nil {
+		return rowsErr
 	}
-	defer r2.Close()
-	for r2.Next() {
-		var k string
-		if err := r2.Scan(&k); err != nil {
-			return nil, err
-		}
-		keys[k] = true
-	}
-	return keys, r2.Err()
+	return closeErr
 }
-
 func (s *SQLite) AllBlocks(ctx context.Context) ([]Block, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+blockColumns+blockFrom+` ORDER BY bl.id`)
 	if err != nil {

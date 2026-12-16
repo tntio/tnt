@@ -1157,25 +1157,30 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 	if s.objects == nil {
 		return
 	}
-	var present map[string]bool
 	if s.blockGCListedAt.IsZero() || now.Sub(s.blockGCListedAt) >= blockGCListInterval {
-		live, liveErr := s.blocks.LiveObjectKeys(ctx)
+		live, liveErr := s.buildLiveKeyFilter(ctx)
 		if liveErr != nil {
 			s.hub.logf("could not collect live block objects: %v", liveErr)
 			return
 		}
-		if keys, err := s.objects.List(ctx, blockPrefix); err != nil {
-			s.hub.logf("could not list block objects: %v", err)
-		} else {
-			present = make(map[string]bool, len(keys))
+		err := s.objects.Walk(ctx, blockPrefix, func(keys []string) error {
+			liveKeys := make([]string, 0, len(keys))
+			garbageKeys := make([]string, 0, len(keys))
 			for _, key := range keys {
-				present[key] = true
+				if live.Test(key) {
+					liveKeys = append(liveKeys, key)
+				} else {
+					garbageKeys = append(garbageKeys, key)
+				}
 			}
-			if err := s.blocks.RecordGCScan(ctx, present, live, now); err != nil {
-				s.hub.logf("could not record block GC scan: %v", err)
-			} else {
-				s.blockGCListedAt = now
-			}
+			return s.blocks.RecordGCBatch(ctx, liveKeys, garbageKeys, now)
+		})
+		if err != nil {
+			s.hub.logf("could not scan block objects: %v", err)
+		} else if err := s.blocks.FinishGCScan(ctx, now); err != nil {
+			s.hub.logf("could not finish block GC scan: %v", err)
+		} else {
+			s.blockGCListedAt = now
 		}
 	}
 	due, err := s.blocks.ClaimGCDue(ctx, now.Add(-blockObjectGrace), now, blockGCDeleteLimit)
@@ -1195,7 +1200,6 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 			if err := s.blocks.FinishGCDelete(ctx, o.Key, true, now); err != nil {
 				s.hub.logf("could not settle block object %s: %v", o.Key, err)
 			}
-			delete(present, o.Key)
 		}
 	}
 }
