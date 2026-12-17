@@ -396,6 +396,21 @@ paths:
                     sandboxes of the same project may carry the same name,
                     and the id is what tells them apart.
                   example: web
+                block:
+                  type: string
+                  description: |
+                    A block owned by the project to bind directly as the
+                    sandbox's root filesystem. Cannot be combined with
+                    `from`.
+                  example: blk_...
+                from:
+                  type: string
+                  description: |
+                    A block to fork as the sandbox's root filesystem. The
+                    source may be the project's own block or a public one.
+                    The fork inherits the source's filesystem, size and
+                    published head. Cannot be combined with `block`.
+                  example: blk_...
             example:
               name: web
       responses:

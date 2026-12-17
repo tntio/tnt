@@ -496,6 +496,19 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 
 	name := args[0]
 
+	if g.blockSet && g.fromSet {
+		fmt.Fprintln(env.Stderr, "tnt box create: --block and --from cannot be used together")
+		return ExitUsage
+	}
+	if g.blockSet && strings.TrimSpace(g.block) == "" {
+		fmt.Fprintln(env.Stderr, "tnt box create: --block needs a block name")
+		return ExitUsage
+	}
+	if g.fromSet && strings.TrimSpace(g.from) == "" {
+		fmt.Fprintln(env.Stderr, "tnt box create: --from needs a block name")
+		return ExitUsage
+	}
+
 	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box create: %v\n", err)
@@ -505,10 +518,6 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 
 	blockID := ""
 	if g.blockSet {
-		if strings.TrimSpace(g.block) == "" {
-			fmt.Fprintln(env.Stderr, "tnt box create: --block needs a block name")
-			return ExitUsage
-		}
 		block, err := resolveBlock(ctx, conn.client, g.block)
 		if err != nil {
 			reportAPIError(env, "tnt box create", err)
@@ -516,7 +525,21 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 		}
 		blockID = block.ID
 	}
-	box, err := conn.client.CreateBoxWithBlock(ctx, name, blockID)
+	fromID := ""
+	if g.fromSet {
+		parent, err := resolveBlock(ctx, conn.client, g.from)
+		if err != nil {
+			reportAPIError(env, "tnt box create", err)
+			return ExitError
+		}
+		fromID = parent.ID
+	}
+	var box *api.Box
+	if g.fromSet {
+		box, err = conn.client.CreateBoxFromBlock(ctx, name, fromID)
+	} else {
+		box, err = conn.client.CreateBoxWithBlock(ctx, name, blockID)
+	}
 	if err != nil {
 		reportAPIError(env, "tnt box create", err)
 		return ExitError

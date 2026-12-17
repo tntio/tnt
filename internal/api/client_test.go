@@ -224,6 +224,33 @@ func TestCreateBox(t *testing.T) {
 	}
 }
 
+func TestCreateBoxFromBlock(t *testing.T) {
+	var gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf := make([]byte, r.ContentLength)
+		r.Body.Read(buf)
+		gotBody = string(buf)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"box_1","name":"web","state":"waiting_capacity"}`))
+	}))
+	defer srv.Close()
+
+	c := signedClient(srv.URL)
+	box, err := c.CreateBoxFromBlock(context.Background(), "web", "blk_abc")
+	if err != nil {
+		t.Fatalf("CreateBoxFromBlock failed: %v", err)
+	}
+	if !strings.Contains(gotBody, `"name":"web"`) || !strings.Contains(gotBody, `"from":"blk_abc"`) {
+		t.Errorf("body = %q, want name and from", gotBody)
+	}
+	if strings.Contains(gotBody, `"block"`) {
+		t.Errorf("body = %q, must not carry block", gotBody)
+	}
+	if box.ID != "box_1" || box.Name != "web" {
+		t.Errorf("box = %+v, want id=box_1 name=web", box)
+	}
+}
+
 func TestListBoxes(t *testing.T) {
 	var gotMethod, gotPath, gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

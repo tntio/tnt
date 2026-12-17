@@ -424,6 +424,76 @@
     并且 输出应该包含 Box: web
     并且 输出应该包含 Parent: blk_
 
+  场景: 用 --from 从公开块 fork 根块创建沙箱
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 系统 project 发布了公开块 ubuntu
+    当 我清空输出
+    并且 我执行 "tnt box create web --from ubuntu"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
+    并且 输出应该包含 state=running
+    当 我清空输出
+    并且 我执行 "tnt block show web"
+    那么 退出码应该是 0
+    并且 输出应该包含 State: attached
+    并且 输出应该包含 Box: web
+    并且 输出应该包含 Parent: blk_
+    当 我清空输出
+    并且 我执行 "tnt block show ubuntu"
+    那么 退出码应该是 0
+    并且 输出应该包含 State: detached
+    并且 输出不应该包含 Box:
+
+  场景: 用 --from 从自己的块 fork 根块
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 我执行 "tnt block create data --fs xfs"
+    当 我清空输出
+    并且 我执行 "tnt box create web --from data"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
+    当 我清空输出
+    并且 我执行 "tnt block show web"
+    那么 退出码应该是 0
+    并且 输出应该包含 State: attached
+    并且 输出应该包含 Box: web
+    并且 输出应该包含 FS: xfs
+    并且 输出应该包含 Parent: blk_
+    当 我清空输出
+    并且 我执行 "tnt block show data"
+    那么 退出码应该是 0
+    并且 输出应该包含 State: detached
+    并且 输出不应该包含 Box:
+
+  场景: --from 和 --block 不能同时使用
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 系统 project 发布了公开块 ubuntu
+    当 我执行 "tnt box create web --block ubuntu --from ubuntu"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 cannot be used together
+    并且 沙箱 web 不存在
+
+  场景: --from 指到不存在的块就建不了沙箱
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    当 我执行 "tnt box create web --from ghost"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 no block matches
+    并且 沙箱 web 不存在
+
+  场景: 别的 project 的私有块不能用 --from
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 我有另一个 project
+    并且 我用另一个 project 执行 "tnt block create theirs"
+    当 我清空输出
+    并且 我执行 "tnt box create web --from theirs"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 no block matches
+    并且 沙箱 web 不存在
+
   场景: 一个块不能绑定给两个沙箱
     假如 我有一个 project
     并且 我有权限使用机群 pool

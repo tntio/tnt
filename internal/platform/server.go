@@ -786,6 +786,7 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 		Name  string `json:"name"`
 		Fleet string `json:"fleet"`
 		Block string `json:"block"`
+		From  string `json:"from"`
 	}
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -802,6 +803,12 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 		writeError(r, w, http.StatusBadRequest, "bad_request", "the box name is required")
 		return
 	}
+	blockID := strings.TrimSpace(body.Block)
+	fromID := strings.TrimSpace(body.From)
+	if blockID != "" && fromID != "" {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "--block and --from cannot be used together")
+		return
+	}
 
 	// Resolve the root block before making the box: a request that names
 	// a block that cannot be bound leaves no box behind.
@@ -812,8 +819,9 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 			"the block metadata is not available")
 		return
 	}
-	if strings.TrimSpace(body.Block) != "" {
-		b, err := s.blocks.Get(r.Context(), strings.TrimSpace(body.Block))
+	switch {
+	case blockID != "":
+		b, err := s.blocks.Get(r.Context(), blockID)
 		if err != nil {
 			writeFault(r, w, err)
 			return
@@ -837,7 +845,18 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rootBlock = b
-	} else {
+	case fromID != "":
+		b, err := s.blocks.Get(r.Context(), fromID)
+		if err != nil {
+			writeFault(r, w, err)
+			return
+		}
+		if b.ProjectID != project.ID && !b.Public {
+			writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("no block matches %q", body.From))
+			return
+		}
+		forkFrom = b.ID
+	default:
 		parents, err := s.blocks.PublicByName(r.Context(), "rootfs")
 		if err != nil {
 			writeFault(r, w, err)

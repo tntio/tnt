@@ -180,9 +180,21 @@ func (c *Client) CreateBox(ctx context.Context, name string) (*Box, error) {
 
 // CreateBoxWithBlock creates a sandbox bound to a root block.
 func (c *Client) CreateBoxWithBlock(ctx context.Context, name, block string) (*Box, error) {
+	return c.createBox(ctx, name, block, "")
+}
+
+// CreateBoxFromBlock creates a sandbox whose root block is forked from from.
+func (c *Client) CreateBoxFromBlock(ctx context.Context, name, from string) (*Box, error) {
+	return c.createBox(ctx, name, "", from)
+}
+
+func (c *Client) createBox(ctx context.Context, name, block, from string) (*Box, error) {
 	req := map[string]string{"name": name}
 	if block != "" {
 		req["block"] = block
+	}
+	if from != "" {
+		req["from"] = from
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
