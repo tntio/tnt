@@ -170,12 +170,14 @@ func decodeBoxes(raw json.RawMessage) ([]Box, error) {
 	return []Box{}, nil
 }
 
-// CreateBox creates a sandbox.
-//
-// The request names the box and nothing else: the platform picks the
-// fleet, so the client never says which one.
+// DefaultBoxFrom is the block a new sandbox forks its root block from
+// when the caller names neither a block nor a from block.
+const DefaultBoxFrom = "rootfs"
+
+// CreateBox creates a sandbox. The platform picks the fleet, and the root
+// block is forked from the default source (rootfs).
 func (c *Client) CreateBox(ctx context.Context, name string) (*Box, error) {
-	return c.CreateBoxWithBlock(ctx, name, "")
+	return c.CreateBoxFromBlock(ctx, name, DefaultBoxFrom)
 }
 
 // CreateBoxWithBlock creates a sandbox bound to a root block.
@@ -183,13 +185,23 @@ func (c *Client) CreateBoxWithBlock(ctx context.Context, name, block string) (*B
 	return c.createBox(ctx, name, block, "")
 }
 
-// CreateBoxFromBlock creates a sandbox whose root block is forked from from.
+// CreateBoxFromBlock creates a sandbox whose root block is forked from
+// from. An empty from means the default source (rootfs).
 func (c *Client) CreateBoxFromBlock(ctx context.Context, name, from string) (*Box, error) {
+	if from == "" {
+		from = DefaultBoxFrom
+	}
 	return c.createBox(ctx, name, "", from)
 }
 
 func (c *Client) createBox(ctx context.Context, name, block, from string) (*Box, error) {
 	req := map[string]string{"name": name}
+	if block != "" && from != "" {
+		return nil, fmt.Errorf("create box: block and from cannot be used together")
+	}
+	if block == "" && from == "" {
+		from = DefaultBoxFrom
+	}
 	if block != "" {
 		req["block"] = block
 	}

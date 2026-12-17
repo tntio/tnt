@@ -221,9 +221,9 @@ be a domain name. The id is what tells two boxes apart.
 --block names your own block that becomes the box's root filesystem
 directly. --from names a block to fork: a new block named after the box is
 forked from it and becomes the root filesystem; the source may be your own
-block or a public one. --block and --from cannot be used together. Without
-either, the platform forks the public block named rootfs into a new block
-named after the box.
+block or a public one. --from defaults to rootfs, so without either flag the
+CLI forks the public block named rootfs into a new block named after the box.
+--block and --from cannot be used together.
 
 The platform picks the fleet and the machine: the newest fleet the account
 may use, and the least loaded machine in it that still has room. A new box

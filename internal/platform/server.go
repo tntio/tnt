@@ -767,6 +767,46 @@ func (s *Server) listBoxes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"boxes": boxes})
 }
 
+// visibleForkBlock resolves a fork source by block id or by the name of
+// a block the project may see (its own or a public one).
+func (s *Server) visibleForkBlock(ctx context.Context, projectID, identity string) (blockstore.Block, error) {
+	b, err := s.blocks.Get(ctx, identity)
+	if err == nil {
+		if b.ProjectID != projectID && !b.Public {
+			return blockstore.Block{}, api.NewFault(404, api.CodeBlockNotFound,
+				"no block matches %q", identity)
+		}
+		return b, nil
+	}
+	if f, ok := api.AsFault(err); !ok || f.Status != 404 {
+		return blockstore.Block{}, err
+	}
+	blocks, err := s.blocks.ListVisible(ctx, projectID)
+	if err != nil {
+		return blockstore.Block{}, err
+	}
+	candidates := make([]api.Identity, 0, len(blocks))
+	for _, blk := range blocks {
+		candidates = append(candidates, api.Identity{ID: blk.ID, Name: blk.Name})
+	}
+	found, err := api.Resolve(identity, candidates)
+	if err != nil {
+		if api.Ambiguous(err) {
+			return blockstore.Block{}, api.NewFault(409, api.CodeBlockConflict,
+				"block name %q is ambiguous — use a block id", identity)
+		}
+		return blockstore.Block{}, api.NewFault(404, api.CodeBlockNotFound,
+			"no block matches %q", identity)
+	}
+	for _, blk := range blocks {
+		if blk.ID == found.ID {
+			return blk, nil
+		}
+	}
+	return blockstore.Block{}, api.NewFault(404, api.CodeBlockNotFound,
+		"no block matches %q", identity)
+}
+
 // createBox creates a box owned by the project.
 //
 // The request names the box and nothing else: the platform picks the
@@ -809,6 +849,10 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 		writeError(r, w, http.StatusBadRequest, "bad_request", "--block and --from cannot be used together")
 		return
 	}
+	if blockID == "" && fromID == "" {
+		writeError(r, w, http.StatusBadRequest, "bad_request", "one of block or from is required")
+		return
+	}
 
 	// Resolve the root block before making the box: a request that names
 	// a block that cannot be bound leaves no box behind.
@@ -846,28 +890,12 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 		}
 		rootBlock = b
 	case fromID != "":
-		b, err := s.blocks.Get(r.Context(), fromID)
+		b, err := s.visibleForkBlock(r.Context(), project.ID, fromID)
 		if err != nil {
 			writeFault(r, w, err)
-			return
-		}
-		if b.ProjectID != project.ID && !b.Public {
-			writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("no block matches %q", body.From))
 			return
 		}
 		forkFrom = b.ID
-	default:
-		parents, err := s.blocks.PublicByName(r.Context(), "rootfs")
-		if err != nil {
-			writeFault(r, w, err)
-			return
-		}
-		if len(parents) == 0 {
-			writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound,
-				"there is no public block named rootfs — publish one with `tnt block public`")
-			return
-		}
-		forkFrom = parents[0].ID
 	}
 
 	backend := store.NewBackend(s.store, project.ID)

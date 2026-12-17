@@ -355,9 +355,8 @@ tnt project delete <name>          Delete a project from the platform.
 tnt box create <box> [--block <b> | --from <b>]
                                     Create a sandbox (the platform picks the fleet).
                                     --block binds your block; --from forks
-                                    the named block and binds the fork.
-                                    Without either the platform forks the
-                                    public rootfs block for it.
+                                    the named block (default: rootfs) and
+                                    binds the fork.
 tnt box list                       List the sandboxes you own.
 tnt box delete <box>               Delete a sandbox.
 tnt box start <box>                Start a sandbox by hand.
@@ -570,8 +569,9 @@ block has one writer at a time.
 **Bindings and mounts are separate.** `tnt box create web --block root` binds
 `root` to the box directly; `tnt box create web --from root` forks `root`
 into a new block named `web` and binds the fork (the source may be your own
-block or a public one). Without either, the platform forks the system
-project's public `rootfs` block under the box's name and binds that. The block is
+block or a public one). `--from` defaults to `rootfs`, so `tnt box create
+web` forks the public `rootfs` block under the box's name and binds that.
+`--block` and `--from` are mutually exclusive. The block is
 mounted when the box starts, so a block already mounted locally can still be
 bound — the box then fails to start with `is attached` until the local mount
 is gone. When a box sleeps its writer lease is released and the block returns

@@ -216,8 +216,8 @@ func TestCreateBox(t *testing.T) {
 	if !strings.HasPrefix(gotAuth, sign.Scheme+" ") {
 		t.Errorf("Authorization = %q, want a signature", gotAuth)
 	}
-	if !strings.Contains(gotBody, `"name":"web"`) {
-		t.Errorf("body = %q, want it to carry the name", gotBody)
+	if !strings.Contains(gotBody, `"name":"web"`) || !strings.Contains(gotBody, `"from":"rootfs"`) {
+		t.Errorf("body = %q, want it to carry the name and the default from=rootfs", gotBody)
 	}
 	if box.ID != "box_1" || box.Name != "web" || box.State != "suspend" {
 		t.Errorf("box = %+v, want id=box_1 name=web state=suspend", box)

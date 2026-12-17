@@ -151,6 +151,22 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The block list is what a client resolves the default --from rootfs
+	// against. Scenarios that set a canned answer for another call (like
+	// creating a box) still need the fake to answer this lookup sensibly.
+	if path == "/blocks" && r.Method == http.MethodGet && status < 400 {
+		f.mu.Lock()
+		canned := f.body
+		f.mu.Unlock()
+		trimmed := strings.TrimSpace(canned)
+		if canned == "{}" || (!strings.HasPrefix(trimmed, "[") && !strings.Contains(canned, `"blocks"`)) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `[{"id":"blk_fake_rootfs","name":"rootfs","size":"10G","fs":"ext4","state":"detached","access":"public"}]`)
+			return
+		}
+	}
+
 	// A publish is the way into a port of a box, so it lives under the
 	// box: /boxes/<id>/publishes. The platform answers with a name and
 	// the gateway the machine published to.

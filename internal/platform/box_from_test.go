@@ -111,6 +111,37 @@ func TestCreateBoxFromPublicBlock(t *testing.T) {
 	}
 }
 
+func TestCreateBoxFromDefaultsOnTheClient(t *testing.T) {
+	srv, _ := newTestServer(t)
+	project := newProject(t, srv)
+	newFleet(t, srv, project, "pool")
+	ctx := context.Background()
+	p := loadTestProject(t, srv.store.DSN(), project)
+	rootfs, err := srv.blocks.PublicByName(ctx, "rootfs")
+	if err != nil || len(rootfs) == 0 {
+		t.Fatalf("find public rootfs: %v (%d)", err, len(rootfs))
+	}
+
+	// The default is sent as from=rootfs and resolved by name.
+	code, out := do(t, srv, http.MethodPost, "/api/v1/boxes", project,
+		jsonBody(t, map[string]string{"name": "web", "from": "rootfs"}))
+	if code != http.StatusCreated {
+		t.Fatalf("create box from rootfs: status %d body %v", code, out)
+	}
+	boxID, _ := out["id"].(string)
+	var rootID string
+	if err := srv.blocks.DB().QueryRow(`SELECT id FROM blocks WHERE box_id = ?`, boxID).Scan(&rootID); err != nil {
+		t.Fatalf("find root block: %v", err)
+	}
+	root, err := srv.blocks.Get(ctx, rootID)
+	if err != nil {
+		t.Fatalf("get root block: %v", err)
+	}
+	if root.ParentID != rootfs[0].ID || root.ProjectID != p.id {
+		t.Errorf("root = %+v, want fork of %s by %s", root, rootfs[0].ID, p.id)
+	}
+}
+
 func TestCreateBoxFromBlockRejectsInvalidRequests(t *testing.T) {
 	srv, _ := newTestServer(t)
 	owner := newProject(t, srv)
@@ -128,6 +159,12 @@ func TestCreateBoxFromBlockRejectsInvalidRequests(t *testing.T) {
 	own := createBlockAPI(t, srv, requester, "mine")
 
 	code, out := do(t, srv, http.MethodPost, "/api/v1/boxes", requester,
+		jsonBody(t, map[string]string{"name": "none"}))
+	if code != http.StatusBadRequest || errorCode(out) != api.CodeBadRequest {
+		t.Fatalf("neither block nor from: status %d body %v, want 400 bad_request", code, out)
+	}
+
+	code, out = do(t, srv, http.MethodPost, "/api/v1/boxes", requester,
 		jsonBody(t, map[string]string{"name": "both", "block": own, "from": own}))
 	if code != http.StatusBadRequest || errorCode(out) != api.CodeBadRequest {
 		t.Fatalf("both block and from: status %d body %v, want 400 bad_request", code, out)

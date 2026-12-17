@@ -111,7 +111,7 @@ func TestDeleteBox_FinishesRootBlockBeforeUnbinding(t *testing.T) {
 	startMachineWithMounter(t, srv, ts, "tok_abc", "team", "web-01", stand, mounter)
 	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
 
-	code, out := do(t, srv, http.MethodPost, "/api/v1/boxes", "tok_abc", `{"name":"web"}`)
+	code, out := do(t, srv, http.MethodPost, "/api/v1/boxes", "tok_abc", `{"name":"web","from":"rootfs"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create box: status = %d, want 201\nbody: %v", code, out)
 	}

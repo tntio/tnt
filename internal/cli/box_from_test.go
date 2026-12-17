@@ -15,7 +15,7 @@ func TestBoxCreateFromCLIUsageAndHelp(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("box create --help exit = %d, stderr=%q", code, errOut)
 	}
-	for _, want := range []string{"--block <block>", "--from <block>", "a public one"} {
+	for _, want := range []string{"--block <block>", "--from <block>", "a public one", "--from defaults to rootfs"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("box create help misses %q:\n%s", want, out)
 		}

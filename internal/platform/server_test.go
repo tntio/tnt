@@ -258,7 +258,7 @@ func TestListBoxes(t *testing.T) {
 	}
 
 	// Create one and list it again.
-	code, out = do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
+	code, out = do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web","from":"rootfs"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create box: status = %d, want 201\nbody: %v", code, out)
 	}
@@ -338,7 +338,7 @@ func TestStartStopBox_ByHand(t *testing.T) {
 	startMachineWith(t, srv, ts, "tok_abc", "team", "web-01", false, nil, stand)
 	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
 
-	code, out := do(t, srv, http.MethodPost, "/api/v1/boxes", "tok_abc", `{"name":"web"}`)
+	code, out := do(t, srv, http.MethodPost, "/api/v1/boxes", "tok_abc", `{"name":"web","from":"rootfs"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create box: status = %d, want 201\nbody: %v", code, out)
 	}
@@ -407,7 +407,7 @@ func TestDeleteBox_NotSomeoneElsesBox(t *testing.T) {
 	tokenB := newProject(t, s)
 	newFleet(t, s, tokenA, "test")
 
-	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", tokenA, `{"name":"web"}`)
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", tokenA, `{"name":"web","from":"rootfs"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create box: status = %d, want 201\nbody: %v", code, out)
 	}
@@ -426,7 +426,7 @@ func TestStartStopBox_NotSomeoneElsesBox(t *testing.T) {
 	tokenB := newProject(t, s)
 	newFleet(t, s, tokenA, "test")
 
-	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", tokenA, `{"name":"web"}`)
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", tokenA, `{"name":"web","from":"rootfs"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create box: status = %d, want 201\nbody: %v", code, out)
 	}
@@ -445,7 +445,7 @@ func TestListBoxes_OnlyYourOwn(t *testing.T) {
 	tokenB := newProject(t, s)
 	newFleet(t, s, tokenA, "test")
 
-	do(t, s, http.MethodPost, "/api/v1/boxes", tokenA, `{"name":"mine"}`)
+	do(t, s, http.MethodPost, "/api/v1/boxes", tokenA, `{"name":"mine","from":"rootfs"}`)
 
 	code, out := do(t, s, http.MethodGet, "/api/v1/boxes", tokenB, "")
 	if code != http.StatusOK {
@@ -471,7 +471,7 @@ func TestCreateBox(t *testing.T) {
 	token := newProject(t, s)
 	newFleet(t, s, token, "test")
 
-	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web","from":"rootfs"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201\nbody: %v", code, out)
 	}
@@ -493,7 +493,7 @@ func TestCreateBox_TheFleetInTheRequestDoesNotCount(t *testing.T) {
 	// The client does not choose the fleet, and a client that tries to
 	// does not get its way: the platform puts the box into the newest
 	// fleet the account may use.
-	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web","fleet":"one"}`)
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web","fleet":"one","from":"rootfs"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201\nbody: %v", code, out)
 	}
@@ -512,9 +512,9 @@ func TestCreateBox_TheSameNameAgain(t *testing.T) {
 	token := newProject(t, s)
 	newFleet(t, s, token, "test")
 
-	_, first := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
+	_, first := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web","from":"rootfs"}`)
 
-	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web","from":"rootfs"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201\nbody: %v", code, out)
 	}

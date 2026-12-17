@@ -405,12 +405,15 @@ paths:
                   example: blk_...
                 from:
                   type: string
+                  default: rootfs
                   description: |
-                    A block to fork as the sandbox's root filesystem. The
-                    source may be the project's own block or a public one.
-                    The fork inherits the source's filesystem, size and
-                    published head. Cannot be combined with `block`.
-                  example: blk_...
+                    A block id or the name of a block to fork as the
+                    sandbox's root filesystem; defaults to `rootfs` on the
+                    client. The source may be the project's own block or a
+                    public one. The fork inherits the source's filesystem,
+                    size and published head. Exactly one of `block` and
+                    `from` must be given; cannot be combined with `block`.
+                  example: rootfs
             example:
               name: web
       responses:
