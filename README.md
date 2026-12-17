@@ -375,6 +375,8 @@ tnt box ssh <box> [--stdio] [-- c] Run a command in a box, over SSH. The box
 tnt block create <name> [--size <s>] [--fs ext4|xfs]
                                     Create a block: a logical disk. Size
                                     defaults to 10G, filesystem to ext4.
+tnt block resize <block> --size <s> Grow a detached block. The filesystem
+                                    grows to fill it on the next mount/start.
 tnt block fork <name> --from <parent>
                                     Fork a block from a parent, inheriting
                                     its filesystem, size and published head.
@@ -582,6 +584,12 @@ Checkpoints publish immutable pack and manifest objects every 10 seconds when
 64 MiB is dirty or after a minute; `tnt block umount` and a box stop finish a
 final checkpoint before releasing the writer.
 
+`tnt block resize <block> --size <size>` grows a **detached** block. Mounted
+blocks, running boxes' root blocks and blocks held by a writer are refused, and
+shrinking is not supported. A published head gets a new manifest with the
+larger virtual size and the same packs; the filesystem inside is grown to fill
+the new size the next time the block is mounted or its box starts.
+
 Start the server with a block repository:
 
 ```bash
@@ -599,6 +607,9 @@ The repository can be `s3://bucket` (endpoint from `AWS_ENDPOINT_URL_S3` or
 $ tnt block create data --size 20G --fs ext4
 Block data created (id=blk_…, size=20G, fs=ext4)
 
+$ tnt block resize data --size 40G
+Block data resized (size=40G)
+
 $ tnt block fork webroot --from ubuntu
 Block webroot forked (id=blk_…, parent=blk_…)
 
@@ -613,8 +624,9 @@ Unmounted
 ```
 
 Local mounting needs Linux as root with the kernel NBD module and the
-filesystem tools (`mkfs.ext4` / `mkfs.xfs`). `tnt block mount` starts a
-background daemon and returns once the filesystem is mounted, like
+filesystem tools (`mkfs.ext4` / `mkfs.xfs` / `resize2fs` / `xfs_growfs`).
+`tnt block mount` starts a background daemon and returns once the filesystem
+is mounted, like
 `juicefs mount`; `tnt block umount` stops the daemon, unmounts, publishes the
 final checkpoint and releases the writer.
 

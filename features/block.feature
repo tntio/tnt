@@ -47,6 +47,11 @@
 # 版本起步，继承父块的文件系统和大小，不拷数据。没有单独的 rootfs 模板：
 # 块里的文件系统就是沙箱的根目录，根的内容来自 rootfs 公开块（或者别的块）。
 #
+# resize 把空闲（detached）的块调大；挂着的块、运行中沙箱的根块不能调。
+# 只支持变大，不支持缩小。已发布版本会换成一个新大小的 manifest（数据 pack
+# 不动，新增的空间读作零）；块里的文件系统在下次挂载或者沙箱下次启动时扩展
+# 到新的大小。
+#
 # 写进去的东西什么时候算数：
 #
 #   后台检查点定期发布（每 10 秒看一次写层：攒到 64 MiB，或者一分钟没
@@ -104,6 +109,63 @@
     当 我执行 "tnt block create data --size huge"
     那么 退出码应该是 2
     并且 错误输出应该包含 invalid size
+
+  场景: 调整空闲块的大小
+    假如 我有一个 project
+    并且 我执行 "tnt block create data --size 10G"
+    当 我清空输出
+    并且 我执行 "tnt block resize data --size 20G"
+    那么 退出码应该是 0
+    并且 输出应该包含 Block data resized
+    并且 输出应该包含 size=20G
+    当 我清空输出
+    并且 我执行 "tnt block show data"
+    那么 退出码应该是 0
+    并且 输出应该包含 Size: 20G
+
+  场景: 调整块大小的写法不对会被拒绝
+    假如 我有一个 project
+    并且 我执行 "tnt block create data --size 10G"
+    当 我清空输出
+    并且 我执行 "tnt block resize data --size huge"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 invalid size
+
+  场景: resize 需要指明新的大小
+    假如 我有一个 project
+    并且 我执行 "tnt block create data --size 10G"
+    当 我清空输出
+    并且 我执行 "tnt block resize data"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 --size is required
+
+  场景: 块不能缩小
+    假如 我有一个 project
+    并且 我执行 "tnt block create data --size 20G"
+    当 我清空输出
+    并且 我执行 "tnt block resize data --size 10G"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 cannot shrink
+
+  场景: fork 继承调整后的大小
+    假如 我有一个 project
+    并且 我执行 "tnt block create base --size 10G"
+    并且 我执行 "tnt block resize base --size 20G"
+    当 我清空输出
+    并且 我执行 "tnt block fork child --from base"
+    那么 退出码应该是 0
+    当 我清空输出
+    并且 我执行 "tnt block show child"
+    那么 退出码应该是 0
+    并且 输出应该包含 Size: 20G
+
+  场景: 调整后的块可以输出 JSON
+    假如 我有一个 project
+    并且 我执行 "tnt block create data --size 10G"
+    当 我清空输出
+    并且 我执行 "tnt block resize data --size 20G --json"
+    那么 退出码应该是 0
+    并且 输出应该包含 "size": "20G"
 
   场景: 块的文件系统可以指定
     假如 我有一个 project
@@ -671,6 +733,21 @@
     并且 输出应该包含 (1M virtual,
     并且 文件 "<dir>/exported.raw" 的大小应该是 1048576 字节
     并且 文件 "<dir>/exported.raw" 和 "<dir>/source.raw" 应该完全相同
+
+  场景: 调整有已发布文件系统的块会更新虚拟大小
+    假如 我有一个 project
+    并且 我有一个大小为 1M 的 ext4 镜像 "<dir>/source.raw"，写着 "first image"
+    并且 我执行 "tnt block create data --size 1M"
+    并且 我执行 "tnt block import data <dir>/source.raw"
+    当 我清空输出
+    并且 我执行 "tnt block resize data --size 2M"
+    那么 退出码应该是 0
+    并且 输出应该包含 size=2M
+    当 我清空输出
+    并且 我执行 "tnt block export data <dir>/exported.raw"
+    那么 退出码应该是 0
+    并且 输出应该包含 (2M virtual,
+    并且 文件 "<dir>/exported.raw" 的大小应该是 2097152 字节
 
   场景: 导出不会覆盖已有文件除非强制
     假如 我有一个 project

@@ -622,7 +622,7 @@ func Run(ctx context.Context, args []string, env *Env) int {
 	// The flags that belong to one command are refused everywhere else.
 	// Silently ignoring them would hide a wrong command line.
 	if foreign, owner := foreignFlag(g, group, rest); foreign != "" {
-		fmt.Fprintf(env.Stderr, "tnt: %s belongs to `%s`\n", foreign, owner)
+		fmt.Fprintf(env.Stderr, "tnt: %s belongs to %s\n", foreign, owner)
 		return ExitUsage
 	}
 
@@ -691,6 +691,7 @@ func foreignFlag(g *globals, group string, rest []string) (string, string) {
 	publish := group == "box" && sub == "publish"
 	boxCreate := group == "box" && sub == "create"
 	blockCreate := group == "block" && sub == "create"
+	blockResize := group == "block" && sub == "resize"
 	blockFork := group == "block" && sub == "fork"
 	blockMount := group == "block" && sub == "mount"
 	blockRecover := group == "block" && sub == "recover"
@@ -700,28 +701,35 @@ func foreignFlag(g *globals, group string, rest []string) (string, string) {
 	for _, f := range []struct {
 		given   bool
 		name    string
-		owner   string
+		owners  []string
 		allowed bool
 	}{
-		{g.stdioSet, "--stdio", "tnt box ssh", ssh},
-		{g.printConfig, "--print-config", "tnt box ssh", ssh},
-		{g.forwardSet, "--forward", "tnt box ssh", ssh},
-		{g.agentSet, "--agent", "tnt box ssh", ssh},
-		{g.userSet, "--user", "tnt box ssh", ssh},
-		{g.sftpSet, "--sftp", "tnt box ssh", ssh},
-		{g.remoteForwardSet, "--remote-forward", "tnt box ssh", ssh},
-		{g.ttySet, "--tty", "tnt box ssh", ssh},
-		{g.envSet, "--env", "tnt box ssh", ssh},
-		{g.nameSet, "--name", "tnt box publish", publish},
-		{g.sizeSet, "--size", "tnt block create", blockCreate},
-		{g.fsSet, "--fs", "tnt block create", blockCreate},
-		{g.fromSet, "--from", "tnt block fork", blockFork},
-		{g.blockSet, "--block", "tnt box create", boxCreate},
-		{g.readOnlySet, "--read-only", "tnt block mount", blockMount},
-		{g.forceSet, "--force", "tnt block recover, tnt block export or tnt block import", blockRecover || blockExport || blockImport},
+		{g.stdioSet, "--stdio", []string{"tnt box ssh"}, ssh},
+		{g.printConfig, "--print-config", []string{"tnt box ssh"}, ssh},
+		{g.forwardSet, "--forward", []string{"tnt box ssh"}, ssh},
+		{g.agentSet, "--agent", []string{"tnt box ssh"}, ssh},
+		{g.userSet, "--user", []string{"tnt box ssh"}, ssh},
+		{g.sftpSet, "--sftp", []string{"tnt box ssh"}, ssh},
+		{g.remoteForwardSet, "--remote-forward", []string{"tnt box ssh"}, ssh},
+		{g.ttySet, "--tty", []string{"tnt box ssh"}, ssh},
+		{g.envSet, "--env", []string{"tnt box ssh"}, ssh},
+		{g.nameSet, "--name", []string{"tnt box publish"}, publish},
+		{g.sizeSet, "--size", []string{"tnt block create", "tnt block resize"}, blockCreate || blockResize},
+		{g.fsSet, "--fs", []string{"tnt block create"}, blockCreate},
+		{g.fromSet, "--from", []string{"tnt block fork"}, blockFork},
+		{g.blockSet, "--block", []string{"tnt box create"}, boxCreate},
+		{g.readOnlySet, "--read-only", []string{"tnt block mount"}, blockMount},
+		{g.forceSet, "--force", []string{"tnt block recover", "tnt block export", "tnt block import"}, blockRecover || blockExport || blockImport},
 	} {
 		if f.given && !f.allowed {
-			return f.name, f.owner
+			quoted := make([]string, len(f.owners))
+			for i, owner := range f.owners {
+				quoted[i] = "`" + owner + "`"
+			}
+			if len(quoted) > 1 {
+				return f.name, strings.Join(quoted[:len(quoted)-1], ", ") + " or " + quoted[len(quoted)-1]
+			}
+			return f.name, quoted[0]
 		}
 	}
 	return "", ""

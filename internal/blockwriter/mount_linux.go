@@ -413,6 +413,33 @@ func formatDevice(ctx context.Context, device, fs string) error {
 	return nil
 }
 
+// growFilesystem grows a mounted filesystem to fill its block device. It is
+// a no-op when the filesystem already spans the whole device.
+func growFilesystem(ctx context.Context, device, fs, mountpoint string) error {
+	var cmd *exec.Cmd
+	switch fs {
+	case api.BlockFSExt4:
+		cmd = exec.CommandContext(ctx, "resize2fs", device)
+	case api.BlockFSXFS:
+		cmd = exec.CommandContext(ctx, "xfs_growfs", mountpoint)
+	default:
+		return fmt.Errorf("unsupported filesystem %q", fs)
+	}
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	text := strings.TrimSpace(string(out))
+	lowered := strings.ToLower(text + " " + err.Error())
+	if strings.Contains(lowered, "nothing to do") || strings.Contains(lowered, "data size unchanged") {
+		return nil
+	}
+	return fmt.Errorf("grow the %s filesystem on %s: %w: %s", fs, device, err, text)
+}
+
 func mountDevice(ctx context.Context, device, fs, mountpoint string, readOnly bool) error {
 	var attempts [][]string
 	if readOnly {
@@ -586,6 +613,15 @@ func mountBlock(ctx context.Context, client *api.Client, block api.Block, mountp
 		cleanupRegistry()
 		return err
 	}
+	if !readOnly {
+		if err := growFilesystem(ctx, dev.path, w.fs, mountpoint); err != nil {
+			_ = unmountDir(mountpoint)
+			dev.close()
+			w.Abort(context.Background())
+			cleanupRegistry()
+			return err
+		}
+	}
 	if f, ok := out.(interface{ Sync() error }); ok {
 		_ = f.Sync()
 	}
@@ -723,6 +759,13 @@ func MountRoot(ctx context.Context, client *api.Client, mountpoint string, spec 
 		}
 	}
 	if err := mountDevice(ctx, dev.path, w.fs, mountpoint, false); err != nil {
+		dev.close()
+		cancelMaint()
+		w.Abort(context.Background())
+		return nil, err
+	}
+	if err := growFilesystem(ctx, dev.path, w.fs, mountpoint); err != nil {
+		_ = unmountDir(mountpoint)
 		dev.close()
 		cancelMaint()
 		w.Abort(context.Background())

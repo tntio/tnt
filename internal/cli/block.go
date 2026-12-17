@@ -13,7 +13,7 @@ import (
 // runBlock dispatches the block subcommands.
 func runBlock(ctx context.Context, g *globals, args []string, env *Env) int {
 	if len(args) == 0 {
-		fmt.Fprintln(env.Stderr, "tnt block: expected a subcommand (create, fork, list, show, inspect, delete, public, mount, umount, recover, export, import, compact, cache)")
+		fmt.Fprintln(env.Stderr, "tnt block: expected a subcommand (create, resize, fork, list, show, inspect, delete, public, mount, umount, recover, export, import, compact, cache)")
 		return ExitUsage
 	}
 	if err := rejectServerFlags(g); err != nil {
@@ -25,6 +25,8 @@ func runBlock(ctx context.Context, g *globals, args []string, env *Env) int {
 	switch sub {
 	case "create":
 		return blockCreate(ctx, g, rest, env)
+	case "resize":
+		return blockResize(ctx, g, rest, env)
 	case "fork":
 		return blockFork(ctx, g, rest, env)
 	case "list", "ls":
@@ -120,6 +122,62 @@ func blockCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	fmt.Fprintf(env.Stdout, "Block %s created (id=%s, size=%s, fs=%s)\n",
 		block.Name, block.ID, block.Size, block.FS)
+	return ExitOK
+}
+
+func blockResize(ctx context.Context, g *globals, args []string, env *Env) int {
+	if !rejectBlockCommon(env, "tnt block resize", g) {
+		return ExitUsage
+	}
+	if len(args) == 0 {
+		fmt.Fprintln(env.Stderr, "tnt block resize: expected exactly one block name")
+		return ExitUsage
+	}
+	if len(args) > 2 {
+		fmt.Fprintln(env.Stderr, "tnt block resize: usage: tnt block resize <block> --size <size>")
+		return ExitUsage
+	}
+	rawSize := ""
+	switch {
+	case len(args) == 2 && g.sizeSet:
+		fmt.Fprintln(env.Stderr, "tnt block resize: give the new size once")
+		return ExitUsage
+	case len(args) == 2:
+		rawSize = args[1]
+	case g.sizeSet:
+		rawSize = g.size
+	default:
+		fmt.Fprintln(env.Stderr, "tnt block resize: --size is required")
+		return ExitUsage
+	}
+	parsed, err := api.ParseBlockSize(rawSize)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt block resize: %v\n", err)
+		return ExitUsage
+	}
+	size := api.FormatBlockSize(parsed)
+
+	conn, err := g.connect(ctx, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt block resize: %v\n", err)
+		return ExitError
+	}
+	defer conn.close()
+
+	block, err := resolveBlock(ctx, conn.client, args[0])
+	if err != nil {
+		reportAPIError(env, "tnt block resize", err)
+		return ExitError
+	}
+	updated, err := conn.client.ResizeBlock(ctx, block.ID, size)
+	if err != nil {
+		reportAPIError(env, "tnt block resize", err)
+		return ExitError
+	}
+	if g.output == "json" {
+		return reportJSON(env, updated)
+	}
+	fmt.Fprintf(env.Stdout, "Block %s resized (size=%s)\n", updated.Name, updated.Size)
 	return ExitOK
 }
 
