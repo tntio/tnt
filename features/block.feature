@@ -495,6 +495,34 @@
     并且 错误输出应该包含 no block matches
     并且 沙箱 web 不存在
 
+  场景: 自己也有叫 rootfs 的块时默认仍从公开 rootfs fork
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 系统 project 发布了公开块 rootfs
+    并且 我执行 "tnt block create rootfs"
+    当 我清空输出
+    并且 我执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
+    并且 块 rootfs 的状态应该是 detached
+    当 我清空输出
+    并且 我执行 "tnt block show web"
+    那么 退出码应该是 0
+    并且 输出应该包含 State: attached
+    并且 输出应该包含 Box: web
+    并且 输出应该包含 Parent: blk_
+
+  场景: 自己也有叫 rootfs 的块时显式 --from rootfs 是歧义错误
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 系统 project 发布了公开块 rootfs
+    并且 我执行 "tnt block create rootfs"
+    当 我清空输出
+    并且 我执行 "tnt box create web --from rootfs"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 names 2 blocks
+    并且 沙箱 web 不存在
+
   场景: 一个块不能绑定给两个沙箱
     假如 我有一个 project
     并且 我有权限使用机群 pool

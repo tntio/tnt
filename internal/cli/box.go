@@ -533,7 +533,12 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	fromID := ""
 	if fromSet {
-		parent, err := resolveBlock(ctx, conn.client, from)
+		var parent api.Block
+		if !g.blockSet && !g.fromSet {
+			parent, err = resolveDefaultRootfsBlock(ctx, conn.client)
+		} else {
+			parent, err = resolveBlock(ctx, conn.client, from)
+		}
 		if err != nil {
 			reportAPIError(env, "tnt box create", err)
 			return ExitError
@@ -951,4 +956,32 @@ func tunnel(ctx context.Context, dialer *gateway.Dialer, publishID string, local
 	}()
 	wg.Wait()
 	return nil
+}
+
+// resolveDefaultRootfsBlock resolves the public rootfs block a box forks
+// from when neither --block nor --from is given. The project may have its
+// own block with the same name; the default is the public one.
+func resolveDefaultRootfsBlock(ctx context.Context, client *api.Client) (api.Block, error) {
+	blocks, err := client.ListBlocks(ctx)
+	if err != nil {
+		return api.Block{}, err
+	}
+	matches := []api.Block{}
+	for _, b := range blocks {
+		if b.Name == api.DefaultBoxFrom && b.Access == api.BlockAccessPublic {
+			matches = append(matches, b)
+		}
+	}
+	if len(matches) == 0 {
+		return api.Block{}, fmt.Errorf("no public block named %q", api.DefaultBoxFrom)
+	}
+	if len(matches) > 1 {
+		ids := make([]string, 0, len(matches))
+		for _, b := range matches {
+			ids = append(ids, b.ID)
+		}
+		return api.Block{}, fmt.Errorf("%q names %d blocks (%s) — use the id",
+			api.DefaultBoxFrom, len(ids), strings.Join(ids, ", "))
+	}
+	return matches[0], nil
 }
