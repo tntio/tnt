@@ -252,16 +252,8 @@ func TestListBoxes_NotTheBoxesOfOthersInTheFleet(t *testing.T) {
 	// The member is on the fleet's list, so it may use the fleet — and
 	// its box lands there.
 	member := secondUser(t, store, "tok_member")
-	otherStore := NewStore(store.dsn)
-	memberID := mustProjectID(t, otherStore, "tok_member")
-	for i := range otherStore.data.Fleets {
-		if otherStore.data.Fleets[i].Name == "team" {
-			otherStore.data.Fleets[i].Members = append(otherStore.data.Fleets[i].Members, memberID)
-		}
-	}
-	if err := otherStore.save(); err != nil {
-		t.Fatalf("save failed: %v", err)
-	}
+	memberID := mustProjectID(t, store, "tok_member")
+	addFleetMember(t, store, "team", memberID)
 
 	if _, err := member.CreateBox(context.Background(), "theirs"); err != nil {
 		t.Fatalf("CreateBox failed: %v", err)

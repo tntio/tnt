@@ -1,169 +1,137 @@
 package store
 
 import (
-	"sort"
+	"context"
+	"database/sql"
+	"fmt"
 	"time"
 )
 
 // Certificate is a client certificate the platform issued.
-//
-// The certificate itself is a bearer credential: once it is out, whoever
-// holds it is the project, whatever the key says. So the platform keeps
-// a record of every one it signs — the serial number is the handle — and a
-// gateway asks this record whether the certificate it was shown is still
-// allowed. Revoking one is writing a timestamp.
-//
-// The record is *not* the certificate's private key or its contents: the
-// gateway already has the certificate from the handshake, and only needs to
-// know whether this platform still vouches for it.
 type Certificate struct {
-	// Serial is the certificate's serial number in hex. The gateway reads
-	// the same value out of the certificate it was presented.
-	Serial string
-	// Project is the project the certificate names.
-	Project string
-	// IssuedAt is when the platform signed it.
-	IssuedAt string
-	// ExpiresAt is when the certificate stops being valid. TLS refuses an
-	// expired one by itself; the record is kept a little longer so a
-	// revocation of it still means something while it is alive.
+	Serial    string
+	Project   string
+	IssuedAt  string
 	ExpiresAt string
-	// RevokedAt is when the platform stopped vouching for it. Empty means
-	// it is still valid, until ExpiresAt.
 	RevokedAt string
 }
 
-// Revoked reports whether the certificate is no longer valid.
 func (c Certificate) Revoked() bool {
 	return c.RevokedAt != ""
 }
 
-// Expired reports whether the certificate is past its expiry at now.
 func (c Certificate) Expired(now time.Time) bool {
 	expires, err := time.Parse(time.RFC3339, c.ExpiresAt)
 	if err != nil {
-		// A record whose time cannot be read is treated as expired: the
-		// certificate is not one this platform can vouch for.
 		return true
 	}
 	return !now.Before(expires)
 }
 
-// certificateRetention is how long an expired record is kept.
-//
-// An expired certificate cannot pass a TLS handshake, so there is nothing
-// left to revoke; the record is dropped once it has been dead for a day.
-// Keeping it a little longer than its life leaves a short trail for anyone
-// looking at the file afterwards.
 const certificateRetention = 24 * time.Hour
 
 // RecordCertificate writes down a certificate the platform just signed.
-//
-// It is the issuer's half of revocation: a certificate nobody recorded
-// cannot be revoked, so signing and recording happen together.
 func (s *Store) RecordCertificate(c Certificate) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-
-	now := time.Now()
-	s.pruneCertificatesLocked(now)
-
-	for i, existing := range s.data.Certificates {
-		if existing.Serial == c.Serial {
-			// Signing is never idempotent in a useful way — the same
-			// serial cannot mean two certificates — but re-recording
-			// one is harmless, and it keeps the caller simple.
-			s.data.Certificates[i] = c
-			return s.save()
-		}
+	if s.db == nil {
+		return errNoDatabase
 	}
-	s.data.Certificates = append(s.data.Certificates, c)
-	return s.save()
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("start the write: %w", err)
+	}
+	defer tx.Rollback()
+
+	cutoff := time.Now().UTC().Add(-certificateRetention).Format(time.RFC3339)
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM certificates WHERE expires_at < ?`, cutoff); err != nil {
+		return fmt.Errorf("prune the certificates: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO certificates (serial, project_id, issued_at, expires_at, revoked_at)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON DUPLICATE KEY UPDATE
+		   project_id = VALUES(project_id),
+		   issued_at = VALUES(issued_at),
+		   expires_at = VALUES(expires_at),
+		   revoked_at = VALUES(revoked_at)`,
+		c.Serial, c.Project, c.IssuedAt, c.ExpiresAt, nullString(c.RevokedAt)); err != nil {
+		return fmt.Errorf("write the certificate %s: %w", c.Serial, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("write the certificate %s: %w", c.Serial, err)
+	}
+	return nil
 }
 
-// Certificates returns the certificates recorded for a project, newest
-// first.
-//
-// An empty project returns every record: that is the operator's view of
-// the file, not a client's.
+// Certificates returns the certificates recorded for a project, newest first.
 func (s *Store) Certificates(project string) []Certificate {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-
+	if s.db == nil {
+		return []Certificate{}
+	}
+	query := `SELECT serial, project_id, issued_at, expires_at, revoked_at FROM certificates`
+	args := []any{}
+	if project != "" {
+		query += ` WHERE project_id = ?`
+		args = append(args, project)
+	}
+	query += ` ORDER BY issued_at DESC`
+	rows, err := s.db.QueryContext(context.Background(), query, args...)
+	if err != nil {
+		s.logf("could not read the certificates: %v", err)
+		return []Certificate{}
+	}
+	defer rows.Close()
 	out := []Certificate{}
-	for _, c := range s.data.Certificates {
-		if project != "" && c.Project != project {
-			continue
+	for rows.Next() {
+		c, err := scanCertificate(rows)
+		if err != nil {
+			return []Certificate{}
 		}
 		out = append(out, c)
 	}
-	// Newest first: the certificate somebody is asking about is almost
-	// always the one just issued.
-	sort.Slice(out, func(i, j int) bool { return out[i].IssuedAt > out[j].IssuedAt })
+	if err := rows.Err(); err != nil {
+		s.logf("could not read the certificates: %v", err)
+		return []Certificate{}
+	}
 	return out
 }
 
 // RevokeCertificates revokes every certificate the project still holds.
-//
-// It is what forgetting a project does: giving up the credential is not
-// enough while a certificate that outlives it is still a credential the
-// machine no longer has any use for but somebody else might.
-//
-// It returns how many certificates were still live and are now revoked.
-// Ones that had expired, or were already revoked, are left alone.
 func (s *Store) RevokeCertificates(project string) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-
-	now := time.Now()
-	revoked := 0
-	for i := range s.data.Certificates {
-		c := &s.data.Certificates[i]
-		if c.Project != project || c.Revoked() || c.Expired(now) {
-			continue
-		}
-		c.RevokedAt = now.UTC().Format(time.RFC3339)
-		revoked++
+	if s.db == nil {
+		return 0, errNoDatabase
 	}
-	if revoked == 0 {
-		return 0, nil
+	now := time.Now().UTC()
+	res, err := s.db.ExecContext(context.Background(),
+		`UPDATE certificates SET revoked_at = ?
+		  WHERE project_id = ? AND (revoked_at IS NULL OR revoked_at = '')
+		    AND expires_at > ?`,
+		now.Format(time.RFC3339), project, now.Format(time.RFC3339))
+	if err != nil {
+		return 0, fmt.Errorf("revoke the certificates: %w", err)
 	}
-	return revoked, s.save()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
 }
 
 // CertificateStatus reports what the platform knows about a serial number.
-//
-// known is false for a certificate this platform never signed — the
-// gateway treats that as a refusal too, because a certificate from the
-// right CA that is not in the record is a certificate the platform cannot
-// account for.
 func (s *Store) CertificateStatus(serial string) (known, revoked bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-
-	for _, c := range s.data.Certificates {
-		if c.Serial == serial {
-			return true, c.Revoked()
-		}
+	if s.db == nil {
+		return false, false
 	}
-	return false, false
-}
-
-// pruneCertificatesLocked drops records that are long dead.
-//
-// The caller must hold the lock.
-func (s *Store) pruneCertificatesLocked(now time.Time) {
-	kept := s.data.Certificates[:0]
-	for _, c := range s.data.Certificates {
-		expires, err := time.Parse(time.RFC3339, c.ExpiresAt)
-		if err == nil && now.After(expires.Add(certificateRetention)) {
-			continue
-		}
-		kept = append(kept, c)
+	var revokedAt sql.NullString
+	err := s.db.QueryRowContext(context.Background(),
+		`SELECT revoked_at FROM certificates WHERE serial = ?`, serial).Scan(&revokedAt)
+	if err == sql.ErrNoRows {
+		return false, false
 	}
-	s.data.Certificates = kept
+	if err != nil {
+		s.logf("could not read the certificate %s: %v", serial, err)
+		return false, false
+	}
+	return true, revokedAt.Valid && revokedAt.String != ""
 }

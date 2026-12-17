@@ -1195,6 +1195,17 @@ func (w *Writer) WriteZeroesAt(off, length int64) error {
 	if length == 0 {
 		return nil
 	}
+	// Discarding a brand-new, untouched block is a no-op: with no manifest
+	// and no staged layer pages, every page already reads as zero. Tools
+	// such as mkfs.ext4 discard the whole device before formatting, and
+	// expanding that into millions of zero pages would blow the
+	// unpublished-write budget for no reason.
+	w.mu.Lock()
+	untouched := w.manifest == nil && w.frozen == nil && w.active != nil && w.active.pages() == 0
+	w.mu.Unlock()
+	if untouched {
+		return nil
+	}
 	for lenLeft := length; lenLeft > 0; {
 		page := off / pageSize
 		pageOff := off % pageSize

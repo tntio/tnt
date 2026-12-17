@@ -1113,8 +1113,10 @@ func (s *Server) stopBox(w http.ResponseWriter, r *http.Request, id string) {
 			// The machine stops the container, publishes the final
 			// checkpoint of the root block and says the box is asleep.
 			// Waiting for that answer is what makes "stopped" mean the
-			// checkpoint is committed.
-			deadline := time.Now().Add(25 * time.Second)
+			// checkpoint is committed. Wait longer than the machine's
+			// own stop budget so the platform never races it by
+			// releasing the block lease early.
+			deadline := time.Now().Add(45 * time.Second)
 			for time.Now().Before(deadline) {
 				view, found := s.store.BoxByID(box.ID)
 				if found && view.State == api.BoxStateSuspend {
@@ -1122,7 +1124,7 @@ func (s *Server) stopBox(w http.ResponseWriter, r *http.Request, id string) {
 					waited = true
 					break
 				}
-				time.Sleep(20 * time.Millisecond)
+				time.Sleep(100 * time.Millisecond)
 			}
 		}
 	}

@@ -240,15 +240,7 @@ func TestCreateBox_NotPublicComesFirst(t *testing.T) {
 	other := secondSystem(t, store, "tok_other")
 	createFleet(t, other, "theirs")
 	addMachine(t, other, "theirs")
-	otherStore := NewStore(store.dsn)
-	for i := range otherStore.data.Fleets {
-		if otherStore.data.Fleets[i].Name == "theirs" {
-			otherStore.data.Fleets[i].Public = true
-		}
-	}
-	if err := otherStore.save(); err != nil {
-		t.Fatalf("save failed: %v", err)
-	}
+	setFleetPublic(t, store, "theirs", true)
 
 	box, err := mine.CreateBox(context.Background(), "web")
 	if err != nil {
@@ -267,13 +259,8 @@ func TestCreateBox_OnlyPublicMeansTheNewest(t *testing.T) {
 	addMachine(t, b, "one")
 	addMachine(t, b, "two")
 
-	store := NewStore(b.store.dsn)
-	for i := range store.data.Fleets {
-		store.data.Fleets[i].Public = true
-	}
-	if err := store.save(); err != nil {
-		t.Fatalf("save failed: %v", err)
-	}
+	setFleetPublic(t, b.store, "one", true)
+	setFleetPublic(t, b.store, "two", true)
 
 	box, err := b.CreateBox(context.Background(), "web")
 	if err != nil {
@@ -332,16 +319,8 @@ func TestCreateBox_AnOrdinaryUserSeesNoFleets(t *testing.T) {
 	other := secondUser(t, store, "tok_other")
 
 	// Give the account usage rights, without making it an system project.
-	ownerStore := NewStore(store.dsn)
-	userID := mustProjectID(t, ownerStore, "tok_other")
-	for i := range ownerStore.data.Fleets {
-		if ownerStore.data.Fleets[i].Name == "team" {
-			ownerStore.data.Fleets[i].Members = append(ownerStore.data.Fleets[i].Members, userID)
-		}
-	}
-	if err := ownerStore.save(); err != nil {
-		t.Fatalf("save failed: %v", err)
-	}
+	userID := mustProjectID(t, store, "tok_other")
+	addFleetMember(t, store, "team", userID)
 
 	box, err := other.CreateBox(context.Background(), "web")
 	if err != nil {
@@ -371,16 +350,8 @@ func TestAUserOnTheListMayUseTheFleet(t *testing.T) {
 
 	// The system project edits the state by hand: the account goes on the
 	// fleet's member list.
-	otherStore := NewStore(store.dsn)
-	userID := mustProjectID(t, otherStore, "tok_other")
-	for i := range otherStore.data.Fleets {
-		if otherStore.data.Fleets[i].Name == "team" {
-			otherStore.data.Fleets[i].Members = append(otherStore.data.Fleets[i].Members, userID)
-		}
-	}
-	if err := otherStore.save(); err != nil {
-		t.Fatalf("save failed: %v", err)
-	}
+	userID := mustProjectID(t, store, "tok_other")
+	addFleetMember(t, store, "team", userID)
 
 	box, err := other.CreateBox(context.Background(), "web")
 	if err != nil {
@@ -496,15 +467,7 @@ func TestUseIsNotMembership(t *testing.T) {
 	createFleet(t, other, "theirs")
 
 	// The owner opens the fleet to everybody.
-	ownerStore := NewStore(store.dsn)
-	for i := range ownerStore.data.Fleets {
-		if ownerStore.data.Fleets[i].Name == "team" {
-			ownerStore.data.Fleets[i].Public = true
-		}
-	}
-	if err := ownerStore.save(); err != nil {
-		t.Fatalf("save failed: %v", err)
-	}
+	setFleetPublic(t, store, "team", true)
 
 	// The other account may use the fleet…
 	fleets, err := other.ListFleets(context.Background())
@@ -521,11 +484,8 @@ func TestUseIsNotMembership(t *testing.T) {
 	}
 
 	// …but it is not on the roster.
-	ownerStore = NewStore(store.dsn)
-	for _, f := range ownerStore.data.Fleets {
-		if f.Name == "team" && len(f.Members) != 0 {
-			t.Errorf("Members = %v, want the roster to be empty", f.Members)
-		}
+	if n := fleetMemberCount(t, store, "team"); n != 0 {
+		t.Errorf("Members = %d, want the roster to be empty", n)
 	}
 }
 
@@ -570,16 +530,8 @@ func TestDeleteBox_OthersInTheFleetCannotDeleteIt(t *testing.T) {
 
 	// Add it as a member: it may use the machines now, and the box is
 	// still not its own.
-	otherStore := NewStore(store.dsn)
-	userID := mustProjectID(t, otherStore, "tok_other")
-	for i := range otherStore.data.Fleets {
-		if otherStore.data.Fleets[i].Name == "team" {
-			otherStore.data.Fleets[i].Members = append(otherStore.data.Fleets[i].Members, userID)
-		}
-	}
-	if err := otherStore.save(); err != nil {
-		t.Fatalf("save failed: %v", err)
-	}
+	userID := mustProjectID(t, store, "tok_other")
+	addFleetMember(t, store, "team", userID)
 
 	if _, _, err := other.DeleteBox(context.Background(), boxIDOf(t, owner, "web")); err == nil {
 		t.Fatal("deleting another project's box should have been refused")

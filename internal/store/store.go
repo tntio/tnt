@@ -1,21 +1,9 @@
 // Package store is the platform's storage.
 //
-// The platform API does not exist yet — https://tnthub.com/api/v1/ answers
-// 404 for every path. Until it does, the platform lives in this package: a
-// local database holding the projects and the boxes.
-//
-// The data lives in a MySQL-compatible server (TiDB in the test
-// environment), named by the --state DSN:
-//
-//	user:password@tcp(host:4000)/database
-//
-// The rules mirror the platform's, so switching to the real API later does
-// not change any behaviour that is observable from the command line:
-//
-//   - A project is a key pair. Its public key is what the platform keeps.
-//   - The id of a project is derived from that key, so the same key always
-//     names the same project.
-//   - A box belongs to the project that created it.
+// The data lives in a MySQL-compatible server (MySQL 8 or TiDB), named by
+// the --state DSN. Every operation reads and writes the database directly:
+// the store keeps no platform snapshot in memory, so the API and the gateway
+// can run as many processes as needed behind a load balancer.
 //
 // This package is server side. The client — the tnt command line — talks
 // to the platform over HTTP and never opens the database itself.
@@ -30,9 +18,7 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
@@ -40,136 +26,47 @@ import (
 )
 
 // Project is what the platform knows about one project.
-//
-// A project is a key pair: the public key is what the platform keeps, and
-// the id is derived from it — the same key always names the same project,
-// and nobody may claim an id that belongs to another key.
-//
-// The name is what a person calls the project: a label, nothing more, and
-// it is not unique. A project is not a user — there is no login and no
-// password, because the key is the whole credential.
-//
-// System marks the platform's own project — tnt itself. It is the project
-// that may run the fleet commands, and an operator sets it by editing the
-// database.
 type Project struct {
-	// ID is the project's identity, derived from its public key.
-	ID string
-	// Name is what the project is called.
-	Name string
-	// PublicKey is the project's public key, in base64url. The private
-	// half never comes here.
+	ID        string
+	Name      string
 	PublicKey string
-	// System says whether the project is tnt's own. The field is always
-	// written, so an operator can see it and flip it.
-	System bool
-	// CreatedAt is when the project was created.
+	System    bool
 	CreatedAt string
 }
 
 // Box is a local sandbox record.
-//
-// A box is a **workload**: it runs on a machine, and that machine belongs
-// to a fleet. So the record carries both — the fleet it was placed in and
-// the node it runs on.
-//
-// The platform refuses to create a box when the caller may use no fleet at
-// all, or when the fleet has no machine to run it on: a box without a
-// machine is not a box.
 type Box struct {
 	ID      string
 	Name    string
 	State   string
 	Project string
-	// Fleet is the id of the fleet the box was placed in.
-	Fleet string
-	// Node is the id of the machine the box runs on.
-	Node string
-	// Events are the things that happened to the box, oldest first.
-	//
-	// The state says where the box is; the events say how it got
-	// there. Only the last few are kept — a box that has been up and
-	// down a hundred times does not need a hundred lines of history.
-	Events []api.Event
-}
-
-// state is the shape of the data.
-//
-// The fleets and the nodes are the platform's other two collections. The
-// system project edits them — to open a fleet to everybody, or to put a
-// project on its allow list — and the database is where they are: a
-// table, a row, a column an operator can flip.
-type state struct {
-	Projects []Project
-	Boxes    []Box
-	Fleets   []Fleet
-	Nodes    []Node
-	// Publishes are the open ways into the boxes. A publish is a name
-	// the gateway resolves back to a box and a port.
-	Publishes []Publish
-	// Certificates are the client certificates the platform has signed.
-	// A gateway looks a certificate up here by serial number, so that a
-	// revoked one stops working before it expires.
-	Certificates []Certificate
-	// Connections are the client connections that are open right now.
-	//
-	// The gateway writes them — it is the one that sees the clients
-	// arrive and go. The platform reads them: a box that nobody is
-	// connected to is a box that may fall asleep.
-	Connections []Connection
+	Fleet   string
+	Node    string
+	Events  []api.Event
 }
 
 // Store is the platform's database.
-//
-// The data is held in memory while it is worked on and written back to
-// the database when it changes: the platform has a handful of fleets and
-// boxes, and the rules are easier to write down on a copy than on a set
-// of queries.
 type Store struct {
-	// dsn is the address of the database.
-	dsn string
-	// db is the open database.
-	db *sql.DB
-	// logger receives the store's own complaints. nil means no logging.
+	dsn    string
+	db     *sql.DB
 	logger *log.Logger
-
-	mu sync.Mutex
-	// data is the copy being worked on.
-	data state
-	// base is the copy the data came from: what the database held when
-	// it was read. The difference between the two is what a write has to
-	// write down.
-	base state
 }
 
 // NewStore opens (or creates) the database named by dsn.
-//
-// The database is empty the first time it is opened, and that is all
-// right: there is nothing in the platform yet.
 func NewStore(dsn string) *Store {
 	s := &Store{dsn: dsn}
-
 	db, err := openDatabase(dsn)
 	if err != nil {
-		// A database that cannot be opened is a database that cannot be
-		// served; the first write says so.
 		s.db = nil
 		return s
 	}
 	s.db = db
-
 	if err := migrate(db); err != nil {
 		s.logf("could not bring the database up to date: %v", err)
 	}
-	s.load()
 	return s
 }
 
-// logf writes a line to the platform's log.
-//
-// The store has no logger of its own: it is a library, and the platform
-// that uses it decides where the lines go. Until it says, they go to
-// nowhere.
 func (s *Store) logf(format string, args ...any) {
 	if s.logger == nil {
 		return
@@ -178,9 +75,6 @@ func (s *Store) logf(format string, args ...any) {
 }
 
 // SetLogger sends the store's own complaints to w.
-//
-// The store has little to say — the database usually works — but when it
-// does not, the line has to go somewhere an operator will see.
 func (s *Store) SetLogger(w io.Writer) {
 	if w == nil {
 		s.logger = nil
@@ -189,98 +83,12 @@ func (s *Store) SetLogger(w io.Writer) {
 	s.logger = log.New(w, "", log.LstdFlags)
 }
 
-// load reads the database into memory.
-//
-// The caller must hold the lock.
-func (s *Store) load() {
-	s.reloadLocked()
-}
-
-// reloadLocked re-reads the database.
-//
-// The database is shared with `tnt server`, which runs in another
-// process, so the in-memory copy can go stale under it. Every operation
-// re-reads before it looks at the data, so both sides see the same
-// thing.
-//
-// The caller must hold the lock.
-func (s *Store) reloadLocked() {
-	if s.db == nil {
-		return
-	}
-	fresh, err := loadState(s.db)
-	if err != nil {
-		// A database that cannot be read is not fatal — keep what we
-		// have.
-		s.logf("could not read the database: %v", err)
-		return
-	}
-	s.data = fresh
-	s.base = cloneState(fresh)
-}
-
-// save writes what changed to the database.
-//
-// The platform writes the projects, the fleets, the machines, the boxes,
-// the publishes and the certificates. The connections are the gateway's,
-// and this does not touch them.
-//
-// The caller must hold the lock.
-func (s *Store) save() error {
-	if s.db == nil {
-		return errNoDatabase
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("start the write: %w", err)
-	}
-	defer tx.Rollback()
-
-	if err := writePlatform(tx, s.base, s.data); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("write the database: %w", err)
-	}
-	s.base = cloneState(s.data)
-	return nil
-}
-
-// saveConnections writes the connections and nothing else.
-//
-// It is the gateway's half of the database: the other collections are
-// left alone, so that recording a connection does not roll back the
-// platform's work.
-//
-// The caller must hold the lock.
-func (s *Store) saveConnections() error {
-	if s.db == nil {
-		return errNoDatabase
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("start the write: %w", err)
-	}
-	defer tx.Rollback()
-
-	if err := writeConnections(tx, s.base, s.data); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("write the database: %w", err)
-	}
-	s.base = cloneState(s.data)
-	return nil
-}
-
 // errNoDatabase says the database could not be opened.
 var errNoDatabase = errors.New("the platform's database could not be opened")
 
 // Backend adapts the store to what the CLI needs from the platform.
 type Backend struct {
-	store *Store
-	// project is the id of the project the caller speaks for. It is
-	// known: the platform checked the signature before it got here.
+	store   *Store
 	project string
 }
 
@@ -293,16 +101,11 @@ func NewBackend(store *Store, project string) *Backend {
 var ErrUnauthorized = errors.New("unknown project")
 
 // CurrentProject returns the project the caller speaks for.
-//
-// The caller is known: the platform checked the signature before it got
-// here. What is left is to say what that project is called and whether it
-// is the system project.
 func (b *Backend) CurrentProject(ctx context.Context) (*api.Project, error) {
-	b.store.mu.Lock()
-	defer b.store.mu.Unlock()
-	b.store.reloadLocked()
-
-	p, err := b.store.projectByID(b.project)
+	if b.store.db == nil {
+		return nil, errNoDatabase
+	}
+	p, err := requireProjectQ(ctx, b.store.db, b.project)
 	if err != nil {
 		return nil, err
 	}
@@ -315,14 +118,6 @@ func (b *Backend) CurrentProject(ctx context.Context) (*api.Project, error) {
 }
 
 // CreateProject registers a project.
-//
-// The public key is the whole credential: the platform keeps it and
-// nothing else, and the id is derived from it — the same key always names
-// the same project.
-//
-// The first project on an empty platform is the system project: somebody
-// has to be able to create the fleets, and an empty platform appoints
-// nobody. After that, the flag is set by editing the database.
 func (b *Backend) CreateProject(ctx context.Context, name, publicKey, id string) (*api.Project, error) {
 	p, err := b.store.CreateProject(ctx, name, publicKey, id)
 	if err != nil {
@@ -338,21 +133,17 @@ func (b *Backend) CreateProject(ctx context.Context, name, publicKey, id string)
 
 // EnsureProject makes a project with a fresh key, if the store does not
 // have one with that name already.
-//
-// The platform creates projects through the API; this is the same thing
-// without the HTTP round trip, for the callers that only need an
-// identity to work with.
 func (s *Store) EnsureProject(name string) (Project, error) {
-	s.mu.Lock()
-	s.reloadLocked()
-	for _, p := range s.data.Projects {
-		if p.Name == name {
-			s.mu.Unlock()
-			return p, nil
-		}
+	if s.db == nil {
+		return Project{}, errNoDatabase
 	}
-	s.mu.Unlock()
-
+	p, err := firstProjectByNameQ(context.Background(), s.db, name)
+	if err == nil {
+		return p, nil
+	}
+	if err != sql.ErrNoRows {
+		return Project{}, fmt.Errorf("look up the project %s: %w", name, err)
+	}
 	key, err := sign.Generate()
 	if err != nil {
 		return Project{}, fmt.Errorf("generate a key: %w", err)
@@ -361,18 +152,10 @@ func (s *Store) EnsureProject(name string) (Project, error) {
 }
 
 // CreateProject registers a project in the store.
-//
-// It is the store's half of the platform's project creation: the public
-// key comes in, the project goes into the records, and the id is derived
-// from the key.
 func (s *Store) CreateProject(ctx context.Context, name, publicKey, id string) (Project, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-
-	// The id is a promise about the key: it is derived from it. A
-	// project that claims another project's id is refused — that is the
-	// whole point of deriving it.
+	if s.db == nil {
+		return Project{}, errNoDatabase
+	}
 	want, err := sign.IDForBase64(publicKey)
 	if err != nil {
 		return Project{}, api.NewFault(400, api.CodeBadRequest,
@@ -385,57 +168,72 @@ func (s *Store) CreateProject(ctx context.Context, name, publicKey, id string) (
 		return Project{}, api.NewFault(400, api.CodeBadRequest,
 			"the project id %q does not match its key — this key names %q", id, want)
 	}
-	for _, existing := range s.data.Projects {
-		if existing.ID == id {
-			return Project{}, api.NewFault(409, api.CodeProjectExists,
-				"the project %q is already there", id)
-		}
-	}
 
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Project{}, fmt.Errorf("start the write: %w", err)
+	}
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM projects WHERE id = ?`, id).Scan(&exists); err != nil {
+		return Project{}, fmt.Errorf("look up the project %s: %w", id, err)
+	}
+	if exists > 0 {
+		return Project{}, api.NewFault(409, api.CodeProjectExists,
+			"the project %q is already there", id)
+	}
+	var total int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects`).Scan(&total); err != nil {
+		return Project{}, fmt.Errorf("count the projects: %w", err)
+	}
 	p := Project{
 		ID:        id,
 		Name:      name,
 		PublicKey: publicKey,
-		System:    len(s.data.Projects) == 0,
+		System:    total == 0,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
-	s.data.Projects = append(s.data.Projects, p)
-
-	if err := s.save(); err != nil {
-		return Project{}, err
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO projects (id, name, public_key, `system`, created_at) VALUES (?, ?, ?, ?, ?)",
+		p.ID, p.Name, p.PublicKey, boolInt(p.System), p.CreatedAt); err != nil {
+		if isDuplicateKey(err) {
+			return Project{}, api.NewFault(409, api.CodeProjectExists,
+				"the project %q is already there", id)
+		}
+		return Project{}, fmt.Errorf("write the project %s: %w", p.ID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Project{}, fmt.Errorf("write the project %s: %w", p.ID, err)
 	}
 	return p, nil
 }
 
 // RotateProjectKey replaces the project's public key.
-//
-// The id stays: it is the project's name in the platform's records, and
-// the boxes it owns still belong to it. What goes away is the old key —
-// whoever held it can no longer sign anything, which is the point.
-//
-// The caller signs this request with the old key, so only the holder of
-// the key may replace it.
 func (b *Backend) RotateProjectKey(ctx context.Context, publicKey string) (*api.Project, error) {
-	b.store.mu.Lock()
-	defer b.store.mu.Unlock()
-	b.store.reloadLocked()
-
-	p, err := b.store.projectByID(b.project)
-	if err != nil {
-		return nil, err
+	if b.store.db == nil {
+		return nil, errNoDatabase
 	}
 	if _, err := sign.IDForBase64(publicKey); err != nil {
 		return nil, api.NewFault(400, api.CodeBadRequest,
 			"the public key is not a key: %v", err)
 	}
-	for i := range b.store.data.Projects {
-		if b.store.data.Projects[i].ID == p.ID {
-			b.store.data.Projects[i].PublicKey = publicKey
-		}
+	tx, err := b.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("start the write: %w", err)
 	}
-
-	if err := b.store.save(); err != nil {
+	defer tx.Rollback()
+	p, err := requireProjectQ(ctx, tx, b.project)
+	if err != nil {
 		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE projects SET public_key = ? WHERE id = ?`, publicKey, p.ID); err != nil {
+		return nil, fmt.Errorf("update the project %s: %w", p.ID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("write the project %s: %w", p.ID, err)
 	}
 	return &api.Project{
 		ID:        p.ID,
@@ -446,94 +244,67 @@ func (b *Backend) RotateProjectKey(ctx context.Context, publicKey string) (*api.
 }
 
 // DeleteProject removes a project.
-//
-// A project that still holds boxes is not deleted: the boxes would lose
-// their project, and the machines carrying them would keep running
-// something nobody may reach. Delete the boxes first.
 func (b *Backend) DeleteProject(ctx context.Context) error {
-	b.store.mu.Lock()
-	defer b.store.mu.Unlock()
-	b.store.reloadLocked()
-
-	p, err := b.store.projectByID(b.project)
+	if b.store.db == nil {
+		return errNoDatabase
+	}
+	tx, err := b.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("start the write: %w", err)
+	}
+	defer tx.Rollback()
+	p, err := requireProjectQ(ctx, tx, b.project)
 	if err != nil {
 		return err
 	}
-	if n := b.store.countProjectBoxes(p.ID); n > 0 {
+	n, err := countProjectBoxesQ(ctx, tx, p.ID)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
 		return api.NewFault(409, api.CodeProjectNotEmpty,
 			"the project %q still holds %d box(es) — delete them first", p.Name, n)
 	}
-
-	kept := b.store.data.Projects[:0]
-	for _, existing := range b.store.data.Projects {
-		if existing.ID != p.ID {
-			kept = append(kept, existing)
-		}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, p.ID); err != nil {
+		return fmt.Errorf("delete the project %s: %w", p.ID, err)
 	}
-	b.store.data.Projects = kept
+	return tx.Commit()
+}
 
-	// The certificates the project got are bearer credentials: they have
-	// to go with it.
-	keptCerts := b.store.data.Certificates[:0]
-	for _, c := range b.store.data.Certificates {
-		if c.Project != p.ID {
-			keptCerts = append(keptCerts, c)
-		}
-	}
-	b.store.data.Certificates = keptCerts
-
-	return b.store.save()
+func countProjectBoxesQ(ctx context.Context, q queryer, projectID string) (int, error) {
+	var n int
+	err := q.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM boxes WHERE project_id = ?`, projectID).Scan(&n)
+	return n, err
 }
 
 // CreateBox creates a sandbox owned by the current project.
-//
-// The client says nothing about where the box goes: the platform places
-// it. It picks the fleet — the newest one the account may use — and then
-// the machine inside that fleet the box runs on.
-//
-// Both steps can fail, and both are the platform's business, not the
-// client's: "no fleet at all" and "no machine to run it on" are errors,
-// not defaults. To an ordinary project they are reported as a plain lack
-// of permission, because the fleet is not its business.
-//
-// A machine that is full is not an error either: the box waits for one
-// that has room, and it says so in its state.
 func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) {
-	b.store.mu.Lock()
-	defer b.store.mu.Unlock()
-	b.store.reloadLocked()
+	if b.store.db == nil {
+		return nil, errNoDatabase
+	}
+	tx, err := b.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("start the write: %w", err)
+	}
+	defer tx.Rollback()
 
-	owner, err := b.store.projectByID(b.project)
+	owner, err := requireProjectQ(ctx, tx, b.project)
 	if err != nil {
 		return nil, err
 	}
-
-	fleet, err := b.store.pickFleet(owner)
+	fleet, err := pickFleetQ(ctx, tx, owner)
 	if err != nil {
 		return nil, err
 	}
-
-	// The machine the box runs on. There may be none: the fleet may
-	// have no machine connected, or every machine of it may be full.
-	// That is not a failure — the box waits for capacity, and the
-	// platform puts it on a machine as soon as one has room.
-	node, placed := b.store.placeBox(fleet)
-
-	// The name is a label the person gives the box, and it is not what
-	// the box is: two boxes of the same project may carry the same
-	// name, and the client asks for the id when a name is not enough
-	// to tell them apart.
+	node, placed, err := placeBoxQ(ctx, tx, fleet)
+	if err != nil {
+		return nil, err
+	}
 	id, err := randomID("box_", 6)
 	if err != nil {
 		return nil, err
 	}
-
-	// A box is made running: it is a machine that has to be booted, and
-	// the platform tells a machine to boot it right away. Nobody has to
-	// come along to wake it up — the first connection finds it awake.
-	//
-	// A box that has no machine to run on is not made running: it waits
-	// for one to come up.
 	state := api.BoxStateRunning
 	if !placed {
 		state = api.BoxStateWaitingCapacity
@@ -542,183 +313,166 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 	if placed {
 		box.Node = node.ID
 	}
-	addEvent(&box, api.EventCreated, "the box was created")
-	if !placed {
-		addEvent(&box, api.BoxStateWaitingCapacity,
-			"the box is waiting for a machine with room")
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO boxes (id, name, state, project_id, fleet_id, node_id)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		box.ID, box.Name, box.State, box.Project, box.Fleet, nullString(box.Node)); err != nil {
+		return nil, fmt.Errorf("write the sandbox %s: %w", box.ID, err)
 	}
-	b.store.data.Boxes = append(b.store.data.Boxes, box)
-
-	if err := b.store.save(); err != nil {
+	if _, err := appendEventTx(ctx, tx, box.ID, api.EventCreated, "the box was created"); err != nil {
 		return nil, err
 	}
-	view := b.store.boxView(owner, box)
+	if !placed {
+		if _, err := appendEventTx(ctx, tx, box.ID, api.BoxStateWaitingCapacity,
+			"the box is waiting for a machine with room"); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("write the sandbox %s: %w", box.ID, err)
+	}
+	view := b.store.boxView(ctx, b.store.db, owner, box)
 	return &view, nil
 }
 
 // DeleteBox deletes a sandbox.
-//
-// It returns the box that was deleted and the publishes that led to it:
-// the machine that carried the box has to stop publishing those ports,
-// and the box's container and files go with it.
-//
-// Only the project that owns the box may delete it. A box that lives in
-// a fleet somebody else may use is still that project's box: a project
-// is the unit of isolation, and what a project may do to another one's
-// things is nothing.
-//
-// The box is named by its id.
 func (b *Backend) DeleteBox(ctx context.Context, boxID string) (Box, []Publish, error) {
-	b.store.mu.Lock()
-	defer b.store.mu.Unlock()
-	b.store.reloadLocked()
-
-	owner, err := b.store.projectByID(b.project)
+	if b.store.db == nil {
+		return Box{}, nil, errNoDatabase
+	}
+	tx, err := b.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Box{}, nil, fmt.Errorf("start the write: %w", err)
+	}
+	defer tx.Rollback()
+	owner, err := requireProjectQ(ctx, tx, b.project)
 	if err != nil {
 		return Box{}, nil, err
 	}
-
-	idx := b.store.boxIndex(boxID)
-	if idx < 0 {
-		return Box{}, nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
-	}
-	if b.store.data.Boxes[idx].Project != owner.ID {
-		// The box is somebody else's. It is not there: the platform
-		// does not say whether it exists.
-		return Box{}, nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
-	}
-
-	deleted := b.store.data.Boxes[idx]
-	kept := b.store.data.Boxes[:0]
-	for i, box := range b.store.data.Boxes {
-		if i != idx {
-			kept = append(kept, box)
-		}
-	}
-	b.store.data.Boxes = kept
-
-	// A deleted box leaves no publish behind: a name that leads to a box
-	// that is gone leads nowhere. The machine is told about them before
-	// they go, so it can stop publishing them.
-	gone := []Publish{}
-	keptPublishes := b.store.data.Publishes[:0]
-	for _, publish := range b.store.data.Publishes {
-		if publish.Box == deleted.ID {
-			gone = append(gone, publish)
-			continue
-		}
-		keptPublishes = append(keptPublishes, publish)
-	}
-	b.store.data.Publishes = keptPublishes
-
-	if err := b.store.save(); err != nil {
+	deleted, found, err := getBoxForUpdateQ(ctx, tx, boxID)
+	if err != nil {
 		return Box{}, nil, err
+	}
+	if !found || deleted.Project != owner.ID {
+		return Box{}, nil, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
+	}
+	gone, err := listPublishesQ(ctx, tx, "p.box_id = ?", "p.id", deleted.ID)
+	if err != nil {
+		return Box{}, nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM boxes WHERE id = ?`, deleted.ID); err != nil {
+		return Box{}, nil, fmt.Errorf("delete the sandbox %s: %w", deleted.ID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Box{}, nil, fmt.Errorf("delete the sandbox %s: %w", deleted.ID, err)
 	}
 	return deleted, gone, nil
 }
 
-// ListBoxes returns the boxes owned by the current account.
-//
-// The order is by name, so the output is stable between runs — a list that
-// shuffles itself is hard to read and hard to diff.
+// ListBoxes returns the boxes owned by the current account, sorted by name.
 func (b *Backend) ListBoxes(ctx context.Context) ([]api.Box, error) {
-	b.store.mu.Lock()
-	defer b.store.mu.Unlock()
-	b.store.reloadLocked()
-
-	owner, err := b.store.projectByID(b.project)
+	if b.store.db == nil {
+		return nil, errNoDatabase
+	}
+	owner, err := requireProjectQ(ctx, b.store.db, b.project)
 	if err != nil {
 		return nil, err
 	}
-
 	boxes := []api.Box{}
-	for _, box := range b.store.data.Boxes {
-		if box.Project != owner.ID {
-			continue
+	if !owner.System {
+		rows, err := b.store.db.QueryContext(ctx,
+			`SELECT b.id, b.name, b.state FROM boxes b
+			  WHERE b.project_id = ? ORDER BY b.name, b.id`, owner.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list the sandboxes: %w", err)
 		}
-		boxes = append(boxes, b.store.boxView(owner, box))
+		defer rows.Close()
+		for rows.Next() {
+			var view api.Box
+			if err := rows.Scan(&view.ID, &view.Name, &view.State); err != nil {
+				return nil, err
+			}
+			boxes = append(boxes, view)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return boxes, nil
 	}
 
-	sort.Slice(boxes, func(i, j int) bool { return boxes[i].Name < boxes[j].Name })
+	rows, err := b.store.db.QueryContext(ctx,
+		`SELECT b.id, b.name, b.state, COALESCE(f.name, ''), COALESCE(b.node_id, ''), COALESCE(n.host, '')
+		   FROM boxes b
+		   LEFT JOIN fleets f ON f.id = b.fleet_id
+		   LEFT JOIN nodes n ON n.id = b.node_id
+		  WHERE b.project_id = ? ORDER BY b.name, b.id`, owner.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list the sandboxes: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var view api.Box
+		if err := rows.Scan(&view.ID, &view.Name, &view.State,
+			&view.Fleet, &view.Node, &view.NodeHost); err != nil {
+			return nil, err
+		}
+		boxes = append(boxes, view)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return boxes, nil
 }
 
 // AllFleets returns every fleet the platform knows about.
-//
-// The keeper looks at them all: how long a box of a fleet may sit idle is
-// the fleet's own business.
 func (s *Store) AllFleets() []Fleet {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-
-	fleets := make([]Fleet, 0, len(s.data.Fleets))
-	fleets = append(fleets, s.data.Fleets...)
+	if s.db == nil {
+		return []Fleet{}
+	}
+	fleets, err := listFleetsQ(context.Background(), s.db)
+	if err != nil {
+		s.logf("could not read the fleets: %v", err)
+		return []Fleet{}
+	}
 	return fleets
 }
 
-// AllBoxes returns every box the platform knows about.
-//
-// The keeper looks at them all: whether a box is idle is the platform's
-// business, not one account's.
+// AllBoxes returns every box the platform knows about, with histories.
 func (s *Store) AllBoxes() []Box {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-
-	boxes := make([]Box, 0, len(s.data.Boxes))
-	boxes = append(boxes, s.data.Boxes...)
+	if s.db == nil {
+		return []Box{}
+	}
+	boxes, err := listBoxesQ(context.Background(), s.db, "", "b.id")
+	if err != nil {
+		s.logf("could not read the sandboxes: %v", err)
+		return []Box{}
+	}
 	return boxes
 }
 
-// countProjectBoxes counts the boxes a project owns.
-func (s *Store) countProjectBoxes(projectID string) int {
-	n := 0
-	for _, box := range s.data.Boxes {
-		if box.Project == projectID {
-			n++
-		}
+// projectByID reads the project or returns the unknown-project fault.
+func (s *Store) projectByID(ctx context.Context, id string) (Project, error) {
+	if s.db == nil {
+		return Project{}, errNoDatabase
 	}
-	return n
-}
-
-// projectByID returns the project with that id.
-//
-// The caller must hold the lock. A project that is not there is a fault:
-// the signature was checked before, so the caller named a project that
-// does not exist.
-func (s *Store) projectByID(id string) (Project, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return Project{}, api.NewFault(401, api.CodeUnknownProject,
-			"the request names no project")
-	}
-	for _, p := range s.data.Projects {
-		if p.ID == id {
-			return p, nil
-		}
-	}
-	return Project{}, api.NewFault(401, api.CodeUnknownProject,
-		"the platform does not know the project %q", id)
+	return requireProjectQ(ctx, s.db, id)
 }
 
 // ProjectByID returns the project with that id, if it is known.
-//
-// This is the strict lookup: it never invents a project. The platform API
-// server uses it to find the key a signature has to be checked against.
 func (s *Store) ProjectByID(id string) (Project, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-
+	if s.db == nil {
+		return Project{}, false
+	}
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return Project{}, false
 	}
-	for _, p := range s.data.Projects {
-		if p.ID == id {
-			return p, true
-		}
+	p, err := getProjectQ(context.Background(), s.db, id)
+	if err == nil {
+		return p, true
+	}
+	if err != sql.ErrNoRows {
+		s.logf("could not read the project %s: %v", id, err)
 	}
 	return Project{}, false
 }
@@ -729,27 +483,81 @@ func (s *Store) DSN() string {
 }
 
 // BoxByProject looks a box up by name for a project id.
-//
-// A name does not name a box: a project may have two boxes with the same
-// name, and this finds the first of them. The API addresses a box by its
-// id — BoxByID is what the request paths use.
-//
-// This is the gateway's lookup: the caller's identity comes from its client
-// certificate, which carries the project id and nothing else.
 func (s *Store) BoxByProject(projectID, name string) (Box, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-
-	if projectID == "" {
+	if s.db == nil || projectID == "" {
 		return Box{}, false
 	}
-	for _, b := range s.data.Boxes {
-		if b.Project == projectID && b.Name == name {
-			return b, true
+	boxes, err := listBoxesQ(context.Background(), s.db,
+		"b.project_id = ? AND b.name = ?", "b.id LIMIT 1", projectID, name)
+	if err != nil {
+		s.logf("could not read the sandbox %s: %v", name, err)
+		return Box{}, false
+	}
+	if len(boxes) == 0 {
+		return Box{}, false
+	}
+	return boxes[0], true
+}
+
+// BoxByID returns a box by its id.
+func (s *Store) BoxByID(id string) (Box, bool) {
+	if s.db == nil {
+		return Box{}, false
+	}
+	box, found, err := getBoxQ(context.Background(), s.db, id)
+	if err != nil {
+		s.logf("could not read the sandbox %s: %v", id, err)
+		return Box{}, false
+	}
+	return box, found
+}
+
+// boxView projects a box for the API.
+func (s *Store) boxView(ctx context.Context, q queryer, project Project, box Box) api.Box {
+	view := api.Box{ID: box.ID, Name: box.Name, State: box.State}
+	if !project.System {
+		return view
+	}
+	if box.Fleet != "" {
+		var name string
+		if err := q.QueryRowContext(ctx,
+			`SELECT name FROM fleets WHERE id = ?`, box.Fleet).Scan(&name); err == nil {
+			view.Fleet = name
 		}
 	}
-	return Box{}, false
+	if box.Node != "" {
+		var host string
+		if err := q.QueryRowContext(ctx,
+			`SELECT host FROM nodes WHERE id = ?`, box.Node).Scan(&host); err == nil {
+			view.Node = box.Node
+			view.NodeHost = host
+		}
+	}
+	return view
+}
+
+// nullString is an empty string as the database keeps it: nothing.
+func nullString(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
+
+// nullInt leaves a number out when there is one:
+func nullInt(v int) any {
+	if v == 0 {
+		return nil
+	}
+	return v
+}
+
+// boolInt is a boolean as the database keeps it: 1 or 0.
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 // randomID returns a fresh identifier with a prefix.

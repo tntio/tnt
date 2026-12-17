@@ -650,6 +650,41 @@ func TestExportAndForcedCompact(t *testing.T) {
 	}
 }
 
+func TestDiscardUntouchedBlockDoesNotExhaustWriteBudget(t *testing.T) {
+	oldSoft, oldHard := unpublishedSoftLimit, unpublishedHardLimit
+	unpublishedSoftLimit = 8 * pageSize
+	unpublishedHardLimit = 16 * pageSize
+	defer func() {
+		unpublishedSoftLimit = oldSoft
+		unpublishedHardLimit = oldHard
+	}()
+
+	const size = int64(1 << 20)
+	f := newFakeBlockPlatform(t, size)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := ForBox(ctx, f.client(), api.Block{
+		ID: "blk_test", Name: "data", Size: api.FormatBlockSize(size), FS: api.BlockFSExt4,
+	}, "w1", "t1")
+	if err != nil {
+		t.Fatalf("ForBox: %v", err)
+	}
+	defer w.Abort(context.Background())
+
+	done := make(chan error, 1)
+	go func() {
+		done <- w.WriteZeroesAt(0, size)
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("WriteZeroesAt on an untouched block: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("discarding an untouched block blocked on the unpublished-write budget")
+	}
+}
+
 func TestWriteZeroesAboveHardLimitPublishesWithoutDeadlock(t *testing.T) {
 	oldSoft, oldHard := unpublishedSoftLimit, unpublishedHardLimit
 	unpublishedSoftLimit = 8 * pageSize

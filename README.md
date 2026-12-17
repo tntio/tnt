@@ -33,11 +33,11 @@ cd tnt && go build .
 
 ## It talks to a platform server
 
-The platform API lives at `https://tnthub.com/api/v1/` by default. `tnt`
+The platform API lives at `https://api.tnthub.com/api/v1/` by default. `tnt`
 never starts a platform inside itself: every command goes to a platform
 endpoint — the one named with `tnt project create <name> --endpoint <url>`,
 the one in `$TNT_BASE_URL`, or the one remembered with the current project.
-When none names one, the client uses `https://tnthub.com/api/v1`; if that
+When none names one, the client uses `https://api.tnthub.com/api/v1`; if that
 server cannot be reached, the command fails.
 
 For development, run the platform and gateway locally and point the project
@@ -115,10 +115,10 @@ tnt project create web --endpoint https://tnthub.com
 address is remembered with the project, and later commands talk to the same
 platform without naming it again. Without it, the command uses the platform
 remembered with the current project, then the default endpoint
-(`https://tnthub.com`); if that server cannot be reached, the command fails.
+(`https://api.tnthub.com`); if that server cannot be reached, the command fails.
 
 The address is the host: the `/api/v1` prefix is part of the protocol, and
-the client adds it. `https://tnthub.com/api/v1` works too.
+the client adds it. `https://api.tnthub.com/api/v1` works too.
 
 What the project remembers is the host, without the prefix — the prefix is
 the product's business, and the user's own files do not carry it:

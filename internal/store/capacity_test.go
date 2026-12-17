@@ -289,16 +289,9 @@ func TestReclaimBox_TheMachineSaysItHasNoSuchBox(t *testing.T) {
 // mustBox returns a box from the store, or fails the test.
 func mustBox(t *testing.T, store *Store, id string) Box {
 	t.Helper()
-
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	store.reloadLocked()
-
-	for _, box := range store.data.Boxes {
-		if box.ID == id {
-			return box
-		}
+	box, ok := store.BoxByID(id)
+	if !ok {
+		t.Fatalf("the box %s is not there", id)
 	}
-	t.Fatalf("the box %s is not there", id)
-	return Box{}
+	return box
 }

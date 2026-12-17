@@ -24,7 +24,7 @@ CREATE TABLE projects (
   id         VARCHAR(128) NOT NULL,
   name       VARCHAR(255) NOT NULL,
   public_key VARCHAR(1024) NOT NULL,
-  system     TINYINT NOT NULL DEFAULT 0,
+  `system`   TINYINT NOT NULL DEFAULT 0,
   created_at VARCHAR(64) NOT NULL,
   PRIMARY KEY (id),
   KEY projects_name (name)

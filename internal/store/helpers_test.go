@@ -5,32 +5,12 @@ import (
 	"testing"
 
 	"gitea.com/tnthub/tnt/internal/api"
-	"gitea.com/tnthub/tnt/internal/sign"
 )
 
 // ensureProject makes a project for a test.
-//
-// The platform creates projects through the API; the tests need one
-// without an HTTP round trip. The name is what the test calls it, and
-// the same name always means the same project.
 func ensureProject(t *testing.T, st *Store, name string) Project {
 	t.Helper()
-
-	st.mu.Lock()
-	st.reloadLocked()
-	for _, p := range st.data.Projects {
-		if p.Name == name {
-			st.mu.Unlock()
-			return p
-		}
-	}
-	st.mu.Unlock()
-
-	key, err := sign.Generate()
-	if err != nil {
-		t.Fatalf("generate a key: %v", err)
-	}
-	p, err := st.CreateProject(context.Background(), name, key.PublicKeyBase64(), "")
+	p, err := st.EnsureProject(name)
 	if err != nil {
 		t.Fatalf("create the project %s: %v", name, err)
 	}
@@ -50,18 +30,11 @@ func backendFor(t *testing.T, st *Store, name string) *Backend {
 // so they look the id up before they use it.
 func fleetIDOf(t *testing.T, b *Backend, name string) string {
 	t.Helper()
-
-	b.store.mu.Lock()
-	defer b.store.mu.Unlock()
-	b.store.reloadLocked()
-
-	for _, fleet := range b.store.data.Fleets {
-		if fleet.Name == name {
-			return fleet.ID
-		}
+	var id string
+	if err := b.store.db.QueryRow(`SELECT id FROM fleets WHERE name = ?`, name).Scan(&id); err != nil {
+		t.Fatalf("there is no fleet named %q: %v", name, err)
 	}
-	t.Fatalf("there is no fleet named %q", name)
-	return ""
+	return id
 }
 
 // joinFleet puts the calling project on a fleet's member list.
@@ -94,18 +67,14 @@ func usableFleet(t *testing.T, b *Backend, name string) *api.Fleet {
 // they look the id up before they use it.
 func boxIDOf(t *testing.T, b *Backend, name string) string {
 	t.Helper()
-
-	b.store.mu.Lock()
-	defer b.store.mu.Unlock()
-	b.store.reloadLocked()
-
-	for _, box := range b.store.data.Boxes {
-		if box.Name == name && box.Project == b.project {
-			return box.ID
-		}
+	var id string
+	err := b.store.db.QueryRow(
+		`SELECT id FROM boxes WHERE name = ? AND project_id = ? ORDER BY id LIMIT 1`,
+		name, b.project).Scan(&id)
+	if err != nil {
+		t.Fatalf("there is no box named %q: %v", name, err)
 	}
-	t.Fatalf("there is no box named %q", name)
-	return ""
+	return id
 }
 
 // aBox is a box with a way into it.
@@ -152,22 +121,47 @@ func aBox(t *testing.T, st *Store, name string) aBoxFixture {
 // thing the platform will grow into a database column.
 func makeSystem(t *testing.T, st *Store, projectID string) {
 	t.Helper()
-
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.reloadLocked()
-
-	found := false
-	for i := range st.data.Projects {
-		if st.data.Projects[i].ID == projectID {
-			st.data.Projects[i].System = true
-			found = true
-		}
+	res, err := st.db.Exec("UPDATE projects SET `system` = 1 WHERE id = ?", projectID)
+	if err != nil {
+		t.Fatalf("appoint the system project: %v", err)
 	}
-	if !found {
+	if n, _ := res.RowsAffected(); n == 0 {
 		t.Fatalf("the database has no project %q", projectID)
 	}
-	if err := st.save(); err != nil {
-		t.Fatalf("save failed: %v", err)
+}
+
+// setFleetPublic sets the public flag directly in the database, as an
+// operator editing the row would.
+func setFleetPublic(t *testing.T, st *Store, name string, public bool) {
+	t.Helper()
+	if _, err := st.db.Exec(`UPDATE fleets SET public = ? WHERE name = ?`, boolInt(public), name); err != nil {
+		t.Fatalf("set fleet %s public: %v", name, err)
 	}
+}
+
+// addFleetMember adds a project to a fleet directly in the database.
+func addFleetMember(t *testing.T, st *Store, fleetName, projectID string) {
+	t.Helper()
+	var fleetID string
+	if err := st.db.QueryRow(`SELECT id FROM fleets WHERE name = ?`, fleetName).Scan(&fleetID); err != nil {
+		t.Fatalf("find fleet %s: %v", fleetName, err)
+	}
+	if _, err := st.db.Exec(
+		`INSERT IGNORE INTO fleet_members (fleet_id, project_id) VALUES (?, ?)`,
+		fleetID, projectID); err != nil {
+		t.Fatalf("add member %s to fleet %s: %v", projectID, fleetName, err)
+	}
+}
+
+// fleetMemberCount returns how many projects are on a fleet's roster.
+func fleetMemberCount(t *testing.T, st *Store, fleetName string) int {
+	t.Helper()
+	var n int
+	err := st.db.QueryRow(
+		`SELECT COUNT(*) FROM fleet_members fm
+		   JOIN fleets f ON f.id = fm.fleet_id WHERE f.name = ?`, fleetName).Scan(&n)
+	if err != nil {
+		t.Fatalf("count members of fleet %s: %v", fleetName, err)
+	}
+	return n
 }
