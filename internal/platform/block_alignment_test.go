@@ -19,6 +19,7 @@ import (
 type blockTestStore struct {
 	mu        sync.Mutex
 	data      map[string][]byte
+	modified  map[string]time.Time
 	uploads   map[string]string
 	aborted   []string
 	completed int
@@ -27,7 +28,11 @@ type blockTestStore struct {
 }
 
 func newBlockTestStore() *blockTestStore {
-	return &blockTestStore{data: map[string][]byte{}, uploads: map[string]string{}}
+	return &blockTestStore{
+		data:     map[string][]byte{},
+		modified: map[string]time.Time{},
+		uploads:  map[string]string{},
+	}
 }
 
 func (o *blockTestStore) PresignPut(key string, _ time.Duration) (string, error) {
@@ -85,6 +90,7 @@ func (o *blockTestStore) Put(_ context.Context, key string, data []byte) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.data[key] = append([]byte(nil), data...)
+	o.modified[key] = time.Now()
 	return nil
 }
 func (o *blockTestStore) Delete(_ context.Context, key string) error {
@@ -94,17 +100,17 @@ func (o *blockTestStore) Delete(_ context.Context, key string) error {
 	o.deleted = append(o.deleted, key)
 	return nil
 }
-func (o *blockTestStore) Walk(_ context.Context, prefix string, fn func(keys []string) error) error {
+func (o *blockTestStore) Walk(_ context.Context, prefix string, fn func(objects []blockstore.ListedObject) error) error {
 	o.mu.Lock()
 	o.listCalls++
-	out := []string{}
+	out := []blockstore.ListedObject{}
 	for key := range o.data {
 		if strings.HasPrefix(key, prefix) {
-			out = append(out, key)
+			out = append(out, blockstore.ListedObject{Key: key, LastModified: o.modified[key]})
 		}
 	}
 	o.mu.Unlock()
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	if len(out) == 0 {
 		return nil
 	}

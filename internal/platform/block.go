@@ -1106,10 +1106,14 @@ func (s *Server) releaseBoxBlock(boxID string) {
 // blockSweeperTick is how often expired leases are looked at.
 const blockSweeperTick = 5 * time.Second
 
-// blockObjectGrace is how long an unreferenced block object must stay
-// unreferenced before the sweeper deletes it. It is a variable so tests can
-// shorten it without adding a command-line knob.
+// blockObjectGrace is the minimum age of an object before the sweeper may
+// mark it as garbage. It is a variable so tests can shorten it without adding
+// a command-line knob.
 var blockObjectGrace = time.Hour
+
+// blockGCLockName is the database advisory lock that keeps only one GC sweep
+// running across all API instances.
+const blockGCLockName = "tnt:block-gc-scan"
 
 func (s *Server) runBlockSweeper(ctx context.Context) {
 	ticker := time.NewTicker(blockSweeperTick)
@@ -1139,7 +1143,23 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 	if s.blocks == nil {
 		return
 	}
+	gcLock, locked, err := s.blocks.AcquireGCLock(ctx, blockGCLockName, 1)
+	if err != nil {
+		s.hub.logf("could not acquire the block GC lock: %v", err)
+		return
+	}
+	if !locked {
+		return
+	}
+	defer func() {
+		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := gcLock.Release(releaseCtx); err != nil {
+			s.hub.logf("could not release the block GC lock: %v", err)
+		}
+	}()
 	now := time.Now()
+	cutoff := now.Add(-blockObjectGrace)
 	pendingMultipart, _ := s.blocks.MultipartUploads(ctx)
 	expired, err := s.blocks.SweepExpired(ctx, now)
 	if err != nil {
@@ -1174,14 +1194,16 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 			s.hub.logf("could not collect live block objects: %v", liveErr)
 			return
 		}
-		err := s.objects.Walk(ctx, blockPrefix, func(keys []string) error {
-			liveKeys := make([]string, 0, len(keys))
-			garbageKeys := make([]string, 0, len(keys))
-			for _, key := range keys {
-				if live.Test(key) {
-					liveKeys = append(liveKeys, key)
-				} else {
-					garbageKeys = append(garbageKeys, key)
+		err := s.objects.Walk(ctx, blockPrefix, func(objects []blockstore.ListedObject) error {
+			liveKeys := make([]string, 0, len(objects))
+			garbageKeys := make([]string, 0, len(objects))
+			for _, object := range objects {
+				if live.Test(object.Key) {
+					liveKeys = append(liveKeys, object.Key)
+					continue
+				}
+				if !object.LastModified.After(cutoff) {
+					garbageKeys = append(garbageKeys, object.Key)
 				}
 			}
 			return s.blocks.RecordGCBatch(ctx, liveKeys, garbageKeys, now)
@@ -1194,7 +1216,7 @@ func (s *Server) sweepBlocks(ctx context.Context) {
 			s.blockGCListedAt = now
 		}
 	}
-	due, err := s.blocks.ClaimGCDue(ctx, now.Add(-blockObjectGrace), now, blockGCDeleteLimit)
+	due, err := s.blocks.ClaimGCDue(ctx, now, blockGCDeleteLimit)
 	if err != nil {
 		s.hub.logf("could not claim block garbage: %v", err)
 	} else {

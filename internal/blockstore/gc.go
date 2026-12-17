@@ -2,10 +2,55 @@ package blockstore
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
 
 const gcDeletedKeep = 7 * 24 * time.Hour
+
+// GCLock is a named database advisory lock held on a dedicated connection.
+type GCLock struct {
+	conn *sql.Conn
+	name string
+}
+
+// AcquireGCLock tries to take a named advisory lock. The lock is scoped to
+// the database cluster and is released by Release or when the connection
+// closes.
+func (s *MySQL) AcquireGCLock(ctx context.Context, name string, timeoutSeconds int) (*GCLock, bool, error) {
+	if timeoutSeconds < 1 {
+		// TiDB converts out-of-range timeouts to its one-second minimum.
+		timeoutSeconds = 1
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	var got sql.NullInt64
+	if err := conn.QueryRowContext(ctx, `SELECT GET_LOCK(?, ?)`, name, timeoutSeconds).Scan(&got); err != nil {
+		_ = conn.Close()
+		return nil, false, err
+	}
+	if !got.Valid || got.Int64 != 1 {
+		_ = conn.Close()
+		return nil, false, nil
+	}
+	return &GCLock{conn: conn, name: name}, true, nil
+}
+
+// Release releases the advisory lock and its connection.
+func (l *GCLock) Release(ctx context.Context) error {
+	if l == nil || l.conn == nil {
+		return nil
+	}
+	var released sql.NullInt64
+	err := l.conn.QueryRowContext(ctx, `SELECT RELEASE_LOCK(?)`, l.name).Scan(&released)
+	if closeErr := l.conn.Close(); err == nil {
+		err = closeErr
+	}
+	l.conn = nil
+	return err
+}
 
 // gcStamp is fixed-width so text ordering and scan markers remain exact.
 const gcTimeLayout = "2006-01-02T15:04:05.000000000Z"
@@ -89,8 +134,8 @@ func (s *MySQL) FinishGCScan(ctx context.Context, now time.Time) error {
 	return tx.Commit()
 }
 
-// ClaimGCDue takes ownership of marked objects whose grace period expired.
-func (s *MySQL) ClaimGCDue(ctx context.Context, cutoff, now time.Time, limit int) ([]GCObject, error) {
+// ClaimGCDue takes ownership of marked objects.
+func (s *MySQL) ClaimGCDue(ctx context.Context, now time.Time, limit int) ([]GCObject, error) {
 	if limit <= 0 {
 		limit = 1000
 	}
@@ -101,8 +146,8 @@ func (s *MySQL) ClaimGCDue(ctx context.Context, cutoff, now time.Time, limit int
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `SELECT object_key, first_unreferenced_at, last_checked_at, status, COALESCE(deleted_at,'')
 		FROM block_gc_objects
-		WHERE status = 'marked' AND first_unreferenced_at <= ?
-		ORDER BY first_unreferenced_at, object_key LIMIT ?`, gcStamp(cutoff), limit)
+		WHERE status = 'marked'
+		ORDER BY first_unreferenced_at, object_key LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

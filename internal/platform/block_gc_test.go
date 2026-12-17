@@ -33,15 +33,23 @@ func TestBlockSweeperDefersUnreferencedObjectsForGracePeriod(t *testing.T) {
 	objects.data[dead] = []byte("dead")
 	srv.setBlockObjects(objects)
 
-	oldGrace := blockObjectGrace
-	defer func() { blockObjectGrace = oldGrace }()
-	blockObjectGrace = time.Hour
+	oldGrace, oldInterval := blockObjectGrace, blockGCListInterval
+	defer func() { blockObjectGrace, blockGCListInterval = oldGrace, oldInterval }()
+	blockObjectGrace, blockGCListInterval = time.Hour, 0
+	objects.modified[dead] = time.Now()
 	srv.sweepBlocks(context.Background())
 	if len(objects.deleted) != 0 {
 		t.Fatalf("sweeper deleted an unreferenced object before the grace period: %v", objects.deleted)
 	}
+	var marked int
+	if err := srv.blocks.DB().QueryRow(`SELECT COUNT(*) FROM block_gc_objects`).Scan(&marked); err != nil {
+		t.Fatalf("count gc objects: %v", err)
+	}
+	if marked != 0 {
+		t.Fatalf("sweeper marked %d young object(s) for deletion", marked)
+	}
 
-	blockObjectGrace = 0
+	objects.modified[dead] = time.Now().Add(-2 * time.Hour)
 	srv.sweepBlocks(context.Background())
 	deleted := map[string]bool{}
 	for _, key := range objects.deleted {

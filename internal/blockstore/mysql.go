@@ -52,8 +52,8 @@ func Open(dsn string) (*MySQL, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open block metadata: %w", err)
 	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(2)
 	if err := db.Ping(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("open block metadata: %w", err)
