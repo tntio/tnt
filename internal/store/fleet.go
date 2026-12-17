@@ -922,6 +922,12 @@ func (s *Store) PlaceBox(boxID string) (Box, Node, string, error) {
 	if !found {
 		return Box{}, Node{}, "", api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
 	}
+	// A box that is stopping must finish its final checkpoint and release
+	// its root block writer before anything may place or start it again.
+	if box.State == api.BoxStateStopping {
+		return Box{}, Node{}, "", api.NewFault(409, api.CodeBoxStopping,
+			"the box %q is stopping — wait for it to stop before starting it", box.Name)
+	}
 	fleet, err := getFleetQ(ctx, tx, box.Fleet)
 	if err == sql.ErrNoRows {
 		return Box{}, Node{}, "", api.NewFault(404, api.CodeFleetNotFound,

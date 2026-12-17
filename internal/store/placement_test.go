@@ -252,3 +252,35 @@ func TestCreateFleet_TheFleetCarriesTheBoxSettings(t *testing.T) {
 		t.Errorf("the fleet's boxes are %d CPUs and %d MiB, want 2 and 1024", fleet.CPUs, fleet.MemoryMiB)
 	}
 }
+
+// TestPlaceBox_StoppingBoxIsNotPlaced is the stop/wake race at the store.
+//
+// A box that is stopping is still finishing its final checkpoint and
+// releasing its root block writer. Placing it again would race the old
+// writer with a new mount, so the store refuses it until it is asleep.
+func TestPlaceBox_StoppingBoxIsNotPlaced(t *testing.T) {
+	store, backend := newFleetBackend(t, "tok_abc")
+	usableFleet(t, backend, "team")
+	if _, err := backend.RegisterNode(context.Background(), fleetIDOf(t, backend, "team"), "web-01", true); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
+	box, err := backend.CreateBox(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+	if err := store.SetBoxState(box.ID, api.BoxStateStopping,
+		"the box was put to sleep by hand"); err != nil {
+		t.Fatalf("SetBoxState failed: %v", err)
+	}
+
+	_, _, _, err = store.PlaceBox(box.ID)
+	if err == nil {
+		t.Fatal("the stopping box was placed")
+	}
+	if fault, ok := api.AsFault(err); !ok || fault.Code != api.CodeBoxStopping {
+		t.Fatalf("error = %v, want a box_stopping fault", err)
+	}
+	if got := boxState(t, store, box.ID); got != api.BoxStateStopping {
+		t.Errorf("the box is %q, want %q", got, api.BoxStateStopping)
+	}
+}

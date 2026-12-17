@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"gitea.com/tnthub/tnt/internal/api"
 	"gitea.com/tnthub/tnt/internal/node"
 	"gitea.com/tnthub/tnt/internal/pki"
 	"gitea.com/tnthub/tnt/internal/store"
@@ -56,6 +58,20 @@ const publicPoll = 50 * time.Millisecond
 // wakeRequestTimeout is how long the platform may take to accept a wake
 // request.
 const wakeRequestTimeout = 5 * time.Second
+
+// errBoxStopping says the platform refused a wake because the box is
+// still stopping. The gateway keeps waiting and asks again until the box
+// has finished stopping, so the client's connection stays open.
+var errBoxStopping = errors.New("the box is stopping")
+
+// stoppingPoll is how often a waiting public connection asks the platform
+// to wake a box that is still stopping.
+const stoppingPoll = 500 * time.Millisecond
+
+// stoppingWaitLimit bounds how long a public connection waits for a box
+// that is stopping to finish its final checkpoint. The normal boot wait
+// starts after the box has stopped.
+const stoppingWaitLimit = 5 * time.Minute
 
 // connectionHeartbeat is how often the gateway says that it is still
 // there.
@@ -131,7 +147,15 @@ type Gateway struct {
 	pending map[string]chan *workConn
 	// waking holds the boxes a public connection is waking, so a
 	// hundred clients arriving at once wake a box once.
-	waking map[string]chan struct{}
+	waking map[string]*wakeCall
+}
+
+// wakeCall is one in-flight wake request shared by the public connections
+// waiting on it. All of them get the same answer, including a refusal
+// because the box is stopping.
+type wakeCall struct {
+	done chan struct{}
+	err  error
 }
 
 // workConn is a connection a machine opened to carry one client's bytes.
@@ -200,7 +224,7 @@ func NewGateway(store *store.Store) (*Gateway, error) {
 		id:       gatewayID(),
 		controls: map[string]*control{},
 		pending:  map[string]chan *workConn{},
-		waking:   map[string]chan struct{}{},
+		waking:   map[string]*wakeCall{},
 	}, nil
 }
 
@@ -678,8 +702,8 @@ func (g *Gateway) public(conn net.Conn, publish store.Publish, from string) {
 	// The certificate is not the client's: a public publish has no
 	// account. The connection belongs to the project that published the
 	// port, which is what the connections table says.
-	control, ok := g.controlFor(publish)
-	if !ok {
+	control, err := g.controlFor(publish)
+	if err != nil {
 		g.logf("public publish=%s: the box is not reachable", publish.ID)
 		return
 	}
@@ -750,22 +774,67 @@ func (g *Gateway) serveWork(conn net.Conn, work *workConn, workID string) {
 
 // controlFor returns the machine's control connection for a publish,
 // waking the box if there is none.
-func (g *Gateway) controlFor(publish store.Publish) (*control, bool) {
+//
+// A box that is stopping is asked for its final checkpoint and writer
+// release first. The gateway keeps the client waiting and asks again
+// until the box has stopped, then wakes it.
+func (g *Gateway) controlFor(publish store.Publish) (*control, error) {
 	if c := g.control(publish.ID); c != nil {
-		return c, true
-	}
-
-	if err := g.wake(publish); err != nil {
-		g.logf("public publish=%s: could not wake the box: %v", publish.ID, err)
+		return c, nil
 	}
 
 	deadline := time.Now().Add(g.waits())
+	stoppingDeadline := time.Now().Add(stoppingWaitLimit)
+	waitingStopping := false
 	for {
 		if c := g.control(publish.ID); c != nil {
-			return c, true
+			return c, nil
+		}
+		if waitingStopping {
+			if time.Now().After(stoppingDeadline) {
+				return nil, fmt.Errorf("the box stayed stopping before the timeout")
+			}
+		} else if time.Now().After(deadline) {
+			return nil, fmt.Errorf("the box did not come up before the timeout")
+		}
+
+		err := g.wake(publish)
+		if err == nil {
+			if waitingStopping {
+				deadline = time.Now().Add(g.waits())
+			}
+			return g.waitControl(publish.ID, deadline)
+		}
+		if errors.Is(err, errBoxStopping) {
+			if !waitingStopping {
+				g.logf("public publish=%s: the box is stopping — waiting for it to stop", publish.ID)
+				waitingStopping = true
+			}
+			pause := stoppingPoll
+			if remaining := time.Until(stoppingDeadline); remaining < pause {
+				pause = remaining
+			}
+			if pause > 0 {
+				time.Sleep(pause)
+			}
+			continue
+		}
+		if waitingStopping {
+			deadline = time.Now().Add(g.waits())
+		}
+		g.logf("public publish=%s: could not wake the box: %v", publish.ID, err)
+		return g.waitControl(publish.ID, deadline)
+	}
+}
+
+// waitControl waits for a publish's control connection until the deadline.
+func (g *Gateway) waitControl(publishID string, deadline time.Time) (*control, error) {
+	for {
+		if c := g.control(publishID); c != nil {
+			return c, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, false
+			return nil, fmt.Errorf("the box did not come up before the timeout")
 		}
 		time.Sleep(publicPoll)
 	}
@@ -785,27 +854,28 @@ func (g *Gateway) control(id string) *control {
 // the control connection, which is the thing that says the box is up.
 func (g *Gateway) wake(publish store.Publish) error {
 	g.mu.Lock()
-	if ch, ok := g.waking[publish.Box]; ok {
+	if call, ok := g.waking[publish.Box]; ok {
 		g.mu.Unlock()
 		select {
-		case <-ch:
-			return nil
+		case <-call.done:
+			return call.err
 		case <-time.After(wakeRequestTimeout):
 			return fmt.Errorf("the box is already being woken")
 		}
 	}
-	ch := make(chan struct{})
-	g.waking[publish.Box] = ch
+	call := &wakeCall{done: make(chan struct{})}
+	g.waking[publish.Box] = call
 	g.mu.Unlock()
 
-	defer func() {
-		g.mu.Lock()
-		delete(g.waking, publish.Box)
-		close(ch)
-		g.mu.Unlock()
-	}()
+	err := g.postWake(publish.ID)
+	call.err = err
 
-	return g.postWake(publish.ID)
+	g.mu.Lock()
+	delete(g.waking, publish.Box)
+	close(call.done)
+	g.mu.Unlock()
+
+	return err
 }
 
 // postWake sends the wake request to the platform.
@@ -838,6 +908,19 @@ func (g *Gateway) postWake(publishID string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
+		var envelope struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&envelope)
+		if resp.StatusCode == http.StatusConflict && envelope.Error.Code == api.CodeBoxStopping {
+			return errBoxStopping
+		}
+		if msg := strings.TrimSpace(envelope.Error.Message); msg != "" {
+			return fmt.Errorf("the platform answered %s: %s", resp.Status, msg)
+		}
 		return fmt.Errorf("the platform answered %s", resp.Status)
 	}
 	return nil
