@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // The states a box is in.
@@ -216,8 +217,14 @@ func (c *Client) StartBox(ctx context.Context, id string) (*Box, error) {
 // The machine stops the container and keeps the files: the box is asleep,
 // not gone, and the next start brings it back.
 func (c *Client) StopBox(ctx context.Context, id string) (*Box, error) {
+	// Stopping may wait for a final root block checkpoint to upload.
+	// Give this one request a longer HTTP timeout than ordinary calls.
+	cc := *c
+	if cc.HTTP == nil {
+		cc.HTTP = &http.Client{Timeout: 4 * time.Minute}
+	}
 	var b Box
-	if err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathBoxStop, url.PathEscape(id)), nil, &b); err != nil {
+	if err := cc.do(ctx, http.MethodPost, fmt.Sprintf(pathBoxStop, url.PathEscape(id)), nil, &b); err != nil {
 		return nil, err
 	}
 	return &b, nil

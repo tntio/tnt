@@ -1115,13 +1115,18 @@ func (s *Server) stopBox(w http.ResponseWriter, r *http.Request, id string) {
 			// Waiting for that answer is what makes "stopped" mean the
 			// checkpoint is committed. Wait longer than the machine's
 			// own stop budget so the platform never races it by
-			// releasing the block lease early.
-			deadline := time.Now().Add(45 * time.Second)
+			// releasing the block lease early. A machine that gives up
+			// reports an error and is not made to wait out the deadline.
+			deadline := time.Now().Add(3 * time.Minute)
 			for time.Now().Before(deadline) {
 				view, found := s.store.BoxByID(box.ID)
 				if found && view.State == api.BoxStateSuspend {
 					box = view
 					waited = true
+					break
+				}
+				if found && view.State == api.BoxStateError {
+					box = view
 					break
 				}
 				time.Sleep(100 * time.Millisecond)
@@ -1138,7 +1143,10 @@ func (s *Server) stopBox(w http.ResponseWriter, r *http.Request, id string) {
 			s.hub.logf("could not record the state of the box %s: %v", box.ID, err)
 		}
 		if s.blocks != nil {
-			if err := s.blocks.ReleaseBox(r.Context(), box.ID); err != nil {
+			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+			err := s.blocks.ReleaseBox(releaseCtx, box.ID)
+			cancel()
+			if err != nil {
 				s.hub.logf("could not release the root block of the box %s: %v", box.ID, err)
 			}
 		}

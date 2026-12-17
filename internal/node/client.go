@@ -52,12 +52,13 @@ const startTimeout = 5 * time.Minute
 // a network timeout rather than a boot timeout.
 const registerTimeout = 15 * time.Second
 
-// stopTimeout is how long a box that is being put to sleep may take.
-//
-// Stopping a box is a matter of asking the runtime to stop a container: it
-// should be quick, and a runtime that cannot do it must not hold the
-// machine still.
+// stopTimeout is how long stopping the container itself may take.
 const stopTimeout = 30 * time.Second
+
+// stopCheckpointTimeout is how long the final root block checkpoint may
+// take after the container is stopped. Objects can be large and the
+// object store can be slow, so this is separate from the container stop.
+const stopCheckpointTimeout = 2 * time.Minute
 
 // shutdownTimeout is how long Close may spend stopping boxes whose root
 // blocks are mounted in this process and finishing those blocks.
@@ -501,17 +502,20 @@ func (c *Client) sleep(msg Message) {
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
-		defer cancel()
-
 		if err := c.Sandbox.Stop(ctx, msg.BoxID); err != nil {
+			cancel()
 			c.logf("could not put the box %s to sleep: %v", msg.Box, err)
 			c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
 			return
 		}
+		cancel()
 
 		// The final checkpoint of the root block is committed before
-		// the box says it is asleep.
-		if err := c.closeBlock(ctx, msg.BoxID); err != nil {
+		// the box says it is asleep. It gets its own budget: the
+		// container stop is quick, while the upload may not be.
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), stopCheckpointTimeout)
+		defer closeCancel()
+		if err := c.closeBlock(closeCtx, msg.BoxID); err != nil {
 			c.logf("could not finish the root block of the box %s: %v", msg.Box, err)
 			c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
 			return

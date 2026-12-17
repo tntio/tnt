@@ -727,3 +727,150 @@ func TestWriteZeroesAboveHardLimitPublishesWithoutDeadlock(t *testing.T) {
 		t.Fatal("WriteZeroesAt deadlocked while waiting for room")
 	}
 }
+
+// slowUploadPlatform returns a fake platform whose object upload blocks
+// until release is called, and reports every heartbeat it receives.
+func slowUploadPlatform(t *testing.T) (f *fakeBlockPlatform, uploadStarted <-chan struct{}, release func(), start <-chan struct{}) {
+	t.Helper()
+	f = newFakeBlockPlatform(t, 1<<20)
+	started := make(chan struct{})
+	releaseCh := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(releaseCh) }) }
+	heartbeats := make(chan struct{}, 128)
+	f.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			select {
+			case heartbeats <- struct{}{}:
+			default:
+			}
+			f.handle(w, r)
+		case strings.HasPrefix(r.URL.Path, "/upload"):
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+			<-releaseCh
+			f.serveObjects(w, r)
+		case strings.HasPrefix(r.URL.Path, "/obj"):
+			f.serveObjects(w, r)
+		default:
+			f.handle(w, r)
+		}
+	})
+	return f, started, release, heartbeats
+}
+
+func waitForHeartbeats(t *testing.T, heartbeats <-chan struct{}) {
+	t.Helper()
+	// Drain heartbeats that may have arrived before the upload blocked.
+	for {
+		select {
+		case <-heartbeats:
+			continue
+		default:
+		}
+		break
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-heartbeats:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("received %d heartbeats during a slow upload, want at least 2", i)
+		}
+	}
+}
+
+func TestHeartbeatContinuesDuringBackgroundCheckpointUpload(t *testing.T) {
+	old := heartbeatEvery
+	heartbeatEvery = 20 * time.Millisecond
+	defer func() { heartbeatEvery = old }()
+
+	f, uploadStarted, release, heartbeats := slowUploadPlatform(t)
+	defer release()
+
+	w, err := ForBox(context.Background(), f.client(), api.Block{
+		ID: "blk_test", Name: "data", Size: api.FormatBlockSize(1 << 20), FS: api.BlockFSExt4,
+	}, "w1", "t1")
+	if err != nil {
+		t.Fatalf("ForBox: %v", err)
+	}
+	defer w.Abort(context.Background())
+
+	if _, err := w.WriteAt(make([]byte, pageSize), 0); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	w.mu.Lock()
+	w.lastPublish = time.Now().Add(-2 * time.Minute)
+	w.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.StartMaintenance(ctx)
+	w.signalWake()
+
+	select {
+	case <-uploadStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background checkpoint never started uploading")
+	}
+	waitForHeartbeats(t, heartbeats)
+	release()
+
+	finalCtx, finalCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer finalCancel()
+	if err := w.Final(finalCtx); err != nil {
+		t.Fatalf("Final: %v", err)
+	}
+}
+
+func TestHeartbeatContinuesDuringFinalCheckpointUpload(t *testing.T) {
+	old := heartbeatEvery
+	heartbeatEvery = 20 * time.Millisecond
+	defer func() { heartbeatEvery = old }()
+
+	f, uploadStarted, release, heartbeats := slowUploadPlatform(t)
+	defer release()
+
+	w, err := ForBox(context.Background(), f.client(), api.Block{
+		ID: "blk_test", Name: "data", Size: api.FormatBlockSize(1 << 20), FS: api.BlockFSExt4,
+	}, "w1", "t1")
+	if err != nil {
+		t.Fatalf("ForBox: %v", err)
+	}
+	if _, err := w.WriteAt(make([]byte, pageSize), 0); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	w.StartMaintenance(ctx)
+	// A mount or import context can be cancelled before the final
+	// checkpoint starts; the lease still has to be renewed while it runs.
+	cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		finalCtx, finalCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer finalCancel()
+		done <- w.Final(finalCtx)
+	}()
+
+	select {
+	case <-uploadStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("final checkpoint never started uploading")
+	}
+	waitForHeartbeats(t, heartbeats)
+	release()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Final: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Final did not finish")
+	}
+}
