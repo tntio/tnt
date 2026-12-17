@@ -432,3 +432,63 @@ func TestGateway_AnUnrecordedCertificateIsRefused(t *testing.T) {
 		Certificates: []tls.Certificate{cert},
 	})
 }
+
+// TestGateway_AStoppingBoxIsResetWithoutWaiting is the public side of the
+// stop/wake race.
+//
+// The platform refuses to wake a box that is stopping. The gateway must
+// not wait out the public timeout for a box that is on its way down: it
+// resets the client's connection right away.
+func TestGateway_AStoppingBoxIsResetWithoutWaiting(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	srv, platformTS, statePath := startHub(t)
+	backend := storeBackend(t, statePath, "tok_abc")
+	box, err := backend.CreateBox(ctx, "web")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+	publish, err := backend.CreatePublicPublish(ctx, box.ID, 22, "web")
+	if err != nil {
+		t.Fatalf("CreatePublicPublish failed: %v", err)
+	}
+	if err := srv.store.SetBoxState(box.ID, api.BoxStateStopping,
+		"the box was put to sleep by hand"); err != nil {
+		t.Fatalf("SetBoxState failed: %v", err)
+	}
+
+	gw, err := NewGatewayAt(statePath)
+	if err != nil {
+		t.Fatalf("NewGatewayAt failed: %v", err)
+	}
+	gw.SetPlatform(platformTS.URL)
+	gw.SetPublicTimeout(10 * time.Second)
+	ln, err := gw.Listen(LoopbackAddr)
+	if err != nil {
+		t.Fatalf("Listen failed: %v", err)
+	}
+	go gw.Serve(ctx, ln)
+	t.Cleanup(func() { ln.Close() })
+
+	cfg := &tls.Config{
+		ServerName: publish.ID + ".tnthub.app",
+		RootCAs:    authorityOf(t, statePath).Pool(),
+	}
+	started := time.Now()
+	conn, err := tls.Dial("tcp", ln.Addr().String(), cfg)
+	if err != nil {
+		t.Fatalf("the public handshake failed: %v", err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 1)
+	if _, err := conn.Read(buf); err == nil {
+		t.Fatal("the gateway served a stopping box")
+	} else if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("the gateway waited %s before resetting the connection", elapsed)
+	} else if !strings.Contains(strings.ToLower(err.Error()), "reset") {
+		t.Fatalf("read error = %v, want a TCP reset", err)
+	}
+	waitNoConnections(t, statePath)
+}

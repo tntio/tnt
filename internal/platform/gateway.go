@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"gitea.com/tnthub/tnt/internal/api"
 	"gitea.com/tnthub/tnt/internal/node"
 	"gitea.com/tnthub/tnt/internal/pki"
 	"gitea.com/tnthub/tnt/internal/store"
@@ -56,6 +58,11 @@ const publicPoll = 50 * time.Millisecond
 // wakeRequestTimeout is how long the platform may take to accept a wake
 // request.
 const wakeRequestTimeout = 5 * time.Second
+
+// errBoxStopping says the platform refused a wake because the box is
+// still stopping. The gateway resets the public connection instead of
+// waiting for a box that is on its way to sleep.
+var errBoxStopping = errors.New("the box is stopping")
 
 // connectionHeartbeat is how often the gateway says that it is still
 // there.
@@ -131,7 +138,15 @@ type Gateway struct {
 	pending map[string]chan *workConn
 	// waking holds the boxes a public connection is waking, so a
 	// hundred clients arriving at once wake a box once.
-	waking map[string]chan struct{}
+	waking map[string]*wakeCall
+}
+
+// wakeCall is one in-flight wake request shared by the public connections
+// waiting on it. All of them get the same answer, including a refusal
+// because the box is stopping.
+type wakeCall struct {
+	done chan struct{}
+	err  error
 }
 
 // workConn is a connection a machine opened to carry one client's bytes.
@@ -200,7 +215,7 @@ func NewGateway(store *store.Store) (*Gateway, error) {
 		id:       gatewayID(),
 		controls: map[string]*control{},
 		pending:  map[string]chan *workConn{},
-		waking:   map[string]chan struct{}{},
+		waking:   map[string]*wakeCall{},
 	}, nil
 }
 
@@ -349,7 +364,9 @@ func (g *Gateway) handle(raw net.Conn) {
 	// wildcard certificate, no client certificate is asked for, and the
 	// bytes are forwarded. The name is the address, not a credential.
 	if publish, ok := g.publicPublish(state.ServerName); ok {
-		g.public(conn, publish, from)
+		if g.public(conn, publish, from) {
+			resetConn(raw)
+		}
 		return
 	}
 
@@ -668,7 +685,7 @@ func (g *Gateway) tunnel(conn net.Conn, br *bufio.Reader, account, name string, 
 // work connection, and the gateway asks again until the public timeout —
 // then the client's connection is closed. Publishing a port is not a
 // promise that something is on the other end.
-func (g *Gateway) public(conn net.Conn, publish store.Publish, from string) {
+func (g *Gateway) public(conn net.Conn, publish store.Publish, from string) bool {
 	// The client is on its way into the box. It is written down before
 	// the tunnel is up, because a box somebody is about to use must not
 	// be put to sleep while the client is still on its way.
@@ -678,10 +695,14 @@ func (g *Gateway) public(conn net.Conn, publish store.Publish, from string) {
 	// The certificate is not the client's: a public publish has no
 	// account. The connection belongs to the project that published the
 	// port, which is what the connections table says.
-	control, ok := g.controlFor(publish)
-	if !ok {
+	control, err := g.controlFor(publish)
+	if err != nil {
+		if errors.Is(err, errBoxStopping) {
+			g.logf("public publish=%s: the box is stopping — resetting the connection", publish.ID)
+			return true
+		}
 		g.logf("public publish=%s: the box is not reachable", publish.ID)
-		return
+		return false
 	}
 
 	deadline := time.Now().Add(g.waits())
@@ -690,7 +711,7 @@ func (g *Gateway) public(conn net.Conn, publish store.Publish, from string) {
 		if remaining <= 0 {
 			g.logf("public publish=%s: nothing answered on port %d before the timeout",
 				publish.ID, publish.Port)
-			return
+			return false
 		}
 		attempt := publicAttemptTimeout
 		if remaining < attempt {
@@ -708,13 +729,13 @@ func (g *Gateway) public(conn net.Conn, publish store.Publish, from string) {
 			delete(g.pending, workID)
 			g.mu.Unlock()
 			g.logf("public publish=%s: could not ask for a connection: %v", publish.ID, err)
-			return
+			return false
 		}
 
 		select {
 		case work := <-ch:
 			g.serveWork(conn, work, workID)
-			return
+			return false
 		case <-time.After(attempt):
 			g.mu.Lock()
 			delete(g.pending, workID)
@@ -750,22 +771,28 @@ func (g *Gateway) serveWork(conn net.Conn, work *workConn, workID string) {
 
 // controlFor returns the machine's control connection for a publish,
 // waking the box if there is none.
-func (g *Gateway) controlFor(publish store.Publish) (*control, bool) {
+//
+// A box that is stopping is not waited for: the platform refuses the wake
+// and the caller resets the public connection.
+func (g *Gateway) controlFor(publish store.Publish) (*control, error) {
 	if c := g.control(publish.ID); c != nil {
-		return c, true
+		return c, nil
 	}
 
 	if err := g.wake(publish); err != nil {
 		g.logf("public publish=%s: could not wake the box: %v", publish.ID, err)
+		if errors.Is(err, errBoxStopping) {
+			return nil, errBoxStopping
+		}
 	}
 
 	deadline := time.Now().Add(g.waits())
 	for {
 		if c := g.control(publish.ID); c != nil {
-			return c, true
+			return c, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, false
+			return nil, fmt.Errorf("the box did not come up before the timeout")
 		}
 		time.Sleep(publicPoll)
 	}
@@ -785,27 +812,28 @@ func (g *Gateway) control(id string) *control {
 // the control connection, which is the thing that says the box is up.
 func (g *Gateway) wake(publish store.Publish) error {
 	g.mu.Lock()
-	if ch, ok := g.waking[publish.Box]; ok {
+	if call, ok := g.waking[publish.Box]; ok {
 		g.mu.Unlock()
 		select {
-		case <-ch:
-			return nil
+		case <-call.done:
+			return call.err
 		case <-time.After(wakeRequestTimeout):
 			return fmt.Errorf("the box is already being woken")
 		}
 	}
-	ch := make(chan struct{})
-	g.waking[publish.Box] = ch
+	call := &wakeCall{done: make(chan struct{})}
+	g.waking[publish.Box] = call
 	g.mu.Unlock()
 
-	defer func() {
-		g.mu.Lock()
-		delete(g.waking, publish.Box)
-		close(ch)
-		g.mu.Unlock()
-	}()
+	err := g.postWake(publish.ID)
+	call.err = err
 
-	return g.postWake(publish.ID)
+	g.mu.Lock()
+	delete(g.waking, publish.Box)
+	close(call.done)
+	g.mu.Unlock()
+
+	return err
 }
 
 // postWake sends the wake request to the platform.
@@ -838,6 +866,19 @@ func (g *Gateway) postWake(publishID string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
+		var envelope struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&envelope)
+		if resp.StatusCode == http.StatusConflict && envelope.Error.Code == api.CodeBoxStopping {
+			return errBoxStopping
+		}
+		if msg := strings.TrimSpace(envelope.Error.Message); msg != "" {
+			return fmt.Errorf("the platform answered %s: %s", resp.Status, msg)
+		}
 		return fmt.Errorf("the platform answered %s", resp.Status)
 	}
 	return nil
@@ -884,6 +925,16 @@ func connectionID() string {
 		return "con_unknown"
 	}
 	return "con_" + hex.EncodeToString(buf)
+}
+
+// resetConn closes a connection with a TCP reset instead of an orderly
+// close. A public client refused because the box is stopping gets a reset,
+// so it does not wait for a close it will never be sent.
+func resetConn(conn net.Conn) {
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		_ = tcp.SetLinger(0)
+	}
+	_ = conn.Close()
 }
 
 // closeWrite half-closes a connection, so the other side sees the end.

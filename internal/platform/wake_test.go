@@ -336,3 +336,77 @@ func (s *recordingSandbox) Socket(context.Context, string, string) (net.Listener
 func (s *recordingSandbox) Network(context.Context, string) (*sandbox.Network, error) {
 	return &sandbox.Network{Box: "127.0.0.1", Host: "127.0.0.1"}, nil
 }
+
+// TestWake_AStoppingBoxIsNotWoken is the stop/wake race.
+//
+// A box that is stopping is finishing its final checkpoint and releasing
+// its root block writer. A public connection that arrives now must not
+// place or start it; the platform refuses the wake with box_stopping so
+// the gateway can reset the connection.
+func TestWake_AStoppingBoxIsNotWoken(t *testing.T) {
+	srv, ts, statePath := startHub(t)
+	backend := storeBackend(t, statePath, "tok_abc")
+	box, err := backend.CreateBox(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("CreateBox failed: %v", err)
+	}
+	publish, err := backend.CreatePublicPublish(context.Background(), box.ID, 80, "web")
+	if err != nil {
+		t.Fatalf("CreatePublicPublish failed: %v", err)
+	}
+	if err := srv.store.SetBoxState(box.ID, api.BoxStateStopping,
+		"the box was put to sleep by hand"); err != nil {
+		t.Fatalf("SetBoxState failed: %v", err)
+	}
+
+	key, ok := srv.store.InternalKey(internalWakeKey)
+	if !ok || key == "" {
+		t.Fatal("the platform did not make a wake key")
+	}
+	body := fmt.Sprintf(`{"publish":%q}`, publish.ID)
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/internal/wake", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("build the wake request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(internalKeyHeader, key)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("the wake request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("wake status = %d, want %d: %s", resp.StatusCode, http.StatusConflict, raw)
+	}
+	var out struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode the wake answer: %v", err)
+	}
+	if out.Error.Code != api.CodeBoxStopping {
+		t.Fatalf("wake error code = %q, want %q", out.Error.Code, api.CodeBoxStopping)
+	}
+
+	// The box is still stopping and nothing asked for it.
+	current, found := srv.store.BoxByID(box.ID)
+	if !found || current.State != api.BoxStateStopping {
+		t.Fatalf("the box is %q, want %q", current.State, api.BoxStateStopping)
+	}
+	for _, event := range srv.store.BoxEvents(box.ID, 10) {
+		if event.Kind == api.EventAsked {
+			t.Fatalf("a stopping box recorded an ask event: %+v", event)
+		}
+	}
+
+	// The store refuses the placement too: the handler check and the
+	// placement must not leave a window open between them.
+	_, _, _, err = srv.store.PlaceBox(box.ID)
+	if fault, ok := api.AsFault(err); !ok || fault.Code != api.CodeBoxStopping {
+		t.Fatalf("PlaceBox error = %v, want a box_stopping fault", err)
+	}
+}

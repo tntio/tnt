@@ -54,6 +54,16 @@ func (s *Server) wake(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A box that is stopping is finishing its final checkpoint. Waking it
+	// now would race the old writer's release with a new mount. The
+	// gateway resets the public connection instead of waiting for a box
+	// that is on its way down.
+	if box.State == api.BoxStateStopping {
+		writeError(r, w, http.StatusConflict, api.CodeBoxStopping,
+			fmt.Sprintf("the box %q is stopping — wait for it to stop before waking it", box.Name))
+		return
+	}
+
 	// The answer does not wait for the box: booting it is the machine's
 	// work, and the gateway already knows how long it is willing to
 	// wait. Saying "the platform has it" is enough.
