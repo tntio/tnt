@@ -60,9 +60,13 @@ const publicPoll = 50 * time.Millisecond
 const wakeRequestTimeout = 5 * time.Second
 
 // errBoxStopping says the platform refused a wake because the box is
-// still stopping. The gateway resets the public connection instead of
-// waiting for a box that is on its way to sleep.
+// still stopping. The gateway keeps waiting and asks again until the box
+// has finished stopping, so the client's connection stays open.
 var errBoxStopping = errors.New("the box is stopping")
+
+// stoppingPoll is how often a waiting public connection asks the platform
+// to wake a box that is still stopping.
+const stoppingPoll = 500 * time.Millisecond
 
 // connectionHeartbeat is how often the gateway says that it is still
 // there.
@@ -364,9 +368,7 @@ func (g *Gateway) handle(raw net.Conn) {
 	// wildcard certificate, no client certificate is asked for, and the
 	// bytes are forwarded. The name is the address, not a credential.
 	if publish, ok := g.publicPublish(state.ServerName); ok {
-		if g.public(conn, publish, from) {
-			resetConn(raw)
-		}
+		g.public(conn, publish, from)
 		return
 	}
 
@@ -685,7 +687,7 @@ func (g *Gateway) tunnel(conn net.Conn, br *bufio.Reader, account, name string, 
 // work connection, and the gateway asks again until the public timeout —
 // then the client's connection is closed. Publishing a port is not a
 // promise that something is on the other end.
-func (g *Gateway) public(conn net.Conn, publish store.Publish, from string) bool {
+func (g *Gateway) public(conn net.Conn, publish store.Publish, from string) {
 	// The client is on its way into the box. It is written down before
 	// the tunnel is up, because a box somebody is about to use must not
 	// be put to sleep while the client is still on its way.
@@ -697,12 +699,8 @@ func (g *Gateway) public(conn net.Conn, publish store.Publish, from string) bool
 	// port, which is what the connections table says.
 	control, err := g.controlFor(publish)
 	if err != nil {
-		if errors.Is(err, errBoxStopping) {
-			g.logf("public publish=%s: the box is stopping — resetting the connection", publish.ID)
-			return true
-		}
 		g.logf("public publish=%s: the box is not reachable", publish.ID)
-		return false
+		return
 	}
 
 	deadline := time.Now().Add(g.waits())
@@ -711,7 +709,7 @@ func (g *Gateway) public(conn net.Conn, publish store.Publish, from string) bool
 		if remaining <= 0 {
 			g.logf("public publish=%s: nothing answered on port %d before the timeout",
 				publish.ID, publish.Port)
-			return false
+			return
 		}
 		attempt := publicAttemptTimeout
 		if remaining < attempt {
@@ -729,13 +727,13 @@ func (g *Gateway) public(conn net.Conn, publish store.Publish, from string) bool
 			delete(g.pending, workID)
 			g.mu.Unlock()
 			g.logf("public publish=%s: could not ask for a connection: %v", publish.ID, err)
-			return false
+			return
 		}
 
 		select {
 		case work := <-ch:
 			g.serveWork(conn, work, workID)
-			return false
+			return
 		case <-time.After(attempt):
 			g.mu.Lock()
 			delete(g.pending, workID)
@@ -772,23 +770,51 @@ func (g *Gateway) serveWork(conn net.Conn, work *workConn, workID string) {
 // controlFor returns the machine's control connection for a publish,
 // waking the box if there is none.
 //
-// A box that is stopping is not waited for: the platform refuses the wake
-// and the caller resets the public connection.
+// A box that is stopping is asked for its final checkpoint and writer
+// release first. The gateway keeps the client waiting and asks again
+// until the box has stopped, then wakes it.
 func (g *Gateway) controlFor(publish store.Publish) (*control, error) {
 	if c := g.control(publish.ID); c != nil {
 		return c, nil
 	}
 
-	if err := g.wake(publish); err != nil {
-		g.logf("public publish=%s: could not wake the box: %v", publish.ID, err)
-		if errors.Is(err, errBoxStopping) {
-			return nil, errBoxStopping
-		}
-	}
-
 	deadline := time.Now().Add(g.waits())
+	waitingStopping := false
 	for {
 		if c := g.control(publish.ID); c != nil {
+			return c, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("the box did not come up before the timeout")
+		}
+
+		err := g.wake(publish)
+		if err == nil {
+			return g.waitControl(publish.ID, deadline)
+		}
+		if errors.Is(err, errBoxStopping) {
+			if !waitingStopping {
+				g.logf("public publish=%s: the box is stopping — waiting for it to stop", publish.ID)
+				waitingStopping = true
+			}
+			pause := stoppingPoll
+			if remaining := time.Until(deadline); remaining < pause {
+				pause = remaining
+			}
+			if pause > 0 {
+				time.Sleep(pause)
+			}
+			continue
+		}
+		g.logf("public publish=%s: could not wake the box: %v", publish.ID, err)
+		return g.waitControl(publish.ID, deadline)
+	}
+}
+
+// waitControl waits for a publish's control connection until the deadline.
+func (g *Gateway) waitControl(publishID string, deadline time.Time) (*control, error) {
+	for {
+		if c := g.control(publishID); c != nil {
 			return c, nil
 		}
 		if time.Now().After(deadline) {
@@ -925,16 +951,6 @@ func connectionID() string {
 		return "con_unknown"
 	}
 	return "con_" + hex.EncodeToString(buf)
-}
-
-// resetConn closes a connection with a TCP reset instead of an orderly
-// close. A public client refused because the box is stopping gets a reset,
-// so it does not wait for a close it will never be sent.
-func resetConn(conn net.Conn) {
-	if tcp, ok := conn.(*net.TCPConn); ok {
-		_ = tcp.SetLinger(0)
-	}
-	_ = conn.Close()
 }
 
 // closeWrite half-closes a connection, so the other side sees the end.

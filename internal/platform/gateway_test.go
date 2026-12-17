@@ -8,8 +8,11 @@ import (
 	"gitea.com/tnthub/tnt/internal/testdb"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -433,18 +436,30 @@ func TestGateway_AnUnrecordedCertificateIsRefused(t *testing.T) {
 	})
 }
 
-// TestGateway_AStoppingBoxIsResetWithoutWaiting is the public side of the
+// TestGateway_WaitsForAStoppingBoxThenWakesIt is the public side of the
 // stop/wake race.
 //
-// The platform refuses to wake a box that is stopping. The gateway must
-// not wait out the public timeout for a box that is on its way down: it
-// resets the client's connection right away.
-func TestGateway_AStoppingBoxIsResetWithoutWaiting(t *testing.T) {
+// The platform refuses to wake a box that is stopping. The gateway keeps
+// the client waiting and asks again until the box has finished stopping,
+// then wakes it, so the client does not see a reset.
+func TestGateway_WaitsForAStoppingBoxThenWakesIt(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	srv, platformTS, statePath := startHub(t)
-	backend := storeBackend(t, statePath, "tok_abc")
+	statePath := testdb.DSN(t)
+	db := store.NewStore(statePath)
+	newTestProject(t, db, "tok_abc")
+	backend := testBackend(t, db, "tok_abc")
+	fleet, err := backend.CreateFleet(ctx, "team", api.FleetSettings{})
+	if err != nil {
+		t.Fatalf("CreateFleet failed: %v", err)
+	}
+	if _, err := backend.RegisterNode(ctx, fleet.ID, "web-01", false); err != nil {
+		t.Fatalf("RegisterNode failed: %v", err)
+	}
+	if _, err := backend.AddMember(ctx, fleet.ID, ""); err != nil {
+		t.Fatalf("AddMember failed: %v", err)
+	}
 	box, err := backend.CreateBox(ctx, "web")
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
@@ -453,42 +468,62 @@ func TestGateway_AStoppingBoxIsResetWithoutWaiting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePublicPublish failed: %v", err)
 	}
-	if err := srv.store.SetBoxState(box.ID, api.BoxStateStopping,
-		"the box was put to sleep by hand"); err != nil {
-		t.Fatalf("SetBoxState failed: %v", err)
+	if _, err := db.EnsureInternalKey(internalWakeKey); err != nil {
+		t.Fatalf("EnsureInternalKey failed: %v", err)
 	}
+
+	var calls int32
+	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		if n < 3 {
+			w.WriteHeader(http.StatusConflict)
+			io.WriteString(w, `{"error":{"code":"box_stopping","message":"the box is stopping"}}`)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		io.WriteString(w, `{"waking":"`+box.ID+`","box":"web"}`)
+	}))
+	defer platform.Close()
 
 	gw, err := NewGatewayAt(statePath)
 	if err != nil {
 		t.Fatalf("NewGatewayAt failed: %v", err)
 	}
-	gw.SetPlatform(platformTS.URL)
-	gw.SetPublicTimeout(10 * time.Second)
-	ln, err := gw.Listen(LoopbackAddr)
-	if err != nil {
-		t.Fatalf("Listen failed: %v", err)
-	}
-	go gw.Serve(ctx, ln)
-	t.Cleanup(func() { ln.Close() })
+	gw.SetPlatform(platform.URL)
+	gw.SetPublicTimeout(5 * time.Second)
 
-	cfg := &tls.Config{
-		ServerName: publish.ID + ".tnthub.app",
-		RootCAs:    authorityOf(t, statePath).Pool(),
-	}
 	started := time.Now()
-	conn, err := tls.Dial("tcp", ln.Addr().String(), cfg)
-	if err != nil {
-		t.Fatalf("the public handshake failed: %v", err)
+	result := make(chan error, 1)
+	go func() {
+		c, err := gw.controlFor(*publish)
+		if err == nil && c == nil {
+			err = fmt.Errorf("the gateway returned no control connection")
+		}
+		result <- err
+	}()
+
+	// The first two wakes answer box_stopping; the third is accepted.
+	deadline := time.Now().Add(3 * time.Second)
+	for atomic.LoadInt32(&calls) < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
 	}
-	defer conn.Close()
-	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	buf := make([]byte, 1)
-	if _, err := conn.Read(buf); err == nil {
-		t.Fatal("the gateway served a stopping box")
-	} else if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("the gateway waited %s before resetting the connection", elapsed)
-	} else if !strings.Contains(strings.ToLower(err.Error()), "reset") {
-		t.Fatalf("read error = %v, want a TCP reset", err)
+	if got := atomic.LoadInt32(&calls); got < 3 {
+		t.Fatalf("the gateway asked to wake %d times, want at least 3", got)
 	}
-	waitNoConnections(t, statePath)
+	gw.mu.Lock()
+	gw.controls[publish.ID] = &control{}
+	gw.mu.Unlock()
+
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("controlFor failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("controlFor did not finish after the wake was accepted")
+	}
+	if elapsed := time.Since(started); elapsed < stoppingPoll {
+		t.Fatalf("the gateway did not wait between wake attempts: %s", elapsed)
+	}
 }
