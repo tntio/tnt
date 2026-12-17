@@ -874,3 +874,156 @@ func TestHeartbeatContinuesDuringFinalCheckpointUpload(t *testing.T) {
 		t.Fatal("Final did not finish")
 	}
 }
+
+func commitCount(f *fakeBlockPlatform) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.commits
+}
+
+// TestFlushDuringCloseDefersCheckpointToFinal is the closing mode of a
+// mounted block: the flush barriers during unmount stay in the local write
+// layer, and Final publishes one checkpoint with all of them.
+func TestFlushDuringCloseDefersCheckpointToFinal(t *testing.T) {
+	const size = int64(1 << 20)
+	w, f := newFakeWriter(t, size)
+	ctx := context.Background()
+
+	if _, err := w.WriteAt([]byte("published"), 0); err != nil {
+		t.Fatalf("write before close: %v", err)
+	}
+	if err := w.Flush(ctx); err != nil {
+		t.Fatalf("flush before close: %v", err)
+	}
+	if got := commitCount(f); got != 1 {
+		t.Fatalf("commits after open flush = %d, want 1", got)
+	}
+
+	w.beginClose()
+	after := []string{"second", "third", "fourth"}
+	for i, text := range after {
+		off := int64(i+1) * pageSize
+		if _, err := w.WriteAt([]byte(text), off); err != nil {
+			t.Fatalf("write %d during close: %v", i, err)
+		}
+		if err := w.Flush(ctx); err != nil {
+			t.Fatalf("flush %d during close: %v", i, err)
+		}
+	}
+	if got := commitCount(f); got != 1 {
+		t.Fatalf("flushes during close committed %d, want 1 (deferred to Final)", got)
+	}
+
+	if err := w.Final(ctx); err != nil {
+		t.Fatalf("final: %v", err)
+	}
+	if got := commitCount(f); got != 2 {
+		t.Fatalf("commits after final = %d, want 2", got)
+	}
+
+	r, err := ForRead(ctx, f.client(), api.Block{
+		ID: "blk_test", Name: "data", Size: api.FormatBlockSize(size), FS: api.BlockFSExt4,
+	})
+	if err != nil {
+		t.Fatalf("ForRead: %v", err)
+	}
+	defer func() { _ = r.Final(ctx) }()
+	all := append([]string{"published"}, after...)
+	for i, want := range all {
+		got := make([]byte, len(want))
+		if _, err := r.ReadAt(got, int64(i)*pageSize); err != nil {
+			t.Fatalf("read page %d: %v", i, err)
+		}
+		if string(got) != want {
+			t.Fatalf("page %d = %q, want %q", i, got, want)
+		}
+	}
+}
+
+// TestBackgroundCheckpointIsDeferredWhileClosing checks that the
+// background loop does not publish ordinary age/dirty checkpoints while
+// the writer is closing.
+func TestBackgroundCheckpointIsDeferredWhileClosing(t *testing.T) {
+	old := heartbeatEvery
+	heartbeatEvery = 20 * time.Millisecond
+	defer func() { heartbeatEvery = old }()
+
+	const size = int64(1 << 20)
+	w, f := newFakeWriter(t, size)
+	if _, err := w.WriteAt(make([]byte, pageSize), 0); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	w.mu.Lock()
+	w.lastPublish = time.Now().Add(-2 * time.Minute)
+	w.mu.Unlock()
+	w.beginClose()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.StartMaintenance(ctx)
+	w.signalWake()
+	time.Sleep(100 * time.Millisecond)
+	if got := commitCount(f); got != 0 {
+		t.Fatalf("background checkpoint while closing committed %d, want 0", got)
+	}
+
+	finalCtx, finalCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer finalCancel()
+	if err := w.Final(finalCtx); err != nil {
+		t.Fatalf("final: %v", err)
+	}
+	if got := commitCount(f); got != 1 {
+		t.Fatalf("commits after final = %d, want 1", got)
+	}
+}
+
+// TestClosingStillPublishesWhenTheWriteLayerFills makes sure deferring
+// checkpoints while closing cannot deadlock a shutdown that writes more
+// than the unpublished-write budget.
+func TestClosingStillPublishesWhenTheWriteLayerFills(t *testing.T) {
+	oldSoft, oldHard := unpublishedSoftLimit, unpublishedHardLimit
+	unpublishedSoftLimit = 8 * pageSize
+	unpublishedHardLimit = 16 * pageSize
+	defer func() {
+		unpublishedSoftLimit = oldSoft
+		unpublishedHardLimit = oldHard
+	}()
+
+	const size = int64(1 << 20)
+	f := newFakeBlockPlatform(t, size)
+	f.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/obj") || strings.HasPrefix(r.URL.Path, "/upload") {
+			f.serveObjects(w, r)
+			return
+		}
+		f.handle(w, r)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := ForBox(ctx, f.client(), api.Block{
+		ID: "blk_test", Name: "data", Size: api.FormatBlockSize(size), FS: api.BlockFSExt4,
+	}, "w1", "t1")
+	if err != nil {
+		t.Fatalf("ForBox: %v", err)
+	}
+	defer w.Abort(context.Background())
+	w.beginClose()
+	w.StartMaintenance(ctx)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.WriteAt(make([]byte, 64*pageSize), 0)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("WriteAt: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("WriteAt deadlocked while closing with a full write layer")
+	}
+	if got := commitCount(f); got == 0 {
+		t.Fatal("closing writer did not publish when the write layer filled up")
+	}
+}

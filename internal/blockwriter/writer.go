@@ -201,6 +201,9 @@ type Writer struct {
 	lastPublish time.Time
 	failed      error
 	durableCh   chan struct{}
+	// closing says the writer is shutting down: device flushes sync the
+	// local write layer and the final checkpoint is deferred to Final.
+	closing bool
 
 	// writeMu serializes writes and layer rotations, so a page is never split
 	// across a cut. Network I/O never holds writeMu or mu.
@@ -545,15 +548,23 @@ func (w *Writer) StartMaintenance(ctx context.Context) {
 			unpublished := w.unpublished
 			age := time.Since(w.lastPublish)
 			activeBytes := int64(w.active.pages()) * pageSize
+			closing := w.closing
 			w.mu.Unlock()
-			if dirty && (unpublished >= unpublishedHardLimit/2 || age >= checkpointAge || activeBytes >= checkpointDirty) {
+			// While closing, leave the checkpoint to Final. Only publish if
+			// the unpublished layer is filling up, so shutdown writes cannot
+			// deadlock on the hard limit.
+			due := unpublished >= unpublishedHardLimit/2
+			if !closing {
+				due = due || age >= checkpointAge || activeBytes >= checkpointDirty
+			}
+			if dirty && due {
 				if err := w.Publish(ctx); err != nil && ctx.Err() == nil {
 					if !errors.Is(err, ErrLeaseLost) {
 						fmt.Fprintf(os.Stderr, "tnt block: background checkpoint failed: %v\n", err)
 					}
 				}
 			}
-			if ctx.Err() == nil {
+			if !closing && ctx.Err() == nil {
 				if err := w.maybeCompact(ctx); err != nil && ctx.Err() == nil {
 					if !errors.Is(err, ErrLeaseLost) {
 						fmt.Fprintf(os.Stderr, "tnt block: background compaction failed: %v\n", err)
@@ -1270,6 +1281,63 @@ func (w *Writer) WriteZeroesAt(off, length int64) error {
 		}
 		off += chunk
 		lenLeft -= chunk
+	}
+	return nil
+}
+
+// beginClose puts the writer into its closing phase.
+//
+// The filesystem is unmounting and will issue many flush barriers. Once
+// closing, Flush syncs only the local write layer and the background loop
+// leaves checkpoints to Final, which publishes the last checkpoint once.
+func (w *Writer) beginClose() {
+	w.mu.Lock()
+	w.closing = true
+	w.mu.Unlock()
+}
+
+// isClosing says whether the writer has entered its closing phase.
+func (w *Writer) isClosing() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.closing
+}
+
+// Flush makes the writes so far durable for a device flush.
+//
+// Before closing, a flush publishes a checkpoint to the object store.
+// Once closing, the final checkpoint is deferred to Final: publishing
+// every unmount barrier separately makes a shutdown wait for a full
+// object-store round trip per barrier. A closing flush syncs the local
+// write layer instead.
+func (w *Writer) Flush(ctx context.Context) error {
+	if w.readOnly {
+		return nil
+	}
+	if !w.isClosing() {
+		return w.Publish(ctx)
+	}
+	return w.syncLocal()
+}
+
+// syncLocal writes the active local layer to its backing file without
+// publishing a checkpoint.
+func (w *Writer) syncLocal() error {
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+	w.mu.Lock()
+	if w.failed != nil {
+		err := w.failed
+		w.mu.Unlock()
+		return err
+	}
+	active := w.active
+	w.mu.Unlock()
+	if active == nil || active.file == nil {
+		return nil
+	}
+	if err := active.file.Sync(); err != nil {
+		return fmt.Errorf("sync the local write layer: %w", err)
 	}
 	return nil
 }

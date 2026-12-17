@@ -586,8 +586,9 @@ credentials. Clients and nodes never open the database or hold long-lived S3
 keys: the platform signs short-lived upload/download URLs, and the writer on
 the machine with the disk reads and writes packs straight to the object store.
 Checkpoints publish immutable pack and manifest objects every 10 seconds when
-64 MiB is dirty or after a minute; `tnt block umount` and a box stop finish a
-final checkpoint before releasing the writer.
+64 MiB is dirty or after a minute. When a mount is closing, the flushes from
+unmounting sync only the local write layer; `tnt block umount` and a box stop
+publish one final checkpoint before releasing the writer.
 
 `tnt block resize <block> --size <size>` grows a **detached** block. Mounted
 blocks, running boxes' root blocks and blocks held by a writer are refused, and

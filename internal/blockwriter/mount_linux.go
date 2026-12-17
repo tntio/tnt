@@ -348,11 +348,9 @@ func serveNBD(conn *os.File, w *Writer) {
 				}
 			case nbdCmdFlush:
 				waitBefore(cur)
-				if !w.readOnly {
-					if err := w.Publish(context.Background()); err != nil {
-						fmt.Fprintf(os.Stderr, "tnt block: checkpoint %s: %v\n", w.block.Name, err)
-						errno = nbdErrno(err)
-					}
+				if err := w.Flush(context.Background()); err != nil {
+					fmt.Fprintf(os.Stderr, "tnt block: flush %s: %v\n", w.block.Name, err)
+					errno = nbdErrno(err)
 				}
 			case nbdCmdTrim:
 				waitBefore(cur)
@@ -638,6 +636,9 @@ func mountBlock(ctx context.Context, client *api.Client, block api.Block, mountp
 
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	// Unmounting issues many flush barriers; keep them local and let Final
+	// publish the last checkpoint once.
+	w.beginClose()
 	var firstErr error
 	if err := unmountDir(mountpoint); err != nil {
 		firstErr = err
@@ -710,6 +711,9 @@ func (h *Handle) Rootfs() string { return h.rootfs }
 func (h *Handle) Close(ctx context.Context) error {
 	var err error
 	h.once.Do(func() {
+		// Unmounting issues many flush barriers; keep them local and let
+		// Final publish the last checkpoint once.
+		h.writer.beginClose()
 		var firstErr error
 		if e := unmountDir(h.rootfs); e != nil {
 			firstErr = e
