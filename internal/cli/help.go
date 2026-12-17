@@ -213,14 +213,17 @@ their owner.`)
 	case "box":
 		boxHelp(w)
 	case "box create":
-		writeHelp(w, "tnt box create", "Create a sandbox.", `  tnt box create <box-name> [--block <block>]
+		writeHelp(w, "tnt box create", "Create a sandbox.", `  tnt box create <box-name> [--block <block> | --from <block>]
 
 The name is a label: it does not have to be unique, and it does not have to
 be a domain name. The id is what tells two boxes apart.
 
---block names the block that becomes the box's root filesystem. Without it
-the platform forks the public block named rootfs into a new block named
-after the box.
+--block names your own block that becomes the box's root filesystem
+directly. --from names a block to fork: a new block named after the box is
+forked from it and becomes the root filesystem; the source may be your own
+block or a public one. --from defaults to rootfs, so without either flag the
+CLI forks the public block named rootfs into a new block named after the box.
+--block and --from cannot be used together.
 
 The platform picks the fleet and the machine: the newest fleet the account
 may use, and the least loaded machine in it that still has room. A new box

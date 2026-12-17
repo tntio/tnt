@@ -170,19 +170,79 @@ func decodeBoxes(raw json.RawMessage) ([]Box, error) {
 	return []Box{}, nil
 }
 
-// CreateBox creates a sandbox.
-//
-// The request names the box and nothing else: the platform picks the
-// fleet, so the client never says which one.
+// DefaultBoxFrom is the block a new sandbox forks its root block from
+// when the caller names neither a block nor a from block.
+const DefaultBoxFrom = "rootfs"
+
+// CreateBox creates a sandbox. The platform picks the fleet, and the root
+// block is forked from the public block named rootfs.
 func (c *Client) CreateBox(ctx context.Context, name string) (*Box, error) {
-	return c.CreateBoxWithBlock(ctx, name, "")
+	from, err := c.defaultRootfsID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.CreateBoxFromBlock(ctx, name, from)
 }
 
-// CreateBoxWithBlock creates a sandbox bound to a root block.
+// defaultRootfsID resolves the public block named rootfs. A project may
+// have its own block with that name; the default source is the public
+// template, not the project's block.
+func (c *Client) defaultRootfsID(ctx context.Context) (string, error) {
+	blocks, err := c.ListBlocks(ctx)
+	if err != nil {
+		return "", err
+	}
+	matches := []Block{}
+	for _, b := range blocks {
+		if b.Name == DefaultBoxFrom && b.Access == BlockAccessPublic {
+			matches = append(matches, b)
+		}
+	}
+	if len(matches) == 0 {
+		return "", fmt.Errorf("no public block named %q", DefaultBoxFrom)
+	}
+	if len(matches) > 1 {
+		ids := make([]string, 0, len(matches))
+		for _, b := range matches {
+			ids = append(ids, b.ID)
+		}
+		return "", fmt.Errorf("%q names %d blocks (%s) — use the id",
+			DefaultBoxFrom, len(ids), strings.Join(ids, ", "))
+	}
+	return matches[0].ID, nil
+}
+
+// CreateBoxWithBlock creates a sandbox bound to a root block. An empty
+// block uses the default rootfs source.
 func (c *Client) CreateBoxWithBlock(ctx context.Context, name, block string) (*Box, error) {
+	if block == "" {
+		return c.CreateBox(ctx, name)
+	}
+	return c.createBox(ctx, name, block, "")
+}
+
+// CreateBoxFromBlock creates a sandbox whose root block is forked from
+// from. An empty from means the default source (rootfs).
+func (c *Client) CreateBoxFromBlock(ctx context.Context, name, from string) (*Box, error) {
+	if from == "" {
+		from = DefaultBoxFrom
+	}
+	return c.createBox(ctx, name, "", from)
+}
+
+func (c *Client) createBox(ctx context.Context, name, block, from string) (*Box, error) {
 	req := map[string]string{"name": name}
+	if block != "" && from != "" {
+		return nil, fmt.Errorf("create box: block and from cannot be used together")
+	}
+	if block == "" && from == "" {
+		from = DefaultBoxFrom
+	}
 	if block != "" {
 		req["block"] = block
+	}
+	if from != "" {
+		req["from"] = from
 	}
 	body, err := json.Marshal(req)
 	if err != nil {

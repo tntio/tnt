@@ -396,6 +396,24 @@ paths:
                     sandboxes of the same project may carry the same name,
                     and the id is what tells them apart.
                   example: web
+                block:
+                  type: string
+                  description: |
+                    A block owned by the project to bind directly as the
+                    sandbox's root filesystem. Cannot be combined with
+                    `from`.
+                  example: blk_...
+                from:
+                  type: string
+                  default: rootfs
+                  description: |
+                    A block id or the name of a block to fork as the
+                    sandbox's root filesystem; defaults to `rootfs` on the
+                    client. The source may be the project's own block or a
+                    public one. The fork inherits the source's filesystem,
+                    size and published head. Exactly one of `block` and
+                    `from` must be given; cannot be combined with `block`.
+                  example: rootfs
             example:
               name: web
       responses:

@@ -496,6 +496,25 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 
 	name := args[0]
 
+	if g.blockSet && g.fromSet {
+		fmt.Fprintln(env.Stderr, "tnt box create: --block and --from cannot be used together")
+		return ExitUsage
+	}
+	if g.blockSet && strings.TrimSpace(g.block) == "" {
+		fmt.Fprintln(env.Stderr, "tnt box create: --block needs a block name")
+		return ExitUsage
+	}
+	if g.fromSet && strings.TrimSpace(g.from) == "" {
+		fmt.Fprintln(env.Stderr, "tnt box create: --from needs a block name")
+		return ExitUsage
+	}
+	from := g.from
+	fromSet := g.fromSet
+	if !g.blockSet && !fromSet {
+		from = api.DefaultBoxFrom
+		fromSet = true
+	}
+
 	conn, err := g.connect(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt box create: %v\n", err)
@@ -505,10 +524,6 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 
 	blockID := ""
 	if g.blockSet {
-		if strings.TrimSpace(g.block) == "" {
-			fmt.Fprintln(env.Stderr, "tnt box create: --block needs a block name")
-			return ExitUsage
-		}
 		block, err := resolveBlock(ctx, conn.client, g.block)
 		if err != nil {
 			reportAPIError(env, "tnt box create", err)
@@ -516,7 +531,26 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 		}
 		blockID = block.ID
 	}
-	box, err := conn.client.CreateBoxWithBlock(ctx, name, blockID)
+	fromID := ""
+	if fromSet {
+		var parent api.Block
+		if !g.blockSet && !g.fromSet {
+			parent, err = resolveDefaultRootfsBlock(ctx, conn.client)
+		} else {
+			parent, err = resolveFromBlock(ctx, conn.client, from)
+		}
+		if err != nil {
+			reportAPIError(env, "tnt box create", err)
+			return ExitError
+		}
+		fromID = parent.ID
+	}
+	var box *api.Box
+	if fromSet {
+		box, err = conn.client.CreateBoxFromBlock(ctx, name, fromID)
+	} else {
+		box, err = conn.client.CreateBoxWithBlock(ctx, name, blockID)
+	}
 	if err != nil {
 		reportAPIError(env, "tnt box create", err)
 		return ExitError
@@ -922,4 +956,76 @@ func tunnel(ctx context.Context, dialer *gateway.Dialer, publishID string, local
 	}()
 	wg.Wait()
 	return nil
+}
+
+// resolveDefaultRootfsBlock resolves the public rootfs block a box forks
+// from when neither --block nor --from is given. The project may have its
+// own block with the same name; the default is the public one.
+func resolveDefaultRootfsBlock(ctx context.Context, client *api.Client) (api.Block, error) {
+	blocks, err := client.ListBlocks(ctx)
+	if err != nil {
+		return api.Block{}, err
+	}
+	matches := []api.Block{}
+	for _, b := range blocks {
+		if b.Name == api.DefaultBoxFrom && b.Access == api.BlockAccessPublic {
+			matches = append(matches, b)
+		}
+	}
+	if len(matches) == 0 {
+		return api.Block{}, fmt.Errorf("no public block named %q", api.DefaultBoxFrom)
+	}
+	if len(matches) > 1 {
+		ids := make([]string, 0, len(matches))
+		for _, b := range matches {
+			ids = append(ids, b.ID)
+		}
+		return api.Block{}, fmt.Errorf("%q names %d blocks (%s) — use the id",
+			api.DefaultBoxFrom, len(ids), strings.Join(ids, ", "))
+	}
+	return matches[0], nil
+}
+
+// resolveFromBlock resolves an explicit --from source. When a project has
+// its own block with the requested name, that block wins over a public
+// block of the same name; several own blocks with the same name are
+// ambiguous and require an id.
+func resolveFromBlock(ctx context.Context, client *api.Client, identity string) (api.Block, error) {
+	blocks, err := client.ListBlocks(ctx)
+	if err != nil {
+		return api.Block{}, err
+	}
+	for _, b := range blocks {
+		if b.ID == identity {
+			return b, nil
+		}
+	}
+	own := []api.Block{}
+	public := []api.Block{}
+	for _, b := range blocks {
+		if b.Name != identity {
+			continue
+		}
+		if b.Access == api.BlockAccessOwner {
+			own = append(own, b)
+		} else {
+			public = append(public, b)
+		}
+	}
+	matches := own
+	if len(matches) == 0 {
+		matches = public
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) == 0 {
+		return api.Block{}, fmt.Errorf("no block matches %q", identity)
+	}
+	ids := make([]string, 0, len(matches))
+	for _, b := range matches {
+		ids = append(ids, b.ID)
+	}
+	return api.Block{}, fmt.Errorf("%q names %d blocks (%s) — use the id",
+		identity, len(ids), strings.Join(ids, ", "))
 }

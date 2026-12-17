@@ -716,7 +716,7 @@ func foreignFlag(g *globals, group string, rest []string) (string, string) {
 		{g.nameSet, "--name", []string{"tnt box publish"}, publish},
 		{g.sizeSet, "--size", []string{"tnt block create", "tnt block resize"}, blockCreate || blockResize},
 		{g.fsSet, "--fs", []string{"tnt block create"}, blockCreate},
-		{g.fromSet, "--from", []string{"tnt block fork"}, blockFork},
+		{g.fromSet, "--from", []string{"tnt block fork", "tnt box create"}, blockFork || boxCreate},
 		{g.blockSet, "--block", []string{"tnt box create"}, boxCreate},
 		{g.readOnlySet, "--read-only", []string{"tnt block mount"}, blockMount},
 		{g.forceSet, "--force", []string{"tnt block recover", "tnt block export", "tnt block import"}, blockRecover || blockExport || blockImport},

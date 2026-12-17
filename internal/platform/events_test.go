@@ -17,7 +17,7 @@ func TestListBoxEvents_NewestFirst(t *testing.T) {
 	token := newProject(t, s)
 	newFleet(t, s, token, "team")
 
-	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web","from":"rootfs"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create box: status = %d, want 201\nbody: %v", code, out)
 	}
@@ -61,7 +61,7 @@ func TestListBoxEvents_NotSomeoneElsesBox(t *testing.T) {
 	token := newProject(t, s)
 	newFleet(t, s, token, "team")
 
-	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web","from":"rootfs"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create box: status = %d, want 201", code)
 	}
@@ -81,7 +81,7 @@ func TestListBoxEvents_TakesTheCountAskedFor(t *testing.T) {
 	token := newProject(t, s)
 	newFleet(t, s, token, "team")
 
-	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web","from":"rootfs"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create box: status = %d, want 201", code)
 	}
@@ -112,7 +112,7 @@ func TestListBoxEvents_DoesNotGuess(t *testing.T) {
 	token := newProject(t, s)
 	newFleet(t, s, token, "team")
 
-	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
+	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web","from":"rootfs"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create box: status = %d, want 201", code)
 	}

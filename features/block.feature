@@ -19,9 +19,10 @@
 #
 # 绑定和挂载是两件事：
 #
-#   绑定     沙箱创建时指定根块（--block）。没有指定的话，平台从系统
-#            project 的公开块里找名字叫 rootfs 的那个，自动 fork 一个出来
-#            绑定给沙箱（名字和沙箱一样）。一个块不能绑定给两个沙箱；
+#   绑定     沙箱创建时指定根块（--block），或者用 --from 指定要 fork 的源块
+#            （--from 默认是 rootfs，所以都不指定时就是 fork 系统 project 的
+#            公开块 rootfs）。fork 出来的块名字和沙箱一样，绑定给沙箱。
+#            一个块不能绑定给两个沙箱；
 #            沙箱在跑或者在睡都算绑定着。绑定给沙箱的块不能删，删掉沙箱
 #            才解除绑定。
 #
@@ -423,6 +424,123 @@
     并且 输出应该包含 State: attached
     并且 输出应该包含 Box: web
     并且 输出应该包含 Parent: blk_
+
+  场景: 用 --from 从公开块 fork 根块创建沙箱
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 系统 project 发布了公开块 ubuntu
+    当 我清空输出
+    并且 我执行 "tnt box create web --from ubuntu"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
+    并且 输出应该包含 state=running
+    当 我清空输出
+    并且 我执行 "tnt block show web"
+    那么 退出码应该是 0
+    并且 输出应该包含 State: attached
+    并且 输出应该包含 Box: web
+    并且 输出应该包含 Parent: blk_
+    当 我清空输出
+    并且 我执行 "tnt block show ubuntu"
+    那么 退出码应该是 0
+    并且 输出应该包含 State: detached
+    并且 输出不应该包含 Box:
+
+  场景: 用 --from 从自己的块 fork 根块
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 我执行 "tnt block create data --fs xfs"
+    当 我清空输出
+    并且 我执行 "tnt box create web --from data"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
+    当 我清空输出
+    并且 我执行 "tnt block show web"
+    那么 退出码应该是 0
+    并且 输出应该包含 State: attached
+    并且 输出应该包含 Box: web
+    并且 输出应该包含 FS: xfs
+    并且 输出应该包含 Parent: blk_
+    当 我清空输出
+    并且 我执行 "tnt block show data"
+    那么 退出码应该是 0
+    并且 输出应该包含 State: detached
+    并且 输出不应该包含 Box:
+
+  场景: --from 和 --block 不能同时使用
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 系统 project 发布了公开块 ubuntu
+    当 我执行 "tnt box create web --block ubuntu --from ubuntu"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 cannot be used together
+    并且 沙箱 web 不存在
+
+  场景: --from 指到不存在的块就建不了沙箱
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    当 我执行 "tnt box create web --from ghost"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 no block matches
+    并且 沙箱 web 不存在
+
+  场景: 别的 project 的私有块不能用 --from
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 我有另一个 project
+    并且 我用另一个 project 执行 "tnt block create theirs"
+    当 我清空输出
+    并且 我执行 "tnt box create web --from theirs"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 no block matches
+    并且 沙箱 web 不存在
+
+  场景: 自己也有叫 rootfs 的块时默认仍从公开 rootfs fork
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 系统 project 发布了公开块 rootfs
+    并且 我执行 "tnt block create rootfs --fs xfs"
+    当 我清空输出
+    并且 我执行 "tnt box create web"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
+    并且 块 rootfs 的状态应该是 detached
+    当 我清空输出
+    并且 我执行 "tnt block show web"
+    那么 退出码应该是 0
+    并且 输出应该包含 State: attached
+    并且 输出应该包含 Box: web
+    并且 输出应该包含 FS: ext4
+    并且 输出应该包含 Parent: blk_
+
+  场景: 显式 --from rootfs 优先用自己的同名块
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 系统 project 发布了公开块 rootfs
+    并且 我执行 "tnt block create rootfs --fs xfs"
+    当 我清空输出
+    并且 我执行 "tnt box create web --from rootfs"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
+    当 我清空输出
+    并且 我执行 "tnt block show web"
+    那么 退出码应该是 0
+    并且 输出应该包含 State: attached
+    并且 输出应该包含 Box: web
+    并且 输出应该包含 FS: xfs
+    并且 输出应该包含 Parent: blk_
+
+  场景: 自己的多个同名块用 --from 指定会报歧义
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 系统 project 发布了公开块 rootfs
+    并且 我执行 "tnt block create rootfs"
+    并且 我执行 "tnt block create rootfs"
+    当 我清空输出
+    并且 我执行 "tnt box create web --from rootfs"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 names 2 blocks
+    并且 沙箱 web 不存在
 
   场景: 一个块不能绑定给两个沙箱
     假如 我有一个 project

@@ -456,7 +456,7 @@ func TestOpenAPIMatchesTheServer(t *testing.T) {
 		{
 			method: "POST", path: "/boxes", want: 201,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodPost, base+"/boxes", project, map[string]string{"name": "web"})
+				return request(t, http.MethodPost, base+"/boxes", project, map[string]string{"name": "web", "from": rootfsBlockID})
 			},
 		},
 		{

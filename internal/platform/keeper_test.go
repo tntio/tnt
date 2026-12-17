@@ -194,7 +194,7 @@ func TestPublish_AskingForTheBoxIsRecorded(t *testing.T) {
 func createRunningBox(t *testing.T, srv *Server, statePath string) string {
 	t.Helper()
 
-	code, out := do(t, srv, http.MethodPost, "/api/v1/boxes", "tok_abc", `{"name":"web"}`)
+	code, out := do(t, srv, http.MethodPost, "/api/v1/boxes", "tok_abc", `{"name":"web","from":"rootfs"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create box: status = %d, want 201\nbody: %v", code, out)
 	}

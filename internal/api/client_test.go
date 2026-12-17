@@ -190,13 +190,21 @@ func TestCreateProject_AnEmptyIDIsAFailure(t *testing.T) {
 func TestCreateBox(t *testing.T) {
 	var gotMethod, gotPath, gotBody, gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == pathListBlocks {
+			// The project has its own rootfs block too; the default is the
+			// public rootfs template.
+			w.Write([]byte(`{"blocks":[` +
+				`{"id":"blk_own","name":"rootfs","access":"owner"},` +
+				`{"id":"blk_root","name":"rootfs","access":"public"}]}`))
+			return
+		}
 		gotMethod = r.Method
 		gotPath = r.URL.Path
 		gotAuth = r.Header.Get("Authorization")
 		buf := make([]byte, r.ContentLength)
 		r.Body.Read(buf)
 		gotBody = string(buf)
-		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"id":"box_1","name":"web","state":"suspend"}`))
 	}))
 	defer srv.Close()
@@ -216,11 +224,38 @@ func TestCreateBox(t *testing.T) {
 	if !strings.HasPrefix(gotAuth, sign.Scheme+" ") {
 		t.Errorf("Authorization = %q, want a signature", gotAuth)
 	}
-	if !strings.Contains(gotBody, `"name":"web"`) {
-		t.Errorf("body = %q, want it to carry the name", gotBody)
+	if !strings.Contains(gotBody, `"name":"web"`) || !strings.Contains(gotBody, `"from":"blk_root"`) {
+		t.Errorf("body = %q, want the name and the resolved public rootfs id", gotBody)
 	}
 	if box.ID != "box_1" || box.Name != "web" || box.State != "suspend" {
 		t.Errorf("box = %+v, want id=box_1 name=web state=suspend", box)
+	}
+}
+
+func TestCreateBoxFromBlock(t *testing.T) {
+	var gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf := make([]byte, r.ContentLength)
+		r.Body.Read(buf)
+		gotBody = string(buf)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"box_1","name":"web","state":"waiting_capacity"}`))
+	}))
+	defer srv.Close()
+
+	c := signedClient(srv.URL)
+	box, err := c.CreateBoxFromBlock(context.Background(), "web", "blk_abc")
+	if err != nil {
+		t.Fatalf("CreateBoxFromBlock failed: %v", err)
+	}
+	if !strings.Contains(gotBody, `"name":"web"`) || !strings.Contains(gotBody, `"from":"blk_abc"`) {
+		t.Errorf("body = %q, want name and from", gotBody)
+	}
+	if strings.Contains(gotBody, `"block"`) {
+		t.Errorf("body = %q, must not carry block", gotBody)
+	}
+	if box.ID != "box_1" || box.Name != "web" {
+		t.Errorf("box = %+v, want id=box_1 name=web", box)
 	}
 }
 
