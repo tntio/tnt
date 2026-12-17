@@ -344,3 +344,67 @@ func TestNodeHub_NoTokenCannotConnect(t *testing.T) {
 		t.Errorf("status = %d, want 401", resp.StatusCode)
 	}
 }
+
+// TestNodeHub_DuplicatePublishAnswersDoNotBlock is the publish reply race.
+//
+// A public publish can be assigned by a wake and registered again when
+// the box comes up, so the machine sends more than one published frame
+// for the same id. The first answer wakes every caller waiting for it,
+// and a later duplicate must be ignored instead of blocking the machine's
+// read loop.
+func TestNodeHub_DuplicatePublishAnswersDoNotBlock(t *testing.T) {
+	h := &NodeHub{waiting: map[string][]chan error{}}
+
+	first := h.waitForPublish("pub_1")
+	second := h.waitForPublish("pub_1")
+	h.answerPublish("pub_1", nil)
+	for i, ch := range []chan error{first, second} {
+		select {
+		case err := <-ch:
+			if err != nil {
+				t.Fatalf("waiter %d got %v, want nil", i, err)
+			}
+		default:
+			t.Fatalf("waiter %d was not answered", i)
+		}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		h.answerPublish("pub_1", nil)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("a duplicate publish answer blocked the read loop")
+	}
+}
+
+// TestNodeHub_AWaiterThatGivesUpIsRemoved checks that a timed-out caller
+// does not keep waiting for a later answer and does not take another
+// caller's waiter with it.
+func TestNodeHub_AWaiterThatGivesUpIsRemoved(t *testing.T) {
+	h := &NodeHub{waiting: map[string][]chan error{}}
+	gone := h.waitForPublish("pub_1")
+	still := h.waitForPublish("pub_1")
+	h.stopWaitingForPublish("pub_1", gone)
+	h.answerPublish("pub_1", nil)
+
+	select {
+	case <-still:
+	default:
+		t.Fatal("the remaining waiter was not answered")
+	}
+	select {
+	case <-gone:
+		t.Fatal("the waiter that gave up was answered")
+	default:
+	}
+	h.mu.Lock()
+	left := len(h.waiting)
+	h.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d publish waiters left, want 0", left)
+	}
+}

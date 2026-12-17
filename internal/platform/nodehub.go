@@ -66,8 +66,10 @@ type NodeHub struct {
 	// nodes maps a node id to the connection that holds it open.
 	nodes map[string]*nodeConn
 	// waiting holds the callers waiting for a publish to be ready,
-	// keyed by the publish id.
-	waiting map[string]chan error
+	// keyed by the publish id. More than one caller may wait for the
+	// same publish: a public publish is shared, and a wake may race
+	// another wake or the box coming up.
+	waiting map[string][]chan error
 	// removing holds the callers waiting for a box removal to finish,
 	// keyed by the box id.
 	removing map[string][]chan error
@@ -141,7 +143,7 @@ func NewNodeHub(st *store.Store) *NodeHub {
 	return &NodeHub{
 		store:    st,
 		nodes:    map[string]*nodeConn{},
-		waiting:  map[string]chan error{},
+		waiting:  map[string][]chan error{},
 		removing: map[string][]chan error{},
 	}
 }
@@ -203,6 +205,54 @@ func (h *NodeHub) HostOnline(host string) bool {
 	return false
 }
 
+// waitForPublish registers one caller waiting for a publish to be ready.
+func (h *NodeHub) waitForPublish(publishID string) chan error {
+	ch := make(chan error, 1)
+	h.mu.Lock()
+	h.waiting[publishID] = append(h.waiting[publishID], ch)
+	h.mu.Unlock()
+	return ch
+}
+
+// stopWaitingForPublish removes one caller's wait when it gives up.
+func (h *NodeHub) stopWaitingForPublish(publishID string, ch chan error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	list := h.waiting[publishID]
+	for i, waiter := range list {
+		if waiter == ch {
+			list = append(list[:i], list[i+1:]...)
+			break
+		}
+	}
+	if len(list) == 0 {
+		delete(h.waiting, publishID)
+	} else {
+		h.waiting[publishID] = list
+	}
+}
+
+// answerPublish wakes every caller waiting for a publish's answer.
+//
+// The machine may answer the same publish more than once: a public
+// publish is assigned by a wake and registered again when the box comes
+// up, for example. The first answer ends the wait and the rest are
+// ignored. The send never blocks: this runs in the machine connection's
+// read loop, which must not stop reading because one waiter already
+// gave up.
+func (h *NodeHub) answerPublish(publishID string, err error) {
+	h.mu.Lock()
+	waiters := h.waiting[publishID]
+	delete(h.waiting, publishID)
+	h.mu.Unlock()
+	for _, ch := range waiters {
+		select {
+		case ch <- err:
+		default:
+		}
+	}
+}
+
 // Assign asks a machine to publish a port, and waits for it to say it has.
 //
 // The publish is not ready until the machine has opened its tunnel to the
@@ -220,12 +270,10 @@ func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int, kind st
 			"the machine carrying this box is not connected — the box waits for a machine")
 	}
 
-	// One waiter per publish: the second caller for the same publish
-	// gets the same answer.
-	ch := make(chan error, 1)
-	h.mu.Lock()
-	h.waiting[publishID] = ch
-	h.mu.Unlock()
+	// More than one caller may wait for the same publish: a public
+	// publish is shared, and a wake may race another wake or the box
+	// coming up. They all get the machine's first answer.
+	ch := h.waitForPublish(publishID)
 
 	// The machine is about to make the box runnable, and that takes a
 	// moment: the box may be asleep, and waking it is a boot. Until it
@@ -233,11 +281,7 @@ func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int, kind st
 	// include it — and that is not the box being lost.
 	conn.markPending(boxID)
 
-	defer func() {
-		h.mu.Lock()
-		delete(h.waiting, publishID)
-		h.mu.Unlock()
-	}()
+	defer h.stopWaitingForPublish(publishID, ch)
 
 	msg := node.Message{
 		Type:  node.TypeAssign,
@@ -293,16 +337,8 @@ func (h *NodeHub) Register(nodeID, publishID, boxID, box string, port int, kind 
 		return fmt.Errorf("the machine carrying this box is not connected")
 	}
 
-	ch := make(chan error, 1)
-	h.mu.Lock()
-	h.waiting[publishID] = ch
-	h.mu.Unlock()
-
-	defer func() {
-		h.mu.Lock()
-		delete(h.waiting, publishID)
-		h.mu.Unlock()
-	}()
+	ch := h.waitForPublish(publishID)
+	defer h.stopWaitingForPublish(publishID, ch)
 
 	raw, err := node.Encode(node.Message{
 		Type:  node.TypeRegister,
@@ -764,17 +800,11 @@ func (h *NodeHub) serve(conn *websocket.Conn, nc *nodeConn) {
 
 		switch msg.Type {
 		case node.TypePublished:
-			h.mu.Lock()
-			ch, ok := h.waiting[msg.ID]
-			h.mu.Unlock()
-			if !ok {
-				continue
-			}
+			var err error
 			if msg.Error != "" {
-				ch <- fmt.Errorf("the machine could not publish: %s", msg.Error)
-			} else {
-				ch <- nil
+				err = fmt.Errorf("the machine could not publish: %s", msg.Error)
 			}
+			h.answerPublish(msg.ID, err)
 		case node.TypeState:
 			// The machine says what state a box is in: a box that
 			// nobody is using is asleep, and the platform has to
