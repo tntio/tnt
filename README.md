@@ -1646,8 +1646,9 @@ for.
   control connection. The wait is 60 seconds by default.
 - A public connection that arrives while the box is `stopping` waits: the
   gateway keeps the connection open and asks again until the box has finished
-  its final checkpoint and released its root block, then wakes it. The normal
-  public wait timeout still applies.
+  its final checkpoint and released its root block, then wakes it. The waiting
+  for the stop does not use up the normal public wait timeout; that timeout
+  starts once the box has stopped.
 - The machine dials the box's port before opening a work connection for a
   client. If the port is not listening, no work connection opens, so "the port
   is not listening" is not the same failure as "the machine is not here". The

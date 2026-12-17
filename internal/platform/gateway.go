@@ -68,6 +68,11 @@ var errBoxStopping = errors.New("the box is stopping")
 // to wake a box that is still stopping.
 const stoppingPoll = 500 * time.Millisecond
 
+// stoppingWaitLimit bounds how long a public connection waits for a box
+// that is stopping to finish its final checkpoint. The normal boot wait
+// starts after the box has stopped.
+const stoppingWaitLimit = 5 * time.Minute
+
 // connectionHeartbeat is how often the gateway says that it is still
 // there.
 //
@@ -779,17 +784,25 @@ func (g *Gateway) controlFor(publish store.Publish) (*control, error) {
 	}
 
 	deadline := time.Now().Add(g.waits())
+	stoppingDeadline := time.Now().Add(stoppingWaitLimit)
 	waitingStopping := false
 	for {
 		if c := g.control(publish.ID); c != nil {
 			return c, nil
 		}
-		if time.Now().After(deadline) {
+		if waitingStopping {
+			if time.Now().After(stoppingDeadline) {
+				return nil, fmt.Errorf("the box stayed stopping before the timeout")
+			}
+		} else if time.Now().After(deadline) {
 			return nil, fmt.Errorf("the box did not come up before the timeout")
 		}
 
 		err := g.wake(publish)
 		if err == nil {
+			if waitingStopping {
+				deadline = time.Now().Add(g.waits())
+			}
 			return g.waitControl(publish.ID, deadline)
 		}
 		if errors.Is(err, errBoxStopping) {
@@ -798,13 +811,16 @@ func (g *Gateway) controlFor(publish store.Publish) (*control, error) {
 				waitingStopping = true
 			}
 			pause := stoppingPoll
-			if remaining := time.Until(deadline); remaining < pause {
+			if remaining := time.Until(stoppingDeadline); remaining < pause {
 				pause = remaining
 			}
 			if pause > 0 {
 				time.Sleep(pause)
 			}
 			continue
+		}
+		if waitingStopping {
+			deadline = time.Now().Add(g.waits())
 		}
 		g.logf("public publish=%s: could not wake the box: %v", publish.ID, err)
 		return g.waitControl(publish.ID, deadline)
