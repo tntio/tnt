@@ -67,15 +67,14 @@ func TestPickNode_TheIdleMachineTakesTheBox(t *testing.T) {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
-	store.mu.Lock()
-	store.reloadLocked()
-	fleet, ok := store.findFleet("team")
-	if !ok {
-		store.mu.Unlock()
+	fleet, ok, err := findFleetQ(context.Background(), store.db, "team")
+	if err != nil || !ok {
 		t.Fatal("the fleet is not there")
 	}
-	nodes := store.nodesOfFleet(fleet)
-	store.mu.Unlock()
+	nodes, err := nodesOfFleetQ(context.Background(), store.db, fleet)
+	if err != nil {
+		t.Fatalf("nodesOfFleet failed: %v", err)
+	}
 
 	if len(nodes) != 2 {
 		t.Fatalf("the fleet has %d machines, want 2", len(nodes))
@@ -106,10 +105,8 @@ func TestPlaceBox_AnotherMachineWhenTheFirstIsGone(t *testing.T) {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
-	store.mu.Lock()
-	store.reloadLocked()
-	first := store.data.Boxes[0].Node
-	store.mu.Unlock()
+	before, _ := store.BoxByID(box.ID)
+	first := before.Node
 
 	// The machine that carried the box goes away.
 	if err := store.MarkNodeLost("team", "web-01"); err != nil {
@@ -199,10 +196,8 @@ func TestPlaceBox_ItStaysWhenTheMachineStays(t *testing.T) {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
-	store.mu.Lock()
-	store.reloadLocked()
-	before := store.data.Boxes[0].Node
-	store.mu.Unlock()
+	current, _ := store.BoxByID(box.ID)
+	before := current.Node
 
 	_, node, _, err := store.PlaceBox(box.ID)
 	if err != nil {
@@ -229,10 +224,8 @@ func TestReportState_TheStateIsRecorded(t *testing.T) {
 		t.Fatalf("ReportState failed: %v", err)
 	}
 
-	store.mu.Lock()
-	store.reloadLocked()
-	state := store.data.Boxes[0].State
-	store.mu.Unlock()
+	view, _ := store.BoxByID(box.ID)
+	state := view.State
 
 	if state != api.BoxStateSuspend {
 		t.Errorf("the box is %q, want %q", state, api.BoxStateSuspend)

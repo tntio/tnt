@@ -19,20 +19,24 @@ import (
 )
 
 // publishTimeout is how long the platform waits for a machine to say it
-// is publishing a port.
+// is publishing a port of a box that is already running.
+const publishTimeout = 15 * time.Second
+
+// assignTimeout is how long the platform waits for a machine to wake a
+// sleeping box, mount its root block, boot it and open the tunnel.
 //
-// The machine is a separate process on another machine, so the answer has
-// to cross a network. Five seconds is long enough for a machine that is
-// awake and short enough that a broken one does not hang the client.
-const publishTimeout = 5 * time.Second
+// It is longer than publishTimeout because an assign may have to do all
+// of that, and the box's block metadata lives in the same remote database
+// as the platform's state.
+const assignTimeout = 20 * time.Second
 
 // removeWaitTimeout is how long the platform waits for a machine to
 // finish stopping a box, finishing its root block's final checkpoint and
 // releasing its writer before giving up and telling the caller.
 //
-// It sits inside the API client's 30-second default timeout: a machine
-// that is there and healthy answers well inside it, and a broken one
-// must not hang the delete forever.
+// A machine that is there and healthy answers well inside it, and a
+// broken one must not hang the delete forever. It is below the API
+// client's default timeout so the caller gets the platform's answer.
 const removeWaitTimeout = 25 * time.Second
 
 // upgrader turns an HTTP request into a WebSocket.
@@ -269,7 +273,7 @@ func (h *NodeHub) Assign(nodeID, publishID, boxID, box string, port int, kind st
 	select {
 	case err := <-ch:
 		return err
-	case <-time.After(publishTimeout):
+	case <-time.After(assignTimeout):
 		return api.NewFault(504, "publish_timeout",
 			"the machine did not answer in time — it may be busy or gone")
 	}

@@ -394,23 +394,26 @@ func ensureMountedDir(mountpoint string) error {
 	return nil
 }
 
-func formatDevice(device, fs string) error {
+func formatDevice(ctx context.Context, device, fs string) error {
 	var cmd *exec.Cmd
 	switch fs {
 	case api.BlockFSExt4:
-		cmd = exec.Command("mkfs.ext4", "-q", "-F", device)
+		cmd = exec.CommandContext(ctx, "mkfs.ext4", "-q", "-F", device)
 	case api.BlockFSXFS:
-		cmd = exec.Command("mkfs.xfs", "-f", device)
+		cmd = exec.CommandContext(ctx, "mkfs.xfs", "-f", device)
 	default:
 		return fmt.Errorf("unsupported filesystem %q", fs)
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return fmt.Errorf("format %s as %s: %w: %s", device, fs, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
-func mountDevice(device, fs, mountpoint string, readOnly bool) error {
+func mountDevice(ctx context.Context, device, fs, mountpoint string, readOnly bool) error {
 	var attempts [][]string
 	if readOnly {
 		// The read-only mount has a temporary local overlay, so the backing
@@ -432,8 +435,11 @@ func mountDevice(device, fs, mountpoint string, readOnly bool) error {
 	}
 	var lastErr error
 	for _, args := range attempts {
-		cmd := exec.Command("mount", args...)
+		cmd := exec.CommandContext(ctx, "mount", args...)
 		if out, err := cmd.CombinedOutput(); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			lastErr = fmt.Errorf("mount %s at %s: %w: %s", device, mountpoint, err, strings.TrimSpace(string(out)))
 			continue
 		}
@@ -555,6 +561,11 @@ func mountBlock(ctx context.Context, client *api.Client, block api.Block, mountp
 		cleanupRegistry()
 		return fmt.Errorf("block %q has no published filesystem to mount read-only", block.Name)
 	}
+	// Start checkpoints before formatting/mounting: mkfs and the filesystem
+	// can dirty tens of megabytes before the mountpoint is ready, and the
+	// writer must be able to publish them instead of hitting the
+	// unpublished-write limit.
+	w.StartMaintenance(ctx)
 	dev, err := attachNBD(w)
 	if err != nil {
 		w.Abort(context.Background())
@@ -562,20 +573,19 @@ func mountBlock(ctx context.Context, client *api.Client, block api.Block, mountp
 		return err
 	}
 	if !readOnly && w.Empty() {
-		if err := formatDevice(dev.path, w.fs); err != nil {
+		if err := formatDevice(ctx, dev.path, w.fs); err != nil {
 			dev.close()
 			w.Abort(context.Background())
 			cleanupRegistry()
 			return err
 		}
 	}
-	if err := mountDevice(dev.path, w.fs, mountpoint, readOnly); err != nil {
+	if err := mountDevice(ctx, dev.path, w.fs, mountpoint, readOnly); err != nil {
 		dev.close()
 		w.Abort(context.Background())
 		cleanupRegistry()
 		return err
 	}
-	w.StartMaintenance(ctx)
 	if f, ok := out.(interface{ Sync() error }); ok {
 		_ = f.Sync()
 	}
@@ -692,34 +702,39 @@ func MountRoot(ctx context.Context, client *api.Client, mountpoint string, spec 
 	if err != nil {
 		return nil, err
 	}
+	// The caller's context only covers the mount handshake. The heartbeat
+	// and background checkpoints must keep running while formatting and
+	// mounting, and for as long as the box is up, until Close stops the
+	// writer.
+	maintCtx, cancelMaint := context.WithCancel(context.Background())
+	w.StartMaintenance(maintCtx)
 	dev, err := attachNBD(w)
 	if err != nil {
+		cancelMaint()
 		w.Abort(context.Background())
 		return nil, err
 	}
 	if w.Empty() {
-		if err := formatDevice(dev.path, w.fs); err != nil {
+		if err := formatDevice(ctx, dev.path, w.fs); err != nil {
 			dev.close()
+			cancelMaint()
 			w.Abort(context.Background())
 			return nil, err
 		}
 	}
-	if err := mountDevice(dev.path, w.fs, mountpoint, false); err != nil {
+	if err := mountDevice(ctx, dev.path, w.fs, mountpoint, false); err != nil {
 		dev.close()
+		cancelMaint()
 		w.Abort(context.Background())
 		return nil, err
 	}
 	if _, err := os.Lstat(filepath.Join(mountpoint, "sbin", "init")); err != nil {
 		_ = unmountDir(mountpoint)
 		dev.close()
+		cancelMaint()
 		w.Abort(context.Background())
 		return nil, fmt.Errorf("the rootfs has no /sbin/init — a box boots its own init as PID 1")
 	}
-	// The caller's context only covers the mount handshake. The
-	// heartbeat and background checkpoints must keep running for as
-	// long as the box is up, until Close stops the writer.
-	maintCtx, cancelMaint := context.WithCancel(context.Background())
-	w.StartMaintenance(maintCtx)
 	return &Handle{rootfs: mountpoint, dev: dev, writer: w, cancel: cancelMaint}, nil
 }
 

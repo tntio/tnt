@@ -246,15 +246,9 @@ func TestRecordEvent_ALineThePlatformWrote(t *testing.T) {
 // boxState reads one box's state out of the store.
 func boxState(t *testing.T, store *Store, boxID string) string {
 	t.Helper()
-
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	store.reloadLocked()
-
-	for _, box := range store.data.Boxes {
-		if box.ID == boxID {
-			return box.State
-		}
+	box, ok := store.BoxByID(boxID)
+	if !ok {
+		return ""
 	}
-	return ""
+	return box.State
 }

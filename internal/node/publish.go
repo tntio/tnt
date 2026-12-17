@@ -520,13 +520,11 @@ func (p *Publisher) dial(ctx context.Context, addr string) (net.Conn, *bufio.Rea
 // `gw.tnthub.app` would be taken for a client, and the machine could never
 // register.
 //
-// The domain itself is in the certificate as well, and it is not a label
-// under itself.
-func machineServerName(host string) string {
-	if strings.HasSuffix(host, ".tnthub.app") {
-		return "tnthub.app"
-	}
-	return host
+// It is always the gateway's own name, no matter which address the machine
+// dials. The server certificate carries `tnthub.app`, and using the name
+// rather than the address lets a gateway be reached at an IP address too.
+func machineServerName(string) string {
+	return "tnthub.app"
 }
 
 // closeWrite half-closes a connection, so the other side sees the end.

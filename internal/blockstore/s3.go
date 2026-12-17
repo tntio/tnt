@@ -42,15 +42,20 @@ type ObjectStore interface {
 	Walk(ctx context.Context, prefix string, fn func(keys []string) error) error
 }
 
-// S3 is a path-style S3 / MinIO / versitygw object store.
+// S3 is an S3-compatible object store. It uses path-style addressing by
+// default (MinIO / versitygw), and virtual-hosted-style addressing for
+// Alibaba Cloud OSS, which rejects path-style requests.
 type S3 struct {
 	Endpoint  string
 	Bucket    string
 	Region    string
 	AccessKey string
 	SecretKey string
-	HTTP      *http.Client
-	Now       func() time.Time
+	// VirtualHost says the bucket is part of Endpoint's hostname and the
+	// object key is the whole URL path.
+	VirtualHost bool
+	HTTP        *http.Client
+	Now         func() time.Time
 }
 
 // RepositoryConfig is what the server needs to reach the block store.
@@ -127,15 +132,36 @@ func ParseRepository(raw string) (RepositoryConfig, error) {
 
 // NewS3 opens an S3 object store from a parsed repository.
 func NewS3(cfg RepositoryConfig) *S3 {
-	return &S3{
-		Endpoint:  strings.TrimRight(cfg.Endpoint, "/"),
-		Bucket:    cfg.Bucket,
-		Region:    cfg.Region,
-		AccessKey: cfg.AccessKey,
-		SecretKey: cfg.SecretKey,
-		HTTP:      &http.Client{Timeout: 60 * time.Second},
-		Now:       time.Now,
+	endpoint := strings.TrimRight(cfg.Endpoint, "/")
+	virtualHost := false
+	if u, err := url.Parse(endpoint); err == nil && isOSSEndpointHost(u.Hostname()) && cfg.Bucket != "" {
+		if !strings.HasPrefix(u.Host, cfg.Bucket+".") {
+			u.Host = cfg.Bucket + "." + u.Host
+		}
+		endpoint = strings.TrimRight(u.String(), "/")
+		virtualHost = true
 	}
+	return &S3{
+		Endpoint:    endpoint,
+		Bucket:      cfg.Bucket,
+		Region:      cfg.Region,
+		AccessKey:   cfg.AccessKey,
+		SecretKey:   cfg.SecretKey,
+		VirtualHost: virtualHost,
+		HTTP:        &http.Client{Timeout: 60 * time.Second},
+		Now:         time.Now,
+	}
+}
+
+// isOSSEndpointHost reports whether host is an Alibaba Cloud OSS endpoint,
+// either the account-level endpoint or an endpoint that already names the
+// bucket.
+func isOSSEndpointHost(host string) bool {
+	host = strings.ToLower(host)
+	if !strings.HasSuffix(host, ".aliyuncs.com") {
+		return false
+	}
+	return strings.HasPrefix(host, "oss-") || strings.Contains(host, ".oss-")
 }
 
 func (s *S3) now() time.Time {
@@ -155,6 +181,12 @@ func (s *S3) objectURL(key string) (string, string, string) {
 	path := "/" + url.PathEscape(s.Bucket) + "/" + escapedKey
 	if key == "" {
 		path = "/" + url.PathEscape(s.Bucket)
+	}
+	if s.VirtualHost {
+		path = "/" + escapedKey
+		if key == "" {
+			path = "/"
+		}
 	}
 	rawURL := base + path
 	u, err := url.Parse(rawURL)

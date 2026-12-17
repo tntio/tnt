@@ -1,8 +1,8 @@
 // Package api is the HTTP client for the TNTHub platform API.
 //
-// The platform API lives on the same domain as the site:
+// The platform API lives on the API host:
 //
-//	https://tnthub.com/api/v1
+//	https://api.tnthub.com/api/v1
 //
 // ⚠️ The endpoint paths below are provisional — the platform API has not
 // been finalised. They are collected here so there is exactly one place to
@@ -24,7 +24,7 @@ import (
 )
 
 // DefaultEndpoint is the platform API base URL.
-const DefaultEndpoint = "https://tnthub.com/api/v1"
+const DefaultEndpoint = "https://api.tnthub.com/api/v1"
 
 // Provisional endpoint paths.
 const (
