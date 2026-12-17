@@ -537,7 +537,7 @@ func boxCreate(ctx context.Context, g *globals, args []string, env *Env) int {
 		if !g.blockSet && !g.fromSet {
 			parent, err = resolveDefaultRootfsBlock(ctx, conn.client)
 		} else {
-			parent, err = resolveBlock(ctx, conn.client, from)
+			parent, err = resolveFromBlock(ctx, conn.client, from)
 		}
 		if err != nil {
 			reportAPIError(env, "tnt box create", err)
@@ -984,4 +984,48 @@ func resolveDefaultRootfsBlock(ctx context.Context, client *api.Client) (api.Blo
 			api.DefaultBoxFrom, len(ids), strings.Join(ids, ", "))
 	}
 	return matches[0], nil
+}
+
+// resolveFromBlock resolves an explicit --from source. When a project has
+// its own block with the requested name, that block wins over a public
+// block of the same name; several own blocks with the same name are
+// ambiguous and require an id.
+func resolveFromBlock(ctx context.Context, client *api.Client, identity string) (api.Block, error) {
+	blocks, err := client.ListBlocks(ctx)
+	if err != nil {
+		return api.Block{}, err
+	}
+	for _, b := range blocks {
+		if b.ID == identity {
+			return b, nil
+		}
+	}
+	own := []api.Block{}
+	public := []api.Block{}
+	for _, b := range blocks {
+		if b.Name != identity {
+			continue
+		}
+		if b.Access == api.BlockAccessOwner {
+			own = append(own, b)
+		} else {
+			public = append(public, b)
+		}
+	}
+	matches := own
+	if len(matches) == 0 {
+		matches = public
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) == 0 {
+		return api.Block{}, fmt.Errorf("no block matches %q", identity)
+	}
+	ids := make([]string, 0, len(matches))
+	for _, b := range matches {
+		ids = append(ids, b.ID)
+	}
+	return api.Block{}, fmt.Errorf("%q names %d blocks (%s) — use the id",
+		identity, len(ids), strings.Join(ids, ", "))
 }

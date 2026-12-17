@@ -499,7 +499,7 @@
     假如 我有一个 project
     并且 我有权限使用机群 pool
     并且 系统 project 发布了公开块 rootfs
-    并且 我执行 "tnt block create rootfs"
+    并且 我执行 "tnt block create rootfs --fs xfs"
     当 我清空输出
     并且 我执行 "tnt box create web"
     那么 退出码应该是 0
@@ -510,12 +510,31 @@
     那么 退出码应该是 0
     并且 输出应该包含 State: attached
     并且 输出应该包含 Box: web
+    并且 输出应该包含 FS: ext4
     并且 输出应该包含 Parent: blk_
 
-  场景: 自己也有叫 rootfs 的块时显式 --from rootfs 是歧义错误
+  场景: 显式 --from rootfs 优先用自己的同名块
     假如 我有一个 project
     并且 我有权限使用机群 pool
     并且 系统 project 发布了公开块 rootfs
+    并且 我执行 "tnt block create rootfs --fs xfs"
+    当 我清空输出
+    并且 我执行 "tnt box create web --from rootfs"
+    那么 退出码应该是 0
+    并且 输出应该包含 Box web created
+    当 我清空输出
+    并且 我执行 "tnt block show web"
+    那么 退出码应该是 0
+    并且 输出应该包含 State: attached
+    并且 输出应该包含 Box: web
+    并且 输出应该包含 FS: xfs
+    并且 输出应该包含 Parent: blk_
+
+  场景: 自己的多个同名块用 --from 指定会报歧义
+    假如 我有一个 project
+    并且 我有权限使用机群 pool
+    并且 系统 project 发布了公开块 rootfs
+    并且 我执行 "tnt block create rootfs"
     并且 我执行 "tnt block create rootfs"
     当 我清空输出
     并且 我执行 "tnt box create web --from rootfs"

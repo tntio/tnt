@@ -142,6 +142,47 @@ func TestCreateBoxFromDefaultsOnTheClient(t *testing.T) {
 	}
 }
 
+func TestCreateBoxFromNamePrefersOwnBlock(t *testing.T) {
+	srv, _ := newTestServer(t)
+	owner := newProject(t, srv)
+	requester := newProject(t, srv)
+	newFleet(t, srv, owner, "pool")
+	ownerP := loadTestProject(t, srv.store.DSN(), owner)
+	requesterP := loadTestProject(t, srv.store.DSN(), requester)
+	ctx := context.Background()
+	allowFleet(t, srv, "pool", requesterP.id)
+
+	pub, err := srv.blocks.Create(ctx, ownerP.id, "ubuntu", 1<<20, api.BlockFSExt4)
+	if err != nil {
+		t.Fatalf("create public block: %v", err)
+	}
+	if _, err := srv.blocks.SetPublic(ctx, ownerP.id, true, pub.ID, true); err != nil {
+		t.Fatalf("publish block: %v", err)
+	}
+	own, err := srv.blocks.Create(ctx, requesterP.id, "ubuntu", 2<<20, api.BlockFSXFS)
+	if err != nil {
+		t.Fatalf("create own block: %v", err)
+	}
+
+	code, out := do(t, srv, http.MethodPost, "/api/v1/boxes", requester,
+		jsonBody(t, map[string]string{"name": "web", "from": "ubuntu"}))
+	if code != http.StatusCreated {
+		t.Fatalf("create box from own block: status %d body %v", code, out)
+	}
+	boxID, _ := out["id"].(string)
+	var rootID string
+	if err := srv.blocks.DB().QueryRow(`SELECT id FROM blocks WHERE box_id = ?`, boxID).Scan(&rootID); err != nil {
+		t.Fatalf("find root block: %v", err)
+	}
+	root, err := srv.blocks.Get(ctx, rootID)
+	if err != nil {
+		t.Fatalf("get root block: %v", err)
+	}
+	if root.ParentID != own.ID || root.FS != api.BlockFSXFS || root.SizeBytes != 2<<20 {
+		t.Errorf("root = %+v, want fork of own block %s", root, own.ID)
+	}
+}
+
 func TestCreateBoxFromBlockRejectsInvalidRequests(t *testing.T) {
 	srv, _ := newTestServer(t)
 	owner := newProject(t, srv)

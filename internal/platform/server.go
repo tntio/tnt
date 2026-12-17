@@ -785,26 +785,35 @@ func (s *Server) visibleForkBlock(ctx context.Context, projectID, identity strin
 	if err != nil {
 		return blockstore.Block{}, err
 	}
-	candidates := make([]api.Identity, 0, len(blocks))
+	own := []blockstore.Block{}
+	public := []blockstore.Block{}
 	for _, blk := range blocks {
-		candidates = append(candidates, api.Identity{ID: blk.ID, Name: blk.Name})
-	}
-	found, err := api.Resolve(identity, candidates)
-	if err != nil {
-		if api.Ambiguous(err) {
-			return blockstore.Block{}, api.NewFault(409, api.CodeBlockConflict,
-				"block name %q is ambiguous — use a block id", identity)
+		if blk.Name != identity {
+			continue
 		}
+		if blk.ProjectID == projectID {
+			own = append(own, blk)
+		} else if blk.Public {
+			public = append(public, blk)
+		}
+	}
+	matches := own
+	if len(matches) == 0 {
+		matches = public
+	}
+	if len(matches) == 0 {
 		return blockstore.Block{}, api.NewFault(404, api.CodeBlockNotFound,
 			"no block matches %q", identity)
 	}
-	for _, blk := range blocks {
-		if blk.ID == found.ID {
-			return blk, nil
+	if len(matches) > 1 {
+		ids := make([]string, 0, len(matches))
+		for _, blk := range matches {
+			ids = append(ids, blk.ID)
 		}
+		return blockstore.Block{}, api.NewFault(409, api.CodeBlockConflict,
+			"%q names %d blocks (%s) — use the id", identity, len(ids), strings.Join(ids, ", "))
 	}
-	return blockstore.Block{}, api.NewFault(404, api.CodeBlockNotFound,
-		"no block matches %q", identity)
+	return matches[0], nil
 }
 
 // createBox creates a box owned by the project.

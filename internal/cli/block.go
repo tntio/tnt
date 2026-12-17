@@ -196,7 +196,7 @@ func blockFork(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 	defer conn.close()
 
-	parent, err := resolveBlock(ctx, conn.client, g.from)
+	parent, err := resolveFromBlock(ctx, conn.client, g.from)
 	if err != nil {
 		reportAPIError(env, "tnt block fork", err)
 		return ExitError
