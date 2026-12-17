@@ -39,7 +39,7 @@ type ObjectStore interface {
 	Get(ctx context.Context, key string) ([]byte, error)
 	Put(ctx context.Context, key string, data []byte) error
 	Delete(ctx context.Context, key string) error
-	Walk(ctx context.Context, prefix string, fn func(keys []string) error) error
+	Walk(ctx context.Context, prefix string, fn func(objects []ListedObject) error) error
 }
 
 // S3 is an S3-compatible object store. It uses path-style addressing by
@@ -499,10 +499,10 @@ func (s *S3) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
-// Walk lists object keys under a prefix one ListObjects page at a time and
+// Walk lists objects under a prefix one ListObjects page at a time and
 // hands each page to fn. The page slice is reused only for the callback; the
 // caller must not retain it after fn returns.
-func (s *S3) Walk(ctx context.Context, prefix string, fn func(keys []string) error) error {
+func (s *S3) Walk(ctx context.Context, prefix string, fn func(objects []ListedObject) error) error {
 	token := ""
 	for {
 		q := url.Values{}
@@ -524,7 +524,8 @@ func (s *S3) Walk(ctx context.Context, prefix string, fn func(keys []string) err
 		}
 		var out struct {
 			Contents []struct {
-				Key string `xml:"Key"`
+				Key          string `xml:"Key"`
+				LastModified string `xml:"LastModified"`
 			} `xml:"Contents"`
 			IsTruncated           bool   `xml:"IsTruncated"`
 			NextContinuationToken string `xml:"NextContinuationToken"`
@@ -535,11 +536,15 @@ func (s *S3) Walk(ctx context.Context, prefix string, fn func(keys []string) err
 			return err
 		}
 		if len(out.Contents) > 0 {
-			keys := make([]string, len(out.Contents))
+			objects := make([]ListedObject, len(out.Contents))
 			for i, c := range out.Contents {
-				keys[i] = c.Key
+				modified, err := time.Parse(time.RFC3339Nano, c.LastModified)
+				if err != nil {
+					return fmt.Errorf("parse LastModified of %q: %w", c.Key, err)
+				}
+				objects[i] = ListedObject{Key: c.Key, LastModified: modified}
 			}
-			if err := fn(keys); err != nil {
+			if err := fn(objects); err != nil {
 				return err
 			}
 		}

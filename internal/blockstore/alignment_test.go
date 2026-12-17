@@ -127,6 +127,39 @@ func commitTestBlock(t *testing.T, bs *blockstore.MySQL, projectID, name string)
 	}
 }
 
+func TestGCLockIsExclusiveAcrossConnections(t *testing.T) {
+	ctx := context.Background()
+	bs, dsn, _ := openAlignmentStore(t)
+	other, err := blockstore.Open(dsn)
+	if err != nil {
+		t.Fatalf("open second store: %v", err)
+	}
+	defer other.Close()
+
+	first, ok, err := bs.AcquireGCLock(ctx, "tnt:test-gc-lock", 1)
+	if err != nil || !ok {
+		t.Fatalf("acquire first lock = %v, %v", ok, err)
+	}
+	second, ok, err := other.AcquireGCLock(ctx, "tnt:test-gc-lock", 1)
+	if err != nil {
+		t.Fatalf("acquire second lock: %v", err)
+	}
+	if ok {
+		_ = second.Release(ctx)
+		t.Fatal("second connection acquired a held GC lock")
+	}
+	if err := first.Release(ctx); err != nil {
+		t.Fatalf("release first lock: %v", err)
+	}
+	third, ok, err := other.AcquireGCLock(ctx, "tnt:test-gc-lock", 1)
+	if err != nil || !ok {
+		t.Fatalf("acquire after release = %v, %v", ok, err)
+	}
+	if err := third.Release(ctx); err != nil {
+		t.Fatalf("release third lock: %v", err)
+	}
+}
+
 func TestGCPersistenceAndDeletion(t *testing.T) {
 	ctx := context.Background()
 	bs, path, projectID := openAlignmentStore(t)
@@ -164,12 +197,9 @@ func TestGCPersistenceAndDeletion(t *testing.T) {
 			t.Fatalf("first_unreferenced_at changed from %s to %s", firstUnref, o.FirstUnreferencedAt)
 		}
 	}
-	if due, err := bs.ClaimGCDue(ctx, now.Add(-time.Second), now, 100); err != nil || len(due) != 0 {
-		t.Fatalf("claim before grace = %v, %v; want none", due, err)
-	}
-	due, err := bs.ClaimGCDue(ctx, now.Add(time.Second), now.Add(time.Second), 100)
+	due, err := bs.ClaimGCDue(ctx, now.Add(time.Second), 100)
 	if err != nil || len(due) != 2 {
-		t.Fatalf("claim due = %+v, %v; want 2", due, err)
+		t.Fatalf("claim marked = %+v, %v; want 2", due, err)
 	}
 	if err := bs.FinishGCDelete(ctx, due[0].Key, false, now.Add(2*time.Second)); err != nil {
 		t.Fatalf("finish failed delete: %v", err)
@@ -179,7 +209,7 @@ func TestGCPersistenceAndDeletion(t *testing.T) {
 	}
 	// The failed key goes back to marked and is claimed again; the
 	// successful key is deleted and not claimed again.
-	again, err := bs.ClaimGCDue(ctx, now.Add(3*time.Second), now.Add(3*time.Second), 100)
+	again, err := bs.ClaimGCDue(ctx, now.Add(3*time.Second), 100)
 	if err != nil || len(again) != 1 || again[0].Key != due[0].Key {
 		t.Fatalf("reclaim = %+v, %v; want only %s", again, err, due[0].Key)
 	}
@@ -247,7 +277,7 @@ func TestReaderPinSurvivesBlockDelete(t *testing.T) {
 		t.Fatalf("live keys after reader release = %v", live)
 	}
 	recordGCScan(t, bs, present, live, now.Add(time.Second))
-	due, err := bs.ClaimGCDue(ctx, now.Add(2*time.Second), now.Add(2*time.Second), 100)
+	due, err := bs.ClaimGCDue(ctx, now.Add(2*time.Second), 100)
 	if err != nil || len(due) != 2 {
 		t.Fatalf("claim after reader release = %d, %v", len(due), err)
 	}

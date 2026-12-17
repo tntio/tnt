@@ -94,6 +94,12 @@ type RecoverResult struct {
 	DroppedStaged  int
 }
 
+// ListedObject is one object returned by an object-store listing.
+type ListedObject struct {
+	Key          string
+	LastModified time.Time
+}
+
 // GCObject is one unreferenced object tracked by the persistent GC.
 type GCObject struct {
 	Key                 string
@@ -151,6 +157,6 @@ type Metadata interface {
 
 	RecordGCBatch(ctx context.Context, liveKeys, garbageKeys []string, now time.Time) error
 	FinishGCScan(ctx context.Context, now time.Time) error
-	ClaimGCDue(ctx context.Context, cutoff, now time.Time, limit int) ([]GCObject, error)
+	ClaimGCDue(ctx context.Context, now time.Time, limit int) ([]GCObject, error)
 	FinishGCDelete(ctx context.Context, key string, success bool, now time.Time) error
 }
