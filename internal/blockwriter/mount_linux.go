@@ -151,7 +151,11 @@ func attachNBD(w *Writer) (*nbdDevice, error) {
 			flags = uintptr(nbdFlagHasFlags | nbdFlagReadOnly)
 		}
 		_ = ioctl(f.Fd(), nbdSetFlags, flags)
-		_ = ioctl(f.Fd(), nbdSetTimeout, 30)
+		// Object-store checkpoints can take well over 30 seconds when a large
+		// pack is uploaded slowly. NBD FLUSH waits for the checkpoint, so a
+		// short kernel timeout would kill the connection and shut down the
+		// mounted filesystem mid-upload.
+		_ = ioctl(f.Fd(), nbdSetTimeout, 600)
 
 		peer := os.NewFile(uintptr(userSock), "nbd-user")
 		dev = &nbdDevice{
