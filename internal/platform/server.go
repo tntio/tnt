@@ -996,8 +996,9 @@ func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, id string) {
 // platform puts it on a machine — the fleet it belongs to, and the least
 // loaded one with space — and tells that machine to boot it.
 //
-// The client does not wait for the boot: the machine says what happened
-// when it is done, and the box's history says it too.
+// The answer is immediate: the box goes into the starting state while the
+// machine boots it, and the machine reports running or error when it is
+// done.
 func (s *Server) startBox(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
@@ -1013,9 +1014,19 @@ func (s *Server) startBox(w http.ResponseWriter, r *http.Request, id string) {
 	}
 
 	// A box that is already up stays up: starting it again would boot
-	// it a second time for nothing.
+	// it a second time for nothing. A start that is already under way
+	// is the same answer.
 	if box.State == api.BoxStateRunning && box.Node != "" {
 		writeJSON(w, http.StatusOK, s.boxView(project, box))
+		return
+	}
+	if box.State == api.BoxStateStarting {
+		writeJSON(w, http.StatusOK, s.boxView(project, box))
+		return
+	}
+	if box.State == api.BoxStateStopping {
+		writeFault(r, w, api.NewFault(409, api.CodeBoxStopping,
+			"the box %q is stopping — wait for it to stop before starting it", box.Name))
 		return
 	}
 
@@ -1040,10 +1051,8 @@ func (s *Server) startBox(w http.ResponseWriter, r *http.Request, id string) {
 		if err != nil {
 			_ = s.store.SetBoxState(placed.ID, api.BoxStateError,
 				"the box could not be started: "+err.Error())
-			if view, found := s.store.BoxByID(placed.ID); found {
-				placed.State = view.State
-			}
-			writeJSON(w, http.StatusOK, s.boxView(project, placed))
+			view, _ := s.store.BoxByID(placed.ID)
+			writeJSON(w, http.StatusOK, s.boxView(project, view))
 			return
 		}
 		if claimed.ID != "" {
@@ -1051,31 +1060,25 @@ func (s *Server) startBox(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 
-	if err := s.hub.StartWithBlock(machine.ID, placed.ID, placed.Name, startBlock); err != nil {
-		s.hub.logf("could not start the box %s: %v", placed.ID, err)
-		// The machine that should have started it was not there. The
-		// history says why — and the box is on its way up all the
-		// same, the way a box that was just made is. The machine says
-		// what happened when it comes back.
-		if err := s.store.RecordEvent(placed.ID, api.BoxStateError,
-			"the box could not be started: "+err.Error()); err != nil {
-			s.hub.logf("could not record the event of the box %s: %v", placed.ID, err)
-		}
-	}
-
-	// The box is on its way up: the machine has been told to boot it,
-	// and it says what happened when it is done.
-	if err := s.store.SetBoxState(placed.ID, api.BoxStateRunning,
+	// Record the transition before telling the machine: a machine that
+	// answers almost immediately must not have its running report
+	// overwritten by the starting state afterwards.
+	if err := s.store.SetBoxState(placed.ID, api.BoxStateStarting,
 		"the box was started by hand"); err != nil {
 		s.hub.logf("could not record the state of the box %s: %v", placed.ID, err)
 	}
-
-	// The state is the machine's to say, and the machine may have
-	// answered already.
-	view, found := s.store.BoxByID(placed.ID)
-	if found {
-		placed.State = view.State
+	if err := s.hub.StartWithBlock(machine.ID, placed.ID, placed.Name, startBlock); err != nil {
+		s.hub.logf("could not start the box %s: %v", placed.ID, err)
+		if err := s.store.SetBoxState(placed.ID, api.BoxStateError,
+			"the box could not be started: "+err.Error()); err != nil {
+			s.hub.logf("could not record the state of the box %s: %v", placed.ID, err)
+		}
+		view, _ := s.store.BoxByID(placed.ID)
+		writeJSON(w, http.StatusOK, s.boxView(project, view))
+		return
 	}
+
+	placed.State = api.BoxStateStarting
 	writeJSON(w, http.StatusOK, s.boxView(project, placed))
 }
 
@@ -1084,7 +1087,9 @@ func (s *Server) startBox(w http.ResponseWriter, r *http.Request, id string) {
 // The machine stops the container and keeps the files: the box is asleep,
 // not gone. A box that has no machine is asleep already.
 //
-// The machine says what happened, and the platform writes it down.
+// The answer is immediate: the box goes into the stopping state while
+// the machine stops it and commits the final checkpoint, and the machine
+// reports suspend or error when it is done.
 func (s *Server) stopBox(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
@@ -1099,51 +1104,62 @@ func (s *Server) stopBox(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 
-	// A box that is already asleep stays asleep.
+	// A box that is already asleep stays asleep, and one that is already
+	// on its way down gets the same answer.
 	if box.State == api.BoxStateSuspend {
 		writeJSON(w, http.StatusOK, s.boxView(project, box))
 		return
 	}
-
-	waited := false
-	if box.Node != "" && s.hub.Online(box.Node) {
-		if err := s.hub.Sleep(box.Node, box.ID, box.Name, 0); err != nil {
-			s.hub.logf("could not put the box %s to sleep: %v", box.ID, err)
-		} else {
-			// The machine stops the container, publishes the final
-			// checkpoint of the root block and says the box is asleep.
-			// Waiting for that answer is what makes "stopped" mean the
-			// checkpoint is committed. Wait longer than the machine's
-			// own stop budget so the platform never races it by
-			// releasing the block lease early.
-			deadline := time.Now().Add(45 * time.Second)
-			for time.Now().Before(deadline) {
-				view, found := s.store.BoxByID(box.ID)
-				if found && view.State == api.BoxStateSuspend {
-					box = view
-					waited = true
-					break
-				}
-				time.Sleep(100 * time.Millisecond)
-			}
-		}
+	if box.State == api.BoxStateStopping {
+		writeJSON(w, http.StatusOK, s.boxView(project, box))
+		return
+	}
+	if box.State == api.BoxStateStarting && box.Node != "" && s.hub.Online(box.Node) {
+		writeFault(r, w, api.NewFault(409, api.CodeBoxStarting,
+			"the box %q is starting — wait for it to start before stopping it", box.Name))
+		return
 	}
 
-	if !waited {
-		// The platform says the box is asleep: a machine that is gone is
-		// not running it, and one that is there will say the same thing
-		// when it is done.
-		if err := s.store.SetBoxState(box.ID, api.BoxStateSuspend,
+	if box.Node != "" && s.hub.Online(box.Node) {
+		// Record the transition before telling the machine so an
+		// immediate answer cannot be overwritten afterwards.
+		if err := s.store.SetBoxState(box.ID, api.BoxStateStopping,
 			"the box was put to sleep by hand"); err != nil {
 			s.hub.logf("could not record the state of the box %s: %v", box.ID, err)
 		}
-		if s.blocks != nil {
-			if err := s.blocks.ReleaseBox(r.Context(), box.ID); err != nil {
-				s.hub.logf("could not release the root block of the box %s: %v", box.ID, err)
-			}
+		if err := s.hub.Sleep(box.Node, box.ID, box.Name, 0); err != nil {
+			s.hub.logf("could not put the box %s to sleep: %v", box.ID, err)
+			// The machine went away between the check and the send.
+			// Nobody is running the box, so the platform records it
+			// asleep and releases the root block.
+			s.finishStoppedBox(w, r, project, box)
+			return
 		}
+		box.State = api.BoxStateStopping
+		writeJSON(w, http.StatusOK, s.boxView(project, box))
+		return
 	}
 
+	// A machine that is gone is not running the box. The platform records
+	// it asleep at once and releases the root block.
+	s.finishStoppedBox(w, r, project, box)
+}
+
+// finishStoppedBox records that a box with no reachable machine is asleep
+// and releases its root block.
+func (s *Server) finishStoppedBox(w http.ResponseWriter, r *http.Request, project store.Project, box store.Box) {
+	if err := s.store.SetBoxState(box.ID, api.BoxStateSuspend,
+		"the box was put to sleep by hand"); err != nil {
+		s.hub.logf("could not record the state of the box %s: %v", box.ID, err)
+	}
+	if s.blocks != nil {
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+		err := s.blocks.ReleaseBox(releaseCtx, box.ID)
+		cancel()
+		if err != nil {
+			s.hub.logf("could not release the root block of the box %s: %v", box.ID, err)
+		}
+	}
 	view, found := s.store.BoxByID(box.ID)
 	if found {
 		box = view

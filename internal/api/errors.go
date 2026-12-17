@@ -118,6 +118,10 @@ const (
 	CodeBoxNotFound = "box_not_found"
 	// CodeBoxForbidden means the caller may not touch that box.
 	CodeBoxForbidden = "box_forbidden"
+	// CodeBoxStarting means the box is still starting.
+	CodeBoxStarting = "box_starting"
+	// CodeBoxStopping means the box is still stopping.
+	CodeBoxStopping = "box_stopping"
 	// CodeBlockNotFound means the block does not exist.
 	CodeBlockNotFound = "block_not_found"
 	// CodeBlockConflict means the block is bound or attached.

@@ -257,7 +257,7 @@ func (e *e2e) seedRootfs() {
 
 	db := testdb.Open(e.t, e.statePath)
 	var projectID string
-	err := db.QueryRow(`SELECT id FROM projects WHERE system = 1 LIMIT 1`).Scan(&projectID)
+	err := db.QueryRow("SELECT id FROM projects WHERE `system` = 1 LIMIT 1").Scan(&projectID)
 	db.Close()
 	if err != nil {
 		e.t.Fatalf("找不到系统 project: %v", err)

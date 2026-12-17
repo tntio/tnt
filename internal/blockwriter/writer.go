@@ -27,14 +27,18 @@ const (
 	checkpointEvery    = 10 * time.Second
 	checkpointDirty    = int64(64 << 20)
 	checkpointAge      = time.Minute
-	heartbeatEvery     = 10 * time.Second
 	stageUploadTTLMax  = 5 * time.Minute
 	rangeSize          = int64(1 << 20)
 	rangeCacheSlots    = 64
 	extentChunkSize    = int64(1 << 20)
 	heartbeatFailLimit = 3
+	heartbeatTimeout   = 15 * time.Second
 	readerRefreshEvery = 30 * time.Second
 )
+
+// heartbeatEvery is how often the writer renews its lease. It is a
+// variable so tests can use a shorter interval.
+var heartbeatEvery = 10 * time.Second
 
 var (
 	// unpublishedSoftLimit and unpublishedHardLimit bound the bytes a writer
@@ -204,10 +208,13 @@ type Writer struct {
 	// pubMu serializes publications and compaction passes.
 	pubMu sync.Mutex
 
-	stop     chan struct{}
-	stopOnce sync.Once
-	wg       sync.WaitGroup
-	wake     chan struct{}
+	stop       chan struct{}
+	stopOnce   sync.Once
+	bgStop     chan struct{}
+	bgStopOnce sync.Once
+	wg         sync.WaitGroup
+	bgWG       sync.WaitGroup
+	wake       chan struct{}
 
 	rangeCache *rangeCache
 	prefetchMu sync.Mutex
@@ -271,7 +278,7 @@ func newReadWriter(ctx context.Context, client *api.Client, block api.Block, loc
 		readOnly: true, localWrites: localWrites, active: active,
 		objectURLs: map[string]string{}, objectSize: map[string]int64{},
 		durableCh: make(chan struct{}),
-		stop:      make(chan struct{}), wake: make(chan struct{}, 1),
+		stop:      make(chan struct{}), bgStop: make(chan struct{}), wake: make(chan struct{}, 1),
 		rangeCache: newRangeCache(rangeCacheSlots),
 		prefetch:   map[rangeKey]bool{}, lastRange: map[string]int64{},
 	}
@@ -307,6 +314,7 @@ func newWriter(ctx context.Context, client *api.Client, block api.Block, writer,
 		lastPublish: time.Now(),
 		durableCh:   make(chan struct{}),
 		stop:        make(chan struct{}),
+		bgStop:      make(chan struct{}),
 		wake:        make(chan struct{}, 1),
 		rangeCache:  newRangeCache(rangeCacheSlots),
 		prefetch:    map[rangeKey]bool{},
@@ -432,10 +440,16 @@ func (w *Writer) signalWake() {
 }
 
 // StartMaintenance starts the heartbeat and background checkpoint loop.
+//
+// The heartbeat runs in its own goroutine: a slow checkpoint upload must
+// never stop the writer from renewing its lease. The checkpoint and
+// compaction loop is separate and can be stopped before a final publish
+// while the heartbeat keeps running until the lease is released.
 func (w *Writer) StartMaintenance(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
 	w.wg.Add(1)
 	go func() {
 		defer w.wg.Done()
@@ -445,15 +459,9 @@ func (w *Writer) StartMaintenance(ctx context.Context) {
 		consecutiveFailures := 0
 		for {
 			select {
-			case <-ctx.Done():
-				return
 			case <-w.stop:
 				return
 			case <-ticker.C:
-			case <-w.wake:
-			}
-			if ctx.Err() != nil {
-				return
 			}
 			w.mu.Lock()
 			failed := w.failed
@@ -465,10 +473,10 @@ func (w *Writer) StartMaintenance(ctx context.Context) {
 			if w.readOnly {
 				if time.Since(lastHeartbeat) >= readerRefreshEvery {
 					lastHeartbeat = time.Now()
-					if err := w.refreshURLs(ctx); err != nil {
-						if ctx.Err() != nil {
-							return
-						}
+					refreshCtx, cancel := context.WithTimeout(context.Background(), heartbeatTimeout)
+					err := w.refreshURLs(refreshCtx)
+					cancel()
+					if err != nil {
 						consecutiveFailures++
 						if consecutiveFailures >= heartbeatFailLimit {
 							w.mu.Lock()
@@ -484,10 +492,10 @@ func (w *Writer) StartMaintenance(ctx context.Context) {
 			}
 			if hasLease && time.Since(lastHeartbeat) >= heartbeatEvery {
 				lastHeartbeat = time.Now()
-				if _, err := w.client.HeartbeatBlock(ctx, w.block.ID, w.writer, w.ticket, w.epoch); err != nil {
-					if ctx.Err() != nil {
-						return
-					}
+				hbCtx, cancel := context.WithTimeout(context.Background(), heartbeatTimeout)
+				_, err := w.client.HeartbeatBlock(hbCtx, w.block.ID, w.writer, w.ticket, w.epoch)
+				cancel()
+				if err != nil {
 					consecutiveFailures++
 					if consecutiveFailures >= heartbeatFailLimit {
 						w.mu.Lock()
@@ -498,6 +506,39 @@ func (w *Writer) StartMaintenance(ctx context.Context) {
 				} else {
 					consecutiveFailures = 0
 				}
+			}
+		}
+	}()
+
+	w.bgWG.Add(1)
+	w.wg.Add(1)
+	go func() {
+		defer w.bgWG.Done()
+		defer w.wg.Done()
+		ticker := time.NewTicker(heartbeatEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-w.stop:
+				return
+			case <-w.bgStop:
+				return
+			case <-ticker.C:
+			case <-w.wake:
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			w.mu.Lock()
+			failed := w.failed
+			w.mu.Unlock()
+			if failed != nil {
+				return
+			}
+			if w.readOnly {
+				continue
 			}
 			w.mu.Lock()
 			dirty := w.active != nil && w.active.pages() > 0
@@ -523,10 +564,18 @@ func (w *Writer) StartMaintenance(ctx context.Context) {
 	}()
 }
 
-// StopMaintenance stops the background loop and waits for it.
+// StopMaintenance stops the background loop and the heartbeat and waits for
+// both to finish.
 func (w *Writer) StopMaintenance() {
 	w.stopOnce.Do(func() { close(w.stop) })
 	w.wg.Wait()
+}
+
+// stopBackground stops checkpoints and compaction but keeps the heartbeat
+// running, so a slow final publish still renews the lease.
+func (w *Writer) stopBackground() {
+	w.bgStopOnce.Do(func() { close(w.bgStop) })
+	w.bgWG.Wait()
 }
 
 // Refresh re-signs the read URLs before they expire.
@@ -1726,19 +1775,22 @@ func (w *Writer) Final(ctx context.Context) error {
 		w.cleanupLayers()
 		return nil
 	}
-	w.StopMaintenance()
+	w.stopBackground()
 	w.pubMu.Lock()
 	err := w.publishLocked(ctx)
 	w.pubMu.Unlock()
 	if err != nil {
 		_ = w.client.FailBlock(context.Background(), w.block.ID, w.writer, w.ticket, w.epoch, "final checkpoint failed: "+err.Error())
+		w.StopMaintenance()
 		w.cleanupLayers()
 		return err
 	}
 	if err := w.client.ReleaseBlock(ctx, w.block.ID, w.writer, w.ticket, w.epoch); err != nil {
+		w.StopMaintenance()
 		w.cleanupLayers()
 		return err
 	}
+	w.StopMaintenance()
 	w.cleanupLayers()
 	return nil
 }

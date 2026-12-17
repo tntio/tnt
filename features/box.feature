@@ -22,20 +22,35 @@
 
   场景: 手动启动沙箱
     假如 我有一个 project
-    并且 我已经创建了沙箱 web
+    并且 我有权限使用机群 pool
+    并且 我把机器接入机群 pool
+    并且 我启动 "tnt fleet node --sandbox stub"
+    并且 节点已经连上平台
+    并且 我执行 "tnt box create web"
+    并且 我清空输出
     当 我执行 "tnt box stop web"
+    并且 沙箱 web 的状态应该是 suspend
     并且 我执行 "tnt box start web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web started
-    并且 输出应该包含 state=running
+    并且 输出应该包含 state=starting
+    并且 沙箱 web 的状态应该是 running
+    当 我停止它
 
   场景: 手动停止沙箱
     假如 我有一个 project
-    并且 我已经创建了沙箱 web
+    并且 我有权限使用机群 pool
+    并且 我把机器接入机群 pool
+    并且 我启动 "tnt fleet node --sandbox stub"
+    并且 节点已经连上平台
+    并且 我执行 "tnt box create web"
+    并且 我清空输出
     当 我执行 "tnt box stop web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web stopped
-    并且 输出应该包含 state=suspend
+    并且 输出应该包含 state=stopping
+    并且 沙箱 web 的状态应该是 suspend
+    当 我停止它
 
   场景: 已经在跑的沙箱不用再启动
     假如 我有一个 project
@@ -48,6 +63,7 @@
     假如 我有一个 project
     并且 我已经创建了沙箱 web
     并且 我执行 "tnt box stop web"
+    并且 沙箱 web 的状态应该是 suspend
     当 我执行 "tnt box stop web"
     那么 退出码应该是 0
     并且 输出应该包含 already asleep

@@ -400,7 +400,8 @@ func setBoxStateTx(ctx context.Context, tx *sql.Tx, boxID, state, message string
 		return nil
 	}
 	switch state {
-	case api.BoxStateRunning, api.BoxStateSuspend, api.BoxStateError, api.BoxStateWaitingCapacity:
+	case api.BoxStateStarting, api.BoxStateRunning, api.BoxStateStopping,
+		api.BoxStateSuspend, api.BoxStateError, api.BoxStateWaitingCapacity:
 	default:
 		return api.NewFault(400, api.CodeBadRequest, "the state %q is not a state of a box", state)
 	}

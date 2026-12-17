@@ -17,8 +17,15 @@ import (
 // there, and the next connection tries again — but the last attempt
 // failed, and saying so is worth more than saying nothing.
 const (
+	// BoxStateStarting means the machine has been told to boot the box
+	// and has not reported yet whether it came up.
+	BoxStateStarting = "starting"
 	// BoxStateRunning means the box is running.
 	BoxStateRunning = "running"
+	// BoxStateStopping means the machine has been told to put the box
+	// to sleep and has not reported yet that the final checkpoint is
+	// committed.
+	BoxStateStopping = "stopping"
 	// BoxStateSuspend means the box is asleep: its container is gone,
 	// its files are kept, and the next connection wakes it.
 	BoxStateSuspend = "suspend"
@@ -78,8 +85,9 @@ type Box struct {
 type Event struct {
 	// At is when it happened, in RFC 3339.
 	At string `json:"at"`
-	// Kind is what happened: "created", "running", "suspend", "error"
-	// or "moved".
+	// Kind is what happened: "created", "starting", "running",
+	// "stopping", "suspend", "error", "waiting_capacity", "moved" or
+	// "asked".
 	Kind string `json:"kind"`
 	// Message says it in words. It is empty when there is nothing to
 	// say, and it carries the reason when there is one.

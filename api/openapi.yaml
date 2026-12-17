@@ -478,8 +478,9 @@ paths:
 
         The platform puts the sandbox on a machine — the fleet it belongs to,
         and the least loaded machine in it with room — and tells that machine
-        to boot it. The machine says what happened when it is done, and the
-        sandbox's history says it too.
+        to boot it. The answer is immediate: the sandbox enters the
+        `starting` state and the machine reports `running` or `error` later,
+        which the sandbox's history records too.
 
         A sandbox that is already up stays up: there is nothing to start.
 
@@ -490,7 +491,7 @@ paths:
         - $ref: "#/components/parameters/BoxID"
       responses:
         "200":
-          description: The sandbox, and where it was put.
+          description: The sandbox, and where it was put; its state is `starting`.
           content:
             application/json:
               schema:
@@ -501,9 +502,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            No machine has room for the sandbox (`waiting_capacity`). It
-            waits, and the platform puts it on a machine as soon as one has
-            room.
+            No machine has room for the sandbox (`waiting_capacity`), or
+            the sandbox is still stopping (`box_stopping`).
           content:
             application/json:
               schema:
@@ -516,7 +516,9 @@ paths:
       summary: Put a sandbox to sleep by hand
       description: |
         The container stops and the files are kept: the sandbox is asleep,
-        not gone, and the next start brings it back.
+        not gone, and the next start brings it back. The answer is immediate:
+        the sandbox enters the `stopping` state and the machine reports
+        `suspend` or `error` later, which the sandbox's history records too.
 
         A sandbox that is already asleep stays asleep: there is nothing to
         stop.
@@ -524,7 +526,7 @@ paths:
         - $ref: "#/components/parameters/BoxID"
       responses:
         "200":
-          description: The sandbox, and its state now.
+          description: The sandbox, and its state now; its state is `stopping` while the machine finishes.
           content:
             application/json:
               schema:
@@ -533,6 +535,9 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: |
+            The sandbox is still starting (`box_starting`).
 
 
   /blocks:
@@ -2019,10 +2024,15 @@ components:
           description: |
             Where the box is.
 
+            - `starting` — a start was requested and the machine has been
+              told to boot the box; it has not reported the result yet.
             - `running` — the box is running. A new box is running when a
               machine of its fleet has room for it: it is a machine that
               has to be booted, and the platform boots it as soon as it is
               made.
+            - `stopping` — a stop was requested and the machine has been
+              told to stop the box and commit its final checkpoint; it has
+              not reported the result yet.
             - `suspend` — the box is asleep: its container is gone, its
               files are kept, and the next connection wakes it.
             - `error` — the box could not be started. It is asleep like a
@@ -2031,7 +2041,7 @@ components:
               machine of its fleet is full, or none of them is there. It
               is not an error: the platform puts the box on a machine as
               soon as one has room.
-          enum: [running, suspend, error, waiting_capacity]
+          enum: [starting, running, stopping, suspend, error, waiting_capacity]
           example: running
         fleet:
           type: string
@@ -2070,14 +2080,18 @@ components:
             What happened.
 
             - `created` — the box was made.
+            - `starting` — the box was asked to start and is waiting for
+              its machine to boot it.
             - `running` — the box came up.
+            - `stopping` — the box was asked to stop and is waiting for
+              its machine to finish the final checkpoint.
             - `suspend` — the box fell asleep.
             - `error` — the box could not be started.
             - `waiting_capacity` — the box is waiting for a machine with
               room.
             - `moved` — the box moved to another machine.
             - `asked` — a client asked for a way into the box.
-          enum: [created, running, suspend, error, waiting_capacity, moved, asked]
+          enum: [created, starting, running, stopping, suspend, error, waiting_capacity, moved, asked]
           example: running
         message:
           type: string

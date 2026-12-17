@@ -675,11 +675,11 @@ func (h *Handle) Close(ctx context.Context) error {
 			firstErr = e
 		}
 		h.dev.close()
-		if h.cancel != nil {
-			h.cancel()
-		}
 		if e := h.writer.Final(ctx); e != nil && firstErr == nil {
 			firstErr = e
+		}
+		if h.cancel != nil {
+			h.cancel()
 		}
 		err = firstErr
 	})
