@@ -3,6 +3,7 @@ package blockstore_test
 import (
 	"context"
 	"gitea.com/tnthub/tnt/internal/testdb"
+	"strings"
 	"testing"
 	"time"
 
@@ -157,6 +158,46 @@ func TestGCLockIsExclusiveAcrossConnections(t *testing.T) {
 	}
 	if err := third.Release(ctx); err != nil {
 		t.Fatalf("release third lock: %v", err)
+	}
+}
+
+func TestResizeBlock(t *testing.T) {
+	ctx := context.Background()
+	bs, _, projectID := openAlignmentStore(t)
+	b, err := bs.Create(ctx, projectID, "data", 1<<20, api.BlockFSExt4)
+	if err != nil {
+		t.Fatalf("create block: %v", err)
+	}
+
+	if _, err := bs.Resize(ctx, projectID, b.ID, 512<<10, "", ""); err == nil || !strings.Contains(err.Error(), "cannot shrink") {
+		t.Fatalf("shrink error = %v, want cannot shrink", err)
+	}
+
+	lease, err := bs.Claim(ctx, projectID, b.ID, "w1")
+	if err != nil {
+		t.Fatalf("claim block: %v", err)
+	}
+	if _, err := bs.Resize(ctx, projectID, b.ID, 2<<20, "", ""); err == nil || !strings.Contains(err.Error(), "attached") {
+		t.Fatalf("resize attached error = %v, want attached", err)
+	}
+	if err := bs.Release(ctx, b.ID, lease.Writer, lease.Ticket); err != nil {
+		t.Fatalf("release writer: %v", err)
+	}
+
+	const oldHead = "blocks/t1/old.manifest"
+	const newHead = "blocks/t1/new.manifest"
+	if _, err := bs.DB().Exec(`UPDATE blocks SET head_manifest_key = ? WHERE id = ?`, oldHead, b.ID); err != nil {
+		t.Fatalf("set head: %v", err)
+	}
+	grown, err := bs.Resize(ctx, projectID, b.ID, 2<<20, oldHead, newHead)
+	if err != nil {
+		t.Fatalf("resize block: %v", err)
+	}
+	if grown.SizeBytes != 2<<20 || grown.HeadManifestKey != newHead {
+		t.Fatalf("resized block = %+v, want size 2M and head %s", grown, newHead)
+	}
+	if _, err := bs.Resize(ctx, projectID, b.ID, 3<<20, oldHead, "blocks/t1/later.manifest"); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("stale resize error = %v, want changed", err)
 	}
 }
 

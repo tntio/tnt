@@ -126,6 +126,7 @@ type Metadata interface {
 	Create(ctx context.Context, projectID, name string, sizeBytes int64, fs string) (Block, error)
 	Delete(ctx context.Context, projectID string, system bool, id string) error
 	SetPublic(ctx context.Context, projectID string, system bool, id string, public bool) (Block, error)
+	Resize(ctx context.Context, projectID, id string, sizeBytes int64, expectedHead, newHead string) (Block, error)
 	Fork(ctx context.Context, projectID, parentID, name string) (Block, error)
 	PublicByName(ctx context.Context, name string) ([]Block, error)
 	Bind(ctx context.Context, blockID, boxID string) (Block, error)

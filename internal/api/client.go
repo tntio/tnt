@@ -59,6 +59,7 @@ const (
 	pathListBlocks     = "/blocks"
 	pathCreateBlock    = "/blocks"
 	pathBlock          = "/blocks/%s"
+	pathBlockResize    = "/blocks/%s/resize"
 	pathBlockFork      = "/blocks/%s/fork"
 	pathBlockClaim     = "/blocks/%s/claim"
 	pathBlockHeartbeat = "/blocks/%s/heartbeat"

@@ -86,6 +86,7 @@ var helpTopics = map[string]helpKind{
 	"box ssh":          helpOfLeaf,
 
 	"block create":  helpOfLeaf,
+	"block resize":  helpOfLeaf,
 	"block fork":    helpOfLeaf,
 	"block list":    helpOfLeaf,
 	"block show":    helpOfLeaf,
@@ -331,6 +332,18 @@ and then ssh mybox.tnthub goes into mybox.`)
 Flags:
   --size <size>   Size with a K/M/G/T suffix (default 10G, at most 16T)
   --fs <fs>       ext4 (default) or xfs`)
+	case "block resize":
+		writeHelp(w, "tnt block resize", "Grow a detached block.", `  tnt block resize <block> --size <size>
+
+Resize grows the block's virtual size. The block must be detached: it
+cannot be mounted, used by a running box or held by another writer.
+Shrinking is not supported.
+
+The filesystem inside the block is grown to fill the new size the next
+time the block is mounted or its box starts.
+
+Flags:
+  --size <size>   New size with a K/M/G/T suffix (at most 16T)`)
 	case "block fork":
 		writeHelp(w, "tnt block fork", "Fork a block from a parent.", `  tnt block fork <block-name> --from <block>
 
@@ -598,6 +611,7 @@ Usage:
 
 Commands:
   tnt block create <name> [--size] [--fs]   Create an empty block
+  tnt block resize <block> --size <size>    Grow a detached block
   tnt block fork <name> --from <block>      Fork a block from a parent
   tnt block list                            List your blocks and public blocks
   tnt block show <block>                    Show one block

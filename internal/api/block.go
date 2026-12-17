@@ -408,6 +408,11 @@ type BlockCreateRequest struct {
 	FS   string `json:"fs,omitempty"`
 }
 
+// BlockResizeRequest asks the platform to grow a block.
+type BlockResizeRequest struct {
+	Size string `json:"size"`
+}
+
 func (c *Client) CreateBlock(ctx context.Context, name, size, fs string) (*Block, error) {
 	body, err := json.Marshal(BlockCreateRequest{Name: name, Size: size, FS: fs})
 	if err != nil {
@@ -415,6 +420,20 @@ func (c *Client) CreateBlock(ctx context.Context, name, size, fs string) (*Block
 	}
 	var b Block
 	if err := c.do(ctx, http.MethodPost, pathCreateBlock, body, &b); err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+// ResizeBlock grows a block to size. The filesystem is grown to fill the new
+// virtual size the next time the block is mounted or its box starts.
+func (c *Client) ResizeBlock(ctx context.Context, id, size string) (*Block, error) {
+	body, err := json.Marshal(BlockResizeRequest{Size: size})
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	var b Block
+	if err := c.do(ctx, http.MethodPost, fmt.Sprintf(pathBlockResize, url.PathEscape(id)), body, &b); err != nil {
 		return nil, err
 	}
 	return &b, nil

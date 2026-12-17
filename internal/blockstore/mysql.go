@@ -285,6 +285,70 @@ func (s *MySQL) SetPublic(ctx context.Context, projectID string, system bool, id
 	return s.Get(ctx, id)
 }
 
+// Resize grows a detached block to sizeBytes and points its head at newHead.
+// The caller writes newHead before calling Resize; if Resize fails, the
+// unreferenced manifest object is left for GC.
+func (s *MySQL) Resize(ctx context.Context, projectID, id string, sizeBytes int64, expectedHead, newHead string) (Block, error) {
+	if sizeBytes <= 0 || sizeBytes%api.BlockExtentSize != 0 || sizeBytes > api.MaxBlockSize {
+		return Block{}, api.NewFault(400, api.CodeBadRequest, "invalid block size %d", sizeBytes)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Block{}, err
+	}
+	defer tx.Rollback()
+	now := time.Now()
+	if err := s.expireTx(tx, now); err != nil {
+		return Block{}, err
+	}
+	b, err := getBlockTx(tx, id)
+	if err != nil {
+		return Block{}, err
+	}
+	if b.ProjectID != projectID {
+		if b.Public {
+			return Block{}, api.NewFault(403, api.CodeBlockPublic,
+				"public block %q can only be forked", b.Name)
+		}
+		return Block{}, api.NewFault(404, api.CodeBlockNotFound, "block %q does not exist", id)
+	}
+	if b.State == api.BlockStateAttached || b.WriterID != "" {
+		return Block{}, api.NewFault(409, api.CodeBlockConflict, "block %q is attached", b.Name)
+	}
+	if sizeBytes < b.SizeBytes {
+		return Block{}, api.NewFault(400, api.CodeBadRequest,
+			"block %q cannot shrink from %s to %s; blocks can only grow",
+			b.Name, api.FormatBlockSize(b.SizeBytes), api.FormatBlockSize(sizeBytes))
+	}
+	if b.HeadManifestKey != expectedHead {
+		return Block{}, api.NewFault(409, api.CodeBlockConflict,
+			"the head of block %q changed while it was being resized", b.Name)
+	}
+	if sizeBytes == b.SizeBytes && newHead == b.HeadManifestKey {
+		if err := tx.Commit(); err != nil {
+			return Block{}, err
+		}
+		return s.Get(ctx, id)
+	}
+	if b.HeadManifestKey != "" && newHead == "" {
+		return Block{}, fmt.Errorf("resize block %s: the new head manifest is required", b.Name)
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE blocks SET size_bytes = ?, head_manifest_key = ?
+		WHERE id = ? AND state = ? AND writer_id = '' AND head_manifest_key = ?`,
+		sizeBytes, newHead, id, api.BlockStateDetached, expectedHead)
+	if err != nil {
+		return Block{}, fmt.Errorf("resize block %s: %w", b.Name, err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return Block{}, api.NewFault(409, api.CodeBlockConflict,
+			"the block %q changed while it was being resized", b.Name)
+	}
+	if err := tx.Commit(); err != nil {
+		return Block{}, err
+	}
+	return s.Get(ctx, id)
+}
+
 func (s *MySQL) Fork(ctx context.Context, projectID, parentID, name string) (Block, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {

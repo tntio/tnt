@@ -117,6 +117,7 @@ var serverRoutes = []string{
 	"GET /blocks/{id}",
 	"PATCH /blocks/{id}",
 	"DELETE /blocks/{id}",
+	"POST /blocks/{id}/resize",
 	"POST /blocks/{id}/fork",
 	"POST /blocks/{id}/claim",
 	"POST /blocks/{id}/heartbeat",
@@ -305,6 +306,12 @@ func TestOpenAPIMatchesTheServer(t *testing.T) {
 			method: "GET", path: "/blocks/{id}", want: 200,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
 				return request(t, http.MethodGet, base+"/blocks/"+dataBlockID, project, nil)
+			},
+		},
+		{
+			method: "POST", path: "/blocks/{id}/resize", want: 200,
+			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
+				return request(t, http.MethodPost, base+"/blocks/"+dataBlockID+"/resize", project, map[string]string{"size": "20G"})
 			},
 		},
 		{
