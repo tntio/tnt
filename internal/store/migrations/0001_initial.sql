@@ -80,7 +80,7 @@ CREATE TABLE nodes (
 CREATE TABLE boxes (
   id         VARCHAR(128) NOT NULL,
   name       VARCHAR(255) NOT NULL,
-  state      ENUM('running', 'suspend', 'error', 'waiting_capacity') NOT NULL,
+  state      ENUM('starting', 'running', 'stopping', 'suspend', 'error', 'waiting_capacity') NOT NULL,
   project_id VARCHAR(128) NOT NULL,
   fleet_id   VARCHAR(128) NOT NULL,
   node_id    VARCHAR(128),

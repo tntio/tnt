@@ -581,6 +581,7 @@
     并且 我执行 "tnt block fork root --from ubuntu"
     并且 我执行 "tnt box create web --block root"
     并且 我执行 "tnt box stop web"
+    并且 沙箱 web 的状态应该是 suspend
     当 我启动 "tnt block mount root <dir>/mnt"
     那么 输出应该包含 Mounted root at
     并且 块 root 的状态应该是 attached

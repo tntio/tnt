@@ -490,11 +490,13 @@ $ tnt box list --json
 ]
 ```
 
-The state says where the box is, and there are four answers:
+The state says where the box is, and there are six answers:
 
 | State | What it means |
 |---|---|
+| `starting` | A start was requested and the machine has been told to boot the box; the machine has not reported yet. |
 | `running` | The box is running. |
+| `stopping` | A stop was requested and the machine has been told to stop the box and commit its final checkpoint; the machine has not reported yet. |
 | `suspend` | The box is asleep: its container is gone, its files are kept, and the next connection wakes it. |
 | `error` | The box could not be started. It is asleep like a suspended box, and the reason is in its events. |
 | `waiting_capacity` | The box has no machine yet: every machine of its fleet is full, or none is there. It is waiting, not broken. |
@@ -999,7 +1001,7 @@ CREATE TABLE boxes (
   id         TEXT NOT NULL PRIMARY KEY,
   name       TEXT NOT NULL,
   state      TEXT NOT NULL
-    CHECK (state IN ('running', 'suspend', 'error', 'waiting_capacity')),
+    CHECK (state IN ('starting', 'running', 'stopping', 'suspend', 'error', 'waiting_capacity')),
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT,
   fleet_id   TEXT NOT NULL REFERENCES fleets (id) ON DELETE RESTRICT,
   node_id    TEXT REFERENCES nodes (id) ON DELETE RESTRICT
@@ -1014,7 +1016,7 @@ CREATE TABLE box_events (
 );
 ```
 
-- `state` — `running`, `suspend`, `error` or `waiting_capacity`. The
+- `state` — `starting`, `running`, `stopping`, `suspend`, `error` or `waiting_capacity`. The
   machine says which, and the platform keeps the answer. A box that was
   just made is `running` — it is a machine, and the platform tells a
   machine to boot it — unless the fleet has no room for it, and then it
@@ -1412,11 +1414,18 @@ nobody has been in it for a while. Both of those can be done by hand too:
 
 ```
 $ tnt box stop web
-Box web stopped (id=box_1e0d89508cfb, state=suspend)
+Box web stopped (id=box_1e0d89508cfb, state=stopping)
 
 $ tnt box start web
-Box web started (id=box_1e0d89508cfb, state=running)
+Box web started (id=box_1e0d89508cfb, state=starting)
 ```
+
+Both commands are asynchronous: they answer as soon as the platform has
+recorded the transition and told the machine. The box is `stopping` until
+the machine has stopped the container and committed the final checkpoint,
+then it is `suspend`; the box is `starting` until the machine reports that
+it came up (`running`) or failed (`error`). The box's history says what
+happened:
 
 **Stopping** puts the box to sleep: the machine stops the container and
 keeps the files. The box is asleep, not gone — the next start brings it
@@ -1429,9 +1438,11 @@ says it too:
 
 ```
 $ tnt box events web
-WHEN                 KIND     MESSAGE
-2026-11-21T20:11:02Z running  the box was started by hand
-2026-11-21T20:09:41Z suspend  the box was put to sleep by hand
+WHEN                 KIND      MESSAGE
+2026-11-21T20:11:02Z running   the box came up
+2026-11-21T20:10:58Z starting  the box was started by hand
+2026-11-21T20:09:41Z suspend   the box fell asleep
+2026-11-21T20:09:39Z stopping  the box was put to sleep by hand
 ```
 
 When no machine has room, the box waits in `waiting_capacity` and the

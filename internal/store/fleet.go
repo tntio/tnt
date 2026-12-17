@@ -673,8 +673,8 @@ func (s *Store) ReclaimNodeBoxes(nodeID string) ([]Box, error) {
 	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id FROM boxes WHERE node_id = ? AND state = ? ORDER BY id FOR UPDATE`,
-		nodeID, api.BoxStateRunning)
+		`SELECT id FROM boxes WHERE node_id = ? AND state IN (?, ?, ?) ORDER BY id FOR UPDATE`,
+		nodeID, api.BoxStateStarting, api.BoxStateRunning, api.BoxStateStopping)
 	if err != nil {
 		return nil, err
 	}
@@ -1204,7 +1204,8 @@ func (s *Store) RecordEvent(boxID, kind, message string) error {
 
 func isStateKind(kind string) bool {
 	switch kind {
-	case api.BoxStateRunning, api.BoxStateSuspend, api.BoxStateError, api.BoxStateWaitingCapacity:
+	case api.BoxStateStarting, api.BoxStateRunning, api.BoxStateStopping,
+		api.BoxStateSuspend, api.BoxStateError, api.BoxStateWaitingCapacity:
 		return true
 	}
 	return false

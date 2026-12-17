@@ -5,15 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"gitea.com/tnthub/tnt/internal/testdb"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/sandbox"
 	"gitea.com/tnthub/tnt/internal/sign"
 	"gitea.com/tnthub/tnt/internal/store"
+	"gitea.com/tnthub/tnt/internal/testdb"
 )
 
 // newTestServer returns a server backed by a temporary database.
@@ -278,16 +280,65 @@ func TestListBoxes(t *testing.T) {
 	}
 }
 
+// gatedSandbox lets a test hold a box in the middle of starting or
+// stopping, so the async transition states can be observed.
+type gatedSandbox struct {
+	sandbox.Sandbox
+	startEnter   chan string
+	stopEnter    chan string
+	startRelease chan struct{}
+	stopRelease  chan struct{}
+}
+
+func newGatedSandbox() *gatedSandbox {
+	return &gatedSandbox{
+		Sandbox:      sandbox.NewStub(),
+		startEnter:   make(chan string, 8),
+		stopEnter:    make(chan string, 8),
+		startRelease: make(chan struct{}, 8),
+		stopRelease:  make(chan struct{}, 8),
+	}
+}
+
+func (g *gatedSandbox) Start(ctx context.Context, box string) error {
+	g.startEnter <- box
+	select {
+	case <-g.startRelease:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return g.Sandbox.Start(ctx, box)
+}
+
+func (g *gatedSandbox) Stop(ctx context.Context, box string) error {
+	g.stopEnter <- box
+	select {
+	case <-g.stopRelease:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return g.Sandbox.Stop(ctx, box)
+}
+
+func (g *gatedSandbox) Close() error {
+	if c, ok := g.Sandbox.(interface{ Close() error }); ok {
+		return c.Close()
+	}
+	return nil
+}
+
 // TestStartStopBox_ByHand is the box going up and down by hand.
 //
-// The box is asleep, and somebody says it should be running: the platform
-// puts it on a machine and tells that machine to boot it.
+// Both requests answer immediately with the transition state; the machine
+// reports the final state when it is done.
 func TestStartStopBox_ByHand(t *testing.T) {
-	s, _ := newTestServer(t)
-	token := newProject(t, s)
-	newFleet(t, s, token, "test")
+	srv, ts, statePath := startHub(t)
+	stand := newGatedSandbox()
+	defer stand.Close()
+	startMachineWith(t, srv, ts, "tok_abc", "team", "web-01", false, nil, stand)
+	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
 
-	code, out := do(t, s, http.MethodPost, "/api/v1/boxes", token, `{"name":"web"}`)
+	code, out := do(t, srv, http.MethodPost, "/api/v1/boxes", "tok_abc", `{"name":"web"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create box: status = %d, want 201\nbody: %v", code, out)
 	}
@@ -295,24 +346,53 @@ func TestStartStopBox_ByHand(t *testing.T) {
 	if id == "" {
 		t.Fatalf("no id in the response: %v", out)
 	}
+	if got := <-stand.startEnter; got != id {
+		t.Fatalf("the machine was asked to start %q, want %q", got, id)
+	}
+	stand.startRelease <- struct{}{}
+	waitBoxState(t, statePath, id, api.BoxStateRunning)
 
-	// Put it to sleep.
-	code, out = do(t, s, http.MethodPost, "/api/v1/boxes/"+id+"/stop", token, "")
+	// Stop answers with stopping before the machine has finished.
+	stoppedAt := time.Now()
+	code, out = do(t, srv, http.MethodPost, "/api/v1/boxes/"+id+"/stop", "tok_abc", "")
+	if elapsed := time.Since(stoppedAt); elapsed > 2*time.Second {
+		t.Fatalf("stop request waited %s, want immediate", elapsed)
+	}
 	if code != http.StatusOK {
 		t.Fatalf("stop box: status = %d, want 200\nbody: %v", code, out)
 	}
-	if out["state"] != api.BoxStateSuspend {
-		t.Errorf("box = %v, want the state %q", out, api.BoxStateSuspend)
+	if out["state"] != api.BoxStateStopping {
+		t.Fatalf("stop response = %v, want state %q", out, api.BoxStateStopping)
 	}
+	if got := <-stand.stopEnter; got != id {
+		t.Fatalf("the machine was asked to stop %q, want %q", got, id)
+	}
+	if box, _ := srv.store.BoxByID(id); box.State != api.BoxStateStopping {
+		t.Fatalf("the box is %q while stopping, want %q", box.State, api.BoxStateStopping)
+	}
+	stand.stopRelease <- struct{}{}
+	waitBoxState(t, statePath, id, api.BoxStateSuspend)
 
-	// And start it again.
-	code, out = do(t, s, http.MethodPost, "/api/v1/boxes/"+id+"/start", token, "")
+	// Start answers with starting before the machine has finished.
+	startedAt := time.Now()
+	code, out = do(t, srv, http.MethodPost, "/api/v1/boxes/"+id+"/start", "tok_abc", "")
+	if elapsed := time.Since(startedAt); elapsed > 2*time.Second {
+		t.Fatalf("start request waited %s, want immediate", elapsed)
+	}
 	if code != http.StatusOK {
 		t.Fatalf("start box: status = %d, want 200\nbody: %v", code, out)
 	}
-	if out["state"] != api.BoxStateRunning {
-		t.Errorf("box = %v, want the state %q", out, api.BoxStateRunning)
+	if out["state"] != api.BoxStateStarting {
+		t.Fatalf("start response = %v, want state %q", out, api.BoxStateStarting)
 	}
+	if got := <-stand.startEnter; got != id {
+		t.Fatalf("the machine was asked to start %q, want %q", got, id)
+	}
+	if box, _ := srv.store.BoxByID(id); box.State != api.BoxStateStarting {
+		t.Fatalf("the box is %q while starting, want %q", box.State, api.BoxStateStarting)
+	}
+	stand.startRelease <- struct{}{}
+	waitBoxState(t, statePath, id, api.BoxStateRunning)
 }
 
 // TestDeleteBox_NotSomeoneElsesBox is the isolation.

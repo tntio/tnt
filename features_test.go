@@ -502,7 +502,7 @@ func projectSystem(st *scenarioState, name string) bool {
 	}
 	defer db.Close()
 	var system int
-	if err := db.QueryRow(`SELECT system FROM projects WHERE name = ? ORDER BY created_at LIMIT 1`, name).Scan(&system); err != nil {
+	if err := db.QueryRow("SELECT `system` FROM projects WHERE name = ? ORDER BY created_at LIMIT 1", name).Scan(&system); err != nil {
 		return false
 	}
 	return system != 0
@@ -519,7 +519,7 @@ func setProjectSystem(st *scenarioState, name string, system bool) error {
 	if system {
 		value = 1
 	}
-	_, err = db.Exec(`UPDATE projects SET system = ? WHERE name = ?`, value, name)
+	_, err = db.Exec("UPDATE projects SET `system` = ? WHERE name = ?", value, name)
 	return err
 }
 
@@ -1042,7 +1042,7 @@ func makeSystem(st *scenarioState, name string) error {
 	}
 	defer db.Close()
 
-	_, err = db.Exec(`UPDATE projects SET system = 1 WHERE name = ?`, name)
+	_, err = db.Exec("UPDATE projects SET `system` = 1 WHERE name = ?", name)
 	if err != nil {
 		return fmt.Errorf("appoint the system project: %v", err)
 	}
