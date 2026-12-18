@@ -115,26 +115,32 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 	if w.readOnly {
 		return CompactResult{}, nil
 	}
+	// Snapshot the published head under pubMu, then release it before
+	// reading and uploading packs. Compaction's slow object-store work must
+	// not stop a checkpoint from rotating the active layer. pubMu is taken
+	// again only to check the head and commit the compacted manifest.
 	w.pubMu.Lock()
-	defer w.pubMu.Unlock()
-
 	w.mu.Lock()
 	if w.failed != nil {
 		err := w.failed
 		w.mu.Unlock()
+		w.pubMu.Unlock()
 		return CompactResult{}, err
 	}
 	if w.frozen != nil || w.manifest == nil {
 		w.mu.Unlock()
+		w.pubMu.Unlock()
 		return CompactResult{}, nil
 	}
 	base := w.manifest
 	baseHead := w.head
+	token := writerLease{writer: w.writer, ticket: w.ticket, epoch: w.epoch}
 	sizes := make(map[string]int64, len(w.objectSize))
 	for k, v := range w.objectSize {
 		sizes[k] = v
 	}
 	w.mu.Unlock()
+	w.pubMu.Unlock()
 
 	live := map[string]int64{}
 	var liveTotal int64
@@ -241,8 +247,8 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 	if err != nil {
 		return stats, err
 	}
-	packKey := "blocks/" + w.ticket + "/" + uuid + ".pack"
-	manifestKey := "blocks/" + w.ticket + "/" + uuid + ".manifest"
+	packKey := "blocks/" + token.ticket + "/" + uuid + ".pack"
+	manifestKey := "blocks/" + token.ticket + "/" + uuid + ".manifest"
 
 	packFile, err := os.CreateTemp("", "tnt-compact-*")
 	if err != nil {
@@ -380,7 +386,7 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 	objs := []api.BlockObject{{Key: packKey, Size: packOffset}}
 	objs = append(objs, api.BlockObject{Key: manifestKey, Size: int64(len(manifestRaw))})
 
-	stage, err := w.client.StageBlock(ctx, w.block.ID, w.writer, w.ticket, w.epoch, objs)
+	stage, err := w.client.StageBlock(ctx, w.block.ID, token.writer, token.ticket, token.epoch, objs)
 	if err != nil {
 		return stats, err
 	}
@@ -388,47 +394,73 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 	for _, u := range stage.Uploads {
 		uploads[u.Key] = u
 	}
-	if err := w.uploadStagedFile(ctx, uploads[packKey], packFile, packOffset); err != nil {
+	if err := w.uploadStagedFile(ctx, token, uploads[packKey], packFile, packOffset); err != nil {
 		return stats, fmt.Errorf("upload compacted pack: %w", err)
 	}
-	if err := w.uploadStagedBytes(ctx, uploads[manifestKey], manifestRaw); err != nil {
+	if err := w.uploadStagedBytes(ctx, token, uploads[manifestKey], manifestRaw); err != nil {
 		return stats, fmt.Errorf("upload compacted manifest: %w", err)
 	}
-	lease, err := w.client.CommitBlock(ctx, w.block.ID, api.BlockCommitRequest{
-		Writer: w.writer, Ticket: w.ticket, Epoch: w.epoch, ExpectedHead: baseHead,
-		ManifestKey: manifestKey, ManifestSize: int64(len(manifestRaw)),
-	})
-	committed := err == nil
-	if err != nil {
-		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		probeOpen, probeErr := w.openState(probeCtx)
-		cancel()
-		if probeErr == nil && probeOpen.Head == manifestKey && probeOpen.Manifest != nil {
-			committed = true
-			lease = &probeOpen.BlockLease
-			manifest = probeOpen.Manifest
-			err = nil
+	abandoned := false
+	commitErr := func() error {
+		w.pubMu.Lock()
+		defer w.pubMu.Unlock()
+		w.mu.Lock()
+		if w.failed != nil {
+			err := w.failed
+			w.mu.Unlock()
+			return err
 		}
-	}
-	if !committed {
-		return stats, err
-	}
-	w.mu.Lock()
-	if w.head == baseHead && w.frozen == nil {
-		if lease != nil {
-			w.lease = *lease
-			if lease.Epoch != 0 {
-				w.epoch = lease.Epoch
+		if w.head != baseHead || w.frozen != nil {
+			// A checkpoint or another compaction advanced the head while
+			// this pass was uploading. Leave the new head alone.
+			w.mu.Unlock()
+			abandoned = true
+			return nil
+		}
+		w.mu.Unlock()
+		leased, err := w.client.CommitBlock(ctx, w.block.ID, api.BlockCommitRequest{
+			Writer: token.writer, Ticket: token.ticket, Epoch: token.epoch, ExpectedHead: baseHead,
+			ManifestKey: manifestKey, ManifestSize: int64(len(manifestRaw)),
+		})
+		committed := err == nil
+		if err != nil {
+			probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			probeOpen, probeErr := w.openState(probeCtx)
+			cancel()
+			if probeErr == nil && probeOpen.Head == manifestKey && probeOpen.Manifest != nil {
+				committed = true
+				leased = &probeOpen.BlockLease
+				manifest = probeOpen.Manifest
+				err = nil
 			}
 		}
-		w.head = manifestKey
-		w.manifest = manifest
-		w.objectSize[manifestKey] = int64(len(manifestRaw))
-		if packOffset > 0 {
-			w.objectSize[packKey] = packOffset
+		if !committed {
+			return err
 		}
+		w.mu.Lock()
+		if w.head == baseHead && w.frozen == nil {
+			if leased != nil {
+				w.lease = *leased
+				if leased.Epoch != 0 {
+					w.epoch = leased.Epoch
+				}
+			}
+			w.head = manifestKey
+			w.manifest = manifest
+			w.objectSize[manifestKey] = int64(len(manifestRaw))
+			if packOffset > 0 {
+				w.objectSize[packKey] = packOffset
+			}
+		}
+		w.mu.Unlock()
+		return nil
+	}()
+	if commitErr != nil {
+		return stats, commitErr
 	}
-	w.mu.Unlock()
+	if abandoned {
+		return stats, nil
+	}
 	_ = w.refreshURLs(ctx)
 
 	after := map[string]int64{}
