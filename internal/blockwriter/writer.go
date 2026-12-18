@@ -210,7 +210,9 @@ type Writer struct {
 	failed      error
 	// closing says the writer is shutting down: device flushes sync the
 	// local write layer and the final checkpoint is deferred to Final.
-	closing bool
+	closing     bool
+	closingCh   chan struct{}
+	closingOnce sync.Once
 
 	// writeMu serializes writes and layer rotations, so a page is never split
 	// across a cut. Network I/O never holds writeMu or mu.
@@ -287,7 +289,8 @@ func newReadWriter(ctx context.Context, client *api.Client, block api.Block, loc
 		client: client, block: block, size: size, fs: block.FS,
 		readOnly: true, localWrites: localWrites, active: active,
 		objectURLs: map[string]string{}, objectSize: map[string]int64{},
-		stop: make(chan struct{}), bgStop: make(chan struct{}), wake: make(chan struct{}, 1),
+		stop: make(chan struct{}), closingCh: make(chan struct{}),
+		bgStop: make(chan struct{}), wake: make(chan struct{}, 1),
 		rangeCache: newRangeCache(rangeCacheSlots),
 		prefetch:   map[rangeKey]bool{}, lastRange: map[string]int64{},
 	}
@@ -322,6 +325,7 @@ func newWriter(ctx context.Context, client *api.Client, block api.Block, writer,
 		active:      active,
 		lastPublish: time.Now(),
 		stop:        make(chan struct{}),
+		closingCh:   make(chan struct{}),
 		bgStop:      make(chan struct{}),
 		wake:        make(chan struct{}, 1),
 		rangeCache:  newRangeCache(rangeCacheSlots),
@@ -987,6 +991,10 @@ func (w *Writer) pace() error {
 	select {
 	case <-timer.C:
 		return nil
+	case <-w.closingCh:
+		// The box is shutting down: let already-submitted writes finish so
+		// NBD can drain and Final can publish them in one checkpoint.
+		return nil
 	case <-w.stop:
 		if err := w.failedErr(); err != nil {
 			return err
@@ -1244,6 +1252,7 @@ func (w *Writer) beginClose() {
 	w.mu.Lock()
 	w.closing = true
 	w.mu.Unlock()
+	w.closingOnce.Do(func() { close(w.closingCh) })
 }
 
 // isClosing says whether the writer has entered its closing phase.
