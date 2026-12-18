@@ -3,17 +3,48 @@
 package blockmanifest
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"sort"
 
+	"github.com/klauspost/compress/zstd"
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"gitea.com/tnthub/tnt/internal/api"
 )
 
-// Version is the manifest wire format version written by Encode.
+// Version is the manifest format version written by Encode.
 const Version = 1
+
+// maxManifestProtoBytes bounds the decompressed protobuf so a hostile writer
+// cannot make the platform allocate an unbounded manifest.
+const maxManifestProtoBytes = 64 << 20
+
+var zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
+
+var (
+	manifestEncoder = mustManifestEncoder()
+	manifestDecoder = mustManifestDecoder()
+)
+
+func mustManifestEncoder() *zstd.Encoder {
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBestCompression), zstd.WithEncoderConcurrency(1))
+	if err != nil {
+		panic(fmt.Sprintf("create manifest zstd encoder: %v", err))
+	}
+	return enc
+}
+
+func mustManifestDecoder() *zstd.Decoder {
+	dec, err := zstd.NewReader(nil,
+		zstd.WithDecoderMaxMemory(maxManifestProtoBytes),
+		zstd.WithDecoderMaxWindow(maxManifestProtoBytes))
+	if err != nil {
+		panic(fmt.Sprintf("create manifest zstd decoder: %v", err))
+	}
+	return dec
+}
 
 const (
 	fieldVersion      protowire.Number = 1
@@ -43,8 +74,18 @@ func unzigzag(v uint64) int64 {
 	return int64(v>>1) ^ -int64(v&1)
 }
 
-// Encode serializes a manifest as the protobuf columnar+delta format.
+// Encode serializes a manifest as the protobuf columnar+delta format
+// compressed with zstd. Decode also accepts legacy uncompressed protobuf
+// manifests.
 func Encode(m *api.BlockManifest) ([]byte, error) {
+	proto, err := encodeProto(m)
+	if err != nil {
+		return nil, err
+	}
+	return manifestEncoder.EncodeAll(proto, nil), nil
+}
+
+func encodeProto(m *api.BlockManifest) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("the manifest is nil")
 	}
@@ -160,8 +201,24 @@ func appendPackedVarints(col []byte) ([]uint64, error) {
 	return out, nil
 }
 
-// Decode parses and validates the structure of a protobuf columnar manifest.
+// Decode parses and validates a manifest object. It accepts both zstd
+// compressed manifests written by Encode and legacy uncompressed protobuf
+// manifests.
 func Decode(raw []byte) (*api.BlockManifest, error) {
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("the manifest is empty")
+	}
+	if bytes.HasPrefix(raw, zstdMagic) {
+		proto, err := manifestDecoder.DecodeAll(raw, nil)
+		if err != nil {
+			return nil, fmt.Errorf("decompress zstd manifest: %w", err)
+		}
+		return decodeProto(proto)
+	}
+	return decodeProto(raw)
+}
+
+func decodeProto(raw []byte) (*api.BlockManifest, error) {
 	if len(raw) == 0 {
 		return nil, fmt.Errorf("the manifest is empty")
 	}
