@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"sort"
@@ -40,21 +41,20 @@ const (
 // variable so tests can use a shorter interval.
 var heartbeatEvery = 10 * time.Second
 
-var (
-	// unpublishedSoftLimit and unpublishedHardLimit bound the bytes a writer
-	// may leave unpublished. The soft limit slows writes down; the hard limit
-	// makes them wait for a durable checkpoint. Variables rather than constants
-	// so tests can lower them without touching filesystem limits.
-	unpublishedSoftLimit int64 = 1 << 30
-	unpublishedHardLimit int64 = 2 << 30
-)
+// basePaceDelay is the scaling unit for exponential pacing above the
+// unpublished soft limit. It is a variable so tests can shorten it.
+var basePaceDelay = 200 * time.Millisecond
+
+// unpublishedSoftLimit is the number of bytes a writer may leave unpublished
+// before writes are paced. Above it writes slow down exponentially instead of
+// waiting for a hard cap, so backpressure never turns into a block-device
+// ENOSPC. It is a variable so tests can lower it without touching filesystem
+// limits.
+var unpublishedSoftLimit int64 = 1 << 30
 
 var (
 	// ErrLeaseLost says the platform no longer accepts this writer.
 	ErrLeaseLost = errors.New("block writer lease lost")
-	// ErrNoSpace says the unpublished write layer is full and no checkpoint is
-	// making progress.
-	ErrNoSpace = errors.New("too many unpublished block writes")
 )
 
 // rangeKey identifies one 1 MiB range of a pack object.
@@ -172,6 +172,14 @@ func (l *writeLayer) close() {
 	}
 }
 
+// writerLease is the lease fields needed for one staged object operation.
+// Capturing them lets compaction upload objects without holding pubMu.
+type writerLease struct {
+	writer string
+	ticket string
+	epoch  int64
+}
+
 // Writer is one block's writer: a sparse local write layer over the
 // published head, with checkpoints straight to the object store.
 type Writer struct {
@@ -200,7 +208,6 @@ type Writer struct {
 	unpublished int64
 	lastPublish time.Time
 	failed      error
-	durableCh   chan struct{}
 	// closing says the writer is shutting down: device flushes sync the
 	// local write layer and the final checkpoint is deferred to Final.
 	closing bool
@@ -280,8 +287,7 @@ func newReadWriter(ctx context.Context, client *api.Client, block api.Block, loc
 		client: client, block: block, size: size, fs: block.FS,
 		readOnly: true, localWrites: localWrites, active: active,
 		objectURLs: map[string]string{}, objectSize: map[string]int64{},
-		durableCh: make(chan struct{}),
-		stop:      make(chan struct{}), bgStop: make(chan struct{}), wake: make(chan struct{}, 1),
+		stop: make(chan struct{}), bgStop: make(chan struct{}), wake: make(chan struct{}, 1),
 		rangeCache: newRangeCache(rangeCacheSlots),
 		prefetch:   map[rangeKey]bool{}, lastRange: map[string]int64{},
 	}
@@ -315,7 +321,6 @@ func newWriter(ctx context.Context, client *api.Client, block api.Block, writer,
 		objectURLs: map[string]string{}, objectSize: map[string]int64{},
 		active:      active,
 		lastPublish: time.Now(),
-		durableCh:   make(chan struct{}),
 		stop:        make(chan struct{}),
 		bgStop:      make(chan struct{}),
 		wake:        make(chan struct{}, 1),
@@ -551,9 +556,9 @@ func (w *Writer) StartMaintenance(ctx context.Context) {
 			closing := w.closing
 			w.mu.Unlock()
 			// While closing, leave the checkpoint to Final. Only publish if
-			// the unpublished layer is filling up, so shutdown writes cannot
-			// deadlock on the hard limit.
-			due := unpublished >= unpublishedHardLimit/2
+			// the unpublished layer reaches the soft limit, so shutdown writes
+			// cannot outgrow the local scratch disk.
+			due := unpublished >= unpublishedSoftLimit
 			if !closing {
 				due = due || age >= checkpointAge || activeBytes >= checkpointDirty
 			}
@@ -946,109 +951,63 @@ func minInt64(a, b int64) int64 {
 	return b
 }
 
-// paceDelay slows writes above the soft threshold so they converge to the
-// upload rate instead of hitting the hard limit in a burst.
-func paceDelay(unpublished, limit int64) time.Duration {
-	if limit <= 0 || unpublished*2 <= limit || unpublished >= limit {
+// paceDelay slows writes above the soft threshold with exponentially growing
+// delays. There is no hard write limit: backpressure delays a write instead
+// of failing it with ENOSPC.
+func paceDelay(unpublished, soft int64) time.Duration {
+	if soft <= 0 || unpublished <= soft {
 		return 0
 	}
-	soft := limit / 2
-	return time.Duration(int64(200*time.Millisecond) * (unpublished - soft) / (limit - soft))
-}
-
-func (w *Writer) waitForRoom() error {
-	for {
-		w.mu.Lock()
-		if w.failed != nil {
-			err := w.failed
-			w.mu.Unlock()
-			return err
-		}
-		if w.unpublished < unpublishedHardLimit {
-			w.mu.Unlock()
-			return nil
-		}
-		durable := w.durableCh
-		publishing := w.frozen != nil
-		w.mu.Unlock()
-		w.signalWake()
-		if !publishing {
-			timer := time.NewTimer(2 * time.Second)
-			select {
-			case <-durable:
-				timer.Stop()
-			case <-w.stop:
-				timer.Stop()
-				if err := w.failedErr(); err != nil {
-					return err
-				}
-				return context.Canceled
-			case <-timer.C:
-				w.mu.Lock()
-				publishing = w.frozen != nil
-				w.mu.Unlock()
-				if !publishing {
-					return ErrNoSpace
-				}
-			}
-			continue
-		}
-		timer := time.NewTimer(15 * time.Second)
-		select {
-		case <-durable:
-			timer.Stop()
-		case <-w.stop:
-			timer.Stop()
-			if err := w.failedErr(); err != nil {
-				return err
-			}
-			return context.Canceled
-		case <-timer.C:
-			timer.Stop()
-		}
+	excess := float64(unpublished-soft) / float64(soft)
+	delay := math.Pow(excess, math.E) * float64(basePaceDelay)
+	const maxDuration = time.Duration(1<<63 - 1)
+	if delay >= float64(maxDuration) {
+		return maxDuration
 	}
+	return time.Duration(delay)
 }
 
-// lockWritePage waits for unpublished room outside writeMu, then takes writeMu
-// and returns with it held for one page-sized write. Waiting while holding
-// writeMu deadlocks with Publish, which needs writeMu to rotate the layer.
-func (w *Writer) lockWritePage(page int64) error {
-	for {
-		w.mu.Lock()
-		if w.failed != nil {
-			err := w.failed
-			w.mu.Unlock()
-			return err
-		}
-		tracked := w.active != nil && (w.active.dirty[page] || w.active.zero[page])
-		full := !tracked && w.unpublished >= unpublishedHardLimit
+// pace waits while the current unpublished write layer is above the soft
+// limit. It is called outside the write locks so pacing never blocks Publish.
+func (w *Writer) pace() error {
+	w.mu.Lock()
+	if w.failed != nil {
+		err := w.failed
 		w.mu.Unlock()
-		if full {
-			if err := w.waitForRoom(); err != nil {
-				return err
-			}
-			continue
-		}
-		w.writeMu.Lock()
-		w.mu.Lock()
-		if w.failed != nil {
-			err := w.failed
-			w.mu.Unlock()
-			w.writeMu.Unlock()
-			return err
-		}
-		tracked = w.active != nil && (w.active.dirty[page] || w.active.zero[page])
-		full = !tracked && w.unpublished >= unpublishedHardLimit
-		w.mu.Unlock()
-		if full {
-			w.writeMu.Unlock()
-			if err := w.waitForRoom(); err != nil {
-				return err
-			}
-			continue
-		}
+		return err
+	}
+	unpublished := w.unpublished
+	w.mu.Unlock()
+	delay := paceDelay(unpublished, unpublishedSoftLimit)
+	if delay <= 0 {
 		return nil
 	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-w.stop:
+		if err := w.failedErr(); err != nil {
+			return err
+		}
+		return context.Canceled
+	}
+}
+
+// lockWritePage takes writeMu and returns with it held for one page-sized
+// write, after checking whether the writer has failed.
+func (w *Writer) lockWritePage() error {
+	w.writeMu.Lock()
+	w.mu.Lock()
+	if w.failed != nil {
+		err := w.failed
+		w.mu.Unlock()
+		w.writeMu.Unlock()
+		return err
+	}
+	w.mu.Unlock()
+	return nil
 }
 
 // writePageLocked writes one page slice while holding writeMu, then releases it.
@@ -1111,7 +1070,7 @@ func (w *Writer) writePageLocked(data []byte, page, pageOff int64) error {
 	w.recountUnpublishedLocked()
 	unpublished := w.unpublished
 	w.mu.Unlock()
-	if unpublished >= unpublishedHardLimit/2 {
+	if unpublished >= unpublishedSoftLimit {
 		w.signalWake()
 	}
 	return nil
@@ -1132,20 +1091,8 @@ func (w *Writer) WriteAt(p []byte, off int64) (int, error) {
 		return 0, nil
 	}
 
-	w.mu.Lock()
-	unpublished := w.unpublished
-	w.mu.Unlock()
-	if delay := paceDelay(unpublished, unpublishedHardLimit); delay > 0 {
-		timer := time.NewTimer(delay)
-		select {
-		case <-timer.C:
-		case <-w.stop:
-			timer.Stop()
-			if err := w.failedErr(); err != nil {
-				return 0, err
-			}
-			return 0, context.Canceled
-		}
+	if err := w.pace(); err != nil {
+		return 0, err
 	}
 
 	total := 0
@@ -1156,7 +1103,7 @@ func (w *Writer) WriteAt(p []byte, off int64) (int, error) {
 		if int64(len(p)) < chunk {
 			chunk = int64(len(p))
 		}
-		if err := w.lockWritePage(page); err != nil {
+		if err := w.lockWritePage(); err != nil {
 			return total, err
 		}
 		if err := w.writePageLocked(p[:chunk], page, pageOff); err != nil {
@@ -1185,7 +1132,7 @@ func (w *Writer) zeroPageLocked(page, pageOff, chunk int64) error {
 		w.recountUnpublishedLocked()
 		unpublished := w.unpublished
 		w.mu.Unlock()
-		if unpublished >= unpublishedHardLimit/2 {
+		if unpublished >= unpublishedSoftLimit {
 			w.signalWake()
 		}
 		return nil
@@ -1236,7 +1183,7 @@ func (w *Writer) zeroPageLocked(page, pageOff, chunk int64) error {
 	w.recountUnpublishedLocked()
 	unpublished := w.unpublished
 	w.mu.Unlock()
-	if unpublished >= unpublishedHardLimit/2 {
+	if unpublished >= unpublishedSoftLimit {
 		w.signalWake()
 	}
 	return nil
@@ -1259,12 +1206,15 @@ func (w *Writer) WriteZeroesAt(off, length int64) error {
 	// and no staged layer pages, every page already reads as zero. Tools
 	// such as mkfs.ext4 discard the whole device before formatting, and
 	// expanding that into millions of zero pages would blow the
-	// unpublished-write budget for no reason.
+	// unpublished soft limit for no reason.
 	w.mu.Lock()
 	untouched := w.manifest == nil && w.frozen == nil && w.active != nil && w.active.pages() == 0
 	w.mu.Unlock()
 	if untouched {
 		return nil
+	}
+	if err := w.pace(); err != nil {
+		return err
 	}
 	for lenLeft := length; lenLeft > 0; {
 		page := off / pageSize
@@ -1273,7 +1223,7 @@ func (w *Writer) WriteZeroesAt(off, length int64) error {
 		if lenLeft < chunk {
 			chunk = lenLeft
 		}
-		if err := w.lockWritePage(page); err != nil {
+		if err := w.lockWritePage(); err != nil {
 			return err
 		}
 		if err := w.zeroPageLocked(page, pageOff, chunk); err != nil {
@@ -1391,6 +1341,7 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 	w.frozen = frozen
 	baseManifest := w.manifest
 	baseHead := w.head
+	lease := writerLease{writer: w.writer, ticket: w.ticket, epoch: w.epoch}
 	w.mu.Unlock()
 	w.writeMu.Unlock()
 
@@ -1414,9 +1365,9 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 		w.foldFrozen()
 		return err
 	}
-	manifestKey := "blocks/" + w.ticket + "/" + trimKeyUuid(packKey) + ".manifest"
+	manifestKey := "blocks/" + lease.ticket + "/" + trimKeyUuid(packKey) + ".manifest"
 	if packKey == "" {
-		manifestKey = "blocks/" + w.ticket + "/" + randomSuffix() + ".manifest"
+		manifestKey = "blocks/" + lease.ticket + "/" + randomSuffix() + ".manifest"
 	}
 	objs := []api.BlockObject{}
 	if packSize > 0 {
@@ -1424,7 +1375,7 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 	}
 	objs = append(objs, api.BlockObject{Key: manifestKey, Size: int64(len(manifestRaw))})
 
-	stage, err := w.client.StageBlock(ctx, w.block.ID, w.writer, w.ticket, w.epoch, objs)
+	stage, err := w.client.StageBlock(ctx, w.block.ID, lease.writer, lease.ticket, lease.epoch, objs)
 	if err != nil {
 		w.foldFrozen()
 		return err
@@ -1434,17 +1385,17 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 		uploads[u.Key] = u
 	}
 	if packSize > 0 {
-		if err := w.uploadStagedFile(ctx, uploads[packKey], packFile, packSize); err != nil {
+		if err := w.uploadStagedFile(ctx, lease, uploads[packKey], packFile, packSize); err != nil {
 			w.foldFrozen()
 			return fmt.Errorf("upload pack: %w", err)
 		}
 	}
-	if err := w.uploadStagedBytes(ctx, uploads[manifestKey], manifestRaw); err != nil {
+	if err := w.uploadStagedBytes(ctx, lease, uploads[manifestKey], manifestRaw); err != nil {
 		w.foldFrozen()
 		return fmt.Errorf("upload manifest: %w", err)
 	}
-	lease, err := w.client.CommitBlock(ctx, w.block.ID, api.BlockCommitRequest{
-		Writer: w.writer, Ticket: w.ticket, Epoch: w.epoch, ExpectedHead: baseHead,
+	committedLease, err := w.client.CommitBlock(ctx, w.block.ID, api.BlockCommitRequest{
+		Writer: lease.writer, Ticket: lease.ticket, Epoch: lease.epoch, ExpectedHead: baseHead,
 		ManifestKey: manifestKey, ManifestSize: int64(len(manifestRaw)),
 	})
 	committed := err == nil
@@ -1456,7 +1407,7 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 		cancel()
 		if probeErr == nil && probeOpen.Head == manifestKey && probeOpen.Manifest != nil {
 			committed = true
-			lease = &probeOpen.BlockLease
+			committedLease = &probeOpen.BlockLease
 			manifest = probeOpen.Manifest
 			err = nil
 		}
@@ -1470,10 +1421,10 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 	if w.frozen == frozen {
 		w.frozen = nil
 	}
-	if lease != nil {
-		w.lease = *lease
-		if lease.Epoch != 0 {
-			w.epoch = lease.Epoch
+	if committedLease != nil {
+		w.lease = *committedLease
+		if committedLease.Epoch != 0 {
+			w.epoch = committedLease.Epoch
 		}
 	}
 	w.head = manifestKey
@@ -1484,12 +1435,9 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 	}
 	w.lastPublish = time.Now()
 	frozen.close()
-	oldDurable := w.durableCh
-	w.durableCh = make(chan struct{})
 	w.recountUnpublishedLocked()
 	w.mu.Unlock()
 	w.writeMu.Unlock()
-	close(oldDurable)
 	// Re-sign URLs so the new pack can be read back. A failure here only
 	// means a later read will ask for fresh URLs.
 	_ = w.refreshURLs(ctx)
@@ -1741,9 +1689,9 @@ func httpPutBytes(url string, data []byte) error {
 	return httpPutReader(url, bytes.NewReader(data), int64(len(data)))
 }
 
-func (w *Writer) uploadStagedFile(ctx context.Context, target api.BlockUpload, file *os.File, size int64) error {
+func (w *Writer) uploadStagedFile(ctx context.Context, lease writerLease, target api.BlockUpload, file *os.File, size int64) error {
 	if target.Mode == "multipart" {
-		return w.uploadMultipart(ctx, target, size, func(offset, length int64) ([]byte, error) {
+		return w.uploadMultipart(ctx, lease, target, size, func(offset, length int64) ([]byte, error) {
 			buf := make([]byte, length)
 			if _, err := file.ReadAt(buf, offset); err != nil {
 				return nil, err
@@ -1757,9 +1705,9 @@ func (w *Writer) uploadStagedFile(ctx context.Context, target api.BlockUpload, f
 	return httpPutReader(target.URL, file, size)
 }
 
-func (w *Writer) uploadStagedBytes(ctx context.Context, target api.BlockUpload, data []byte) error {
+func (w *Writer) uploadStagedBytes(ctx context.Context, lease writerLease, target api.BlockUpload, data []byte) error {
 	if target.Mode == "multipart" {
-		return w.uploadMultipart(ctx, target, int64(len(data)), func(offset, length int64) ([]byte, error) {
+		return w.uploadMultipart(ctx, lease, target, int64(len(data)), func(offset, length int64) ([]byte, error) {
 			if offset < 0 || length < 0 || offset > int64(len(data)) || length > int64(len(data))-offset {
 				return nil, io.ErrUnexpectedEOF
 			}
@@ -1769,14 +1717,14 @@ func (w *Writer) uploadStagedBytes(ctx context.Context, target api.BlockUpload, 
 	return httpPutBytes(target.URL, data)
 }
 
-func (w *Writer) uploadMultipart(ctx context.Context, target api.BlockUpload, size int64, readPart func(offset, length int64) ([]byte, error)) error {
+func (w *Writer) uploadMultipart(ctx context.Context, lease writerLease, target api.BlockUpload, size int64, readPart func(offset, length int64) ([]byte, error)) error {
 	if target.UploadID == "" || target.PartSize <= 0 || target.PartCount <= 0 {
 		return fmt.Errorf("server returned an invalid multipart target for %s", target.Key)
 	}
 	abort := func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = w.client.AbortBlockUpload(cleanup, w.block.ID, w.writer, w.ticket, w.epoch, target.Key, target.UploadID)
+		_ = w.client.AbortBlockUpload(cleanup, w.block.ID, lease.writer, lease.ticket, lease.epoch, target.Key, target.UploadID)
 	}
 	completed := make([]api.BlockCompletedPart, 0, target.PartCount)
 	for first := int64(1); first <= target.PartCount; first += 64 {
@@ -1785,7 +1733,7 @@ func (w *Writer) uploadMultipart(ctx context.Context, target api.BlockUpload, si
 		for n := first; n <= last; n++ {
 			numbers = append(numbers, int32(n))
 		}
-		resp, err := w.client.BlockPartURLs(ctx, w.block.ID, w.writer, w.ticket, w.epoch, target.Key, target.UploadID, numbers)
+		resp, err := w.client.BlockPartURLs(ctx, w.block.ID, lease.writer, lease.ticket, lease.epoch, target.Key, target.UploadID, numbers)
 		if err != nil {
 			abort()
 			return err
@@ -1822,7 +1770,7 @@ func (w *Writer) uploadMultipart(ctx context.Context, target api.BlockUpload, si
 			completed = append(completed, api.BlockCompletedPart{PartNumber: number, ETag: etag})
 		}
 	}
-	done, err := w.client.CompleteBlockUpload(ctx, w.block.ID, w.writer, w.ticket, w.epoch, target.Key, target.UploadID, completed)
+	done, err := w.client.CompleteBlockUpload(ctx, w.block.ID, lease.writer, lease.ticket, lease.epoch, target.Key, target.UploadID, completed)
 	if err != nil {
 		abort()
 		return err

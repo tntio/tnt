@@ -247,7 +247,7 @@ func (d *nbdDevice) close() {
 
 func nbdErrno(err error) uint32 {
 	switch {
-	case errors.Is(err, ErrNoSpace), errors.Is(err, syscall.ENOSPC):
+	case errors.Is(err, syscall.ENOSPC):
 		return 28 // ENOSPC
 	case errors.Is(err, syscall.EROFS):
 		return 30 // EROFS

@@ -651,12 +651,10 @@ func TestExportAndForcedCompact(t *testing.T) {
 }
 
 func TestDiscardUntouchedBlockDoesNotExhaustWriteBudget(t *testing.T) {
-	oldSoft, oldHard := unpublishedSoftLimit, unpublishedHardLimit
+	oldSoft := unpublishedSoftLimit
 	unpublishedSoftLimit = 8 * pageSize
-	unpublishedHardLimit = 16 * pageSize
 	defer func() {
 		unpublishedSoftLimit = oldSoft
-		unpublishedHardLimit = oldHard
 	}()
 
 	const size = int64(1 << 20)
@@ -681,17 +679,18 @@ func TestDiscardUntouchedBlockDoesNotExhaustWriteBudget(t *testing.T) {
 			t.Fatalf("WriteZeroesAt on an untouched block: %v", err)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("discarding an untouched block blocked on the unpublished-write budget")
+		t.Fatal("discarding an untouched block blocked on the unpublished soft limit")
 	}
 }
 
-func TestWriteZeroesAboveHardLimitPublishesWithoutDeadlock(t *testing.T) {
-	oldSoft, oldHard := unpublishedSoftLimit, unpublishedHardLimit
+func TestWriteZeroesAboveSoftLimitPublishesWithoutDeadlock(t *testing.T) {
+	oldSoft := unpublishedSoftLimit
+	oldPace := basePaceDelay
 	unpublishedSoftLimit = 8 * pageSize
-	unpublishedHardLimit = 16 * pageSize
+	basePaceDelay = time.Millisecond
 	defer func() {
 		unpublishedSoftLimit = oldSoft
-		unpublishedHardLimit = oldHard
+		basePaceDelay = oldPace
 	}()
 
 	const size = int64(1 << 20)
@@ -979,14 +978,12 @@ func TestBackgroundCheckpointIsDeferredWhileClosing(t *testing.T) {
 
 // TestClosingStillPublishesWhenTheWriteLayerFills makes sure deferring
 // checkpoints while closing cannot deadlock a shutdown that writes more
-// than the unpublished-write budget.
+// than the unpublished soft limit.
 func TestClosingStillPublishesWhenTheWriteLayerFills(t *testing.T) {
-	oldSoft, oldHard := unpublishedSoftLimit, unpublishedHardLimit
+	oldSoft := unpublishedSoftLimit
 	unpublishedSoftLimit = 8 * pageSize
-	unpublishedHardLimit = 16 * pageSize
 	defer func() {
 		unpublishedSoftLimit = oldSoft
-		unpublishedHardLimit = oldHard
 	}()
 
 	const size = int64(1 << 20)
@@ -1023,7 +1020,213 @@ func TestClosingStillPublishesWhenTheWriteLayerFills(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("WriteAt deadlocked while closing with a full write layer")
 	}
+	deadline := time.Now().Add(5 * time.Second)
+	for commitCount(f) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if got := commitCount(f); got == 0 {
 		t.Fatal("closing writer did not publish when the write layer filled up")
+	}
+}
+
+func TestPaceDelayGrowsExponentiallyWithoutHardCap(t *testing.T) {
+	oldPace := basePaceDelay
+	basePaceDelay = 200 * time.Millisecond
+	defer func() { basePaceDelay = oldPace }()
+
+	const soft = int64(1 << 30)
+	if got := paceDelay(soft, soft); got != 0 {
+		t.Fatalf("paceDelay at soft = %v, want 0", got)
+	}
+	if got := paceDelay(soft+soft/2, soft); got <= 0 {
+		t.Fatalf("paceDelay above soft = %v, want > 0", got)
+	}
+	d1 := paceDelay(soft+soft/2, soft)
+	d2 := paceDelay(2*soft, soft)
+	d3 := paceDelay(10*soft, soft)
+	if d2 <= d1 || d3 <= d2 {
+		t.Fatalf("paceDelay is not growing: d1=%v d2=%v d3=%v", d1, d2, d3)
+	}
+	if d3 <= time.Minute {
+		t.Fatalf("paceDelay at 10x soft = %v, want exponential growth beyond a minute", d3)
+	}
+}
+
+func TestWritesAboveSoftLimitDoNotReturnNoSpaceWhilePublishIsBlocked(t *testing.T) {
+	oldSoft, oldPace := unpublishedSoftLimit, basePaceDelay
+	unpublishedSoftLimit = 8 * pageSize
+	basePaceDelay = time.Millisecond
+	defer func() {
+		unpublishedSoftLimit = oldSoft
+		basePaceDelay = oldPace
+	}()
+
+	const size = int64(1 << 20)
+	w, f := newFakeWriter(t, size)
+	w.StartMaintenance(context.Background())
+
+	// Simulate a long checkpoint or compaction holding the publish lock:
+	// the background loop cannot rotate the active layer while this is held.
+	w.pubMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			w.pubMu.Unlock()
+		}
+	}()
+
+	for page := int64(0); page < 24; page++ {
+		if _, err := w.WriteAt(make([]byte, pageSize), page*pageSize); err != nil {
+			t.Fatalf("write page %d above soft limit: %v", page, err)
+		}
+	}
+	w.mu.Lock()
+	unpublished := w.unpublished
+	w.mu.Unlock()
+	if unpublished <= unpublishedSoftLimit {
+		t.Fatalf("unpublished = %d, want above soft limit %d", unpublished, unpublishedSoftLimit)
+	}
+	if got := commitCount(f); got != 0 {
+		t.Fatalf("commits = %d while publish lock held, want 0", got)
+	}
+	w.pubMu.Unlock()
+	locked = false
+	w.StopMaintenance()
+}
+
+func TestCompactionReleasesPublishDuringUpload(t *testing.T) {
+	const size = int64(1 << 20)
+	f := newFakeBlockPlatform(t, size)
+
+	var mu sync.Mutex
+	armed := false
+	blockedKeys := map[string]bool{}
+	uploadStarted := make(chan struct{})
+	releaseUpload := make(chan struct{})
+	var uploadOnce sync.Once
+	f.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/stage") && r.Method == http.MethodPost {
+			body, err := io.ReadAll(r.Body)
+			if err == nil {
+				r.Body.Close()
+				r.Body = io.NopCloser(strings.NewReader(string(body)))
+				var req api.BlockStageRequest
+				if json.Unmarshal(body, &req) == nil {
+					mu.Lock()
+					if armed {
+						for _, o := range req.Objects {
+							blockedKeys[o.Key] = true
+						}
+					}
+					mu.Unlock()
+				}
+			}
+		}
+		if r.URL.Path == "/upload" && r.Method == http.MethodPut {
+			key := r.URL.Query().Get("key")
+			mu.Lock()
+			block := blockedKeys[key]
+			mu.Unlock()
+			if block {
+				uploadOnce.Do(func() { close(uploadStarted) })
+				<-releaseUpload
+			}
+		}
+		if strings.HasPrefix(r.URL.Path, "/obj") || strings.HasPrefix(r.URL.Path, "/upload") {
+			f.serveObjects(w, r)
+			return
+		}
+		f.handle(w, r)
+	})
+
+	w, err := ForBox(context.Background(), f.client(), api.Block{
+		ID: "blk_test", Name: "data", Size: api.FormatBlockSize(size), FS: api.BlockFSExt4,
+	}, "w1", "t1")
+	if err != nil {
+		t.Fatalf("ForBox: %v", err)
+	}
+	defer w.Abort(context.Background())
+	ctx := context.Background()
+	fill := func(value byte) []byte {
+		b := make([]byte, pageSize)
+		for i := range b {
+			b[i] = value
+		}
+		return b
+	}
+	for page := int64(0); page < 4; page++ {
+		if _, err := w.WriteAt(fill(byte(0x10+page)), page*pageSize); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	if err := w.Publish(ctx); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	for page := int64(1); page < 4; page++ {
+		if _, err := w.WriteAt(fill(0x70+byte(page)), page*pageSize); err != nil {
+			t.Fatalf("write overwrite: %v", err)
+		}
+	}
+	if err := w.Publish(ctx); err != nil {
+		t.Fatalf("publish overwrite: %v", err)
+	}
+
+	mu.Lock()
+	armed = true
+	mu.Unlock()
+	compactDone := make(chan error, 1)
+	go func() { compactDone <- w.maybeCompact(ctx) }()
+	select {
+	case <-uploadStarted:
+	case err := <-compactDone:
+		t.Fatalf("compaction finished before upload blocked: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("compaction did not reach its upload")
+	}
+	mu.Lock()
+	armed = false
+	mu.Unlock()
+
+	before := commitCount(f)
+	headBefore := w.Head()
+	if _, err := w.WriteAt(fill(0x33), 0); err != nil {
+		t.Fatalf("write during compaction: %v", err)
+	}
+	publishDone := make(chan error, 1)
+	go func() { publishDone <- w.Publish(ctx) }()
+	select {
+	case err := <-publishDone:
+		if err != nil {
+			t.Fatalf("publish during compaction: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		close(releaseUpload)
+		t.Fatal("publish was blocked while compaction uploaded objects")
+	}
+	if commitCount(f) != before+1 {
+		t.Fatalf("commits = %d, want %d", commitCount(f), before+1)
+	}
+	if w.Head() == headBefore {
+		t.Fatal("publish did not advance the head during compaction")
+	}
+
+	close(releaseUpload)
+	select {
+	case err := <-compactDone:
+		if err != nil {
+			t.Fatalf("compaction after concurrent publish: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("compaction did not finish")
+	}
+	if commitCount(f) != before+1 {
+		t.Fatalf("stale compaction committed after publish: commits=%d want %d", commitCount(f), before+1)
+	}
+	got := make([]byte, pageSize)
+	if _, err := w.ReadAt(got, 0); err != nil {
+		t.Fatalf("read after compaction: %v", err)
+	}
+	if got[0] != 0x33 {
+		t.Fatalf("page 0 byte = %#x, want 0x33", got[0])
 	}
 }
