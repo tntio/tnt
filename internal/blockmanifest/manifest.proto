@@ -2,8 +2,9 @@ syntax = "proto3";
 
 package tnt.blockmanifest.v1;
 
-// BlockManifest is the protobuf wire format stored as a block's manifest
-// object in S3.
+// BlockManifest is the protobuf wire format of a block manifest. Manifest
+// objects in S3 store these protobuf bytes compressed with zstd; readers
+// also accept legacy uncompressed protobuf objects.
 //
 // Extents are columnar and delta encoded:
 //   - start_block_deltas: first value is the absolute start block, each
