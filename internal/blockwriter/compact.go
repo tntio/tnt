@@ -115,21 +115,21 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 	if w.readOnly {
 		return CompactResult{}, nil
 	}
-	// Snapshot the published head under pubMu, then release it before
-	// reading and uploading packs. Compaction's slow object-store work must
-	// not stop a checkpoint from rotating the active layer. pubMu is taken
-	// again only to check the head and commit the compacted manifest.
+	// Staged objects are scoped to the writer's ticket: a commit verifies
+	// and deletes every staged object for that ticket. Compaction and a
+	// checkpoint therefore must not stage or commit at the same time.
+	// Writes do not take pubMu, so they keep running (and pacing) while
+	// compaction waits for its object-store round trip.
 	w.pubMu.Lock()
+	defer w.pubMu.Unlock()
 	w.mu.Lock()
 	if w.failed != nil {
 		err := w.failed
 		w.mu.Unlock()
-		w.pubMu.Unlock()
 		return CompactResult{}, err
 	}
 	if w.frozen != nil || w.manifest == nil {
 		w.mu.Unlock()
-		w.pubMu.Unlock()
 		return CompactResult{}, nil
 	}
 	base := w.manifest
@@ -140,7 +140,6 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 		sizes[k] = v
 	}
 	w.mu.Unlock()
-	w.pubMu.Unlock()
 
 	live := map[string]int64{}
 	var liveTotal int64
@@ -402,8 +401,6 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 	}
 	abandoned := false
 	commitErr := func() error {
-		w.pubMu.Lock()
-		defer w.pubMu.Unlock()
 		w.mu.Lock()
 		if w.failed != nil {
 			err := w.failed

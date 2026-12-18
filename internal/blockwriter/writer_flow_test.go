@@ -1094,7 +1094,7 @@ func TestWritesAboveSoftLimitDoNotReturnNoSpaceWhilePublishIsBlocked(t *testing.
 	w.StopMaintenance()
 }
 
-func TestCompactionReleasesPublishDuringUpload(t *testing.T) {
+func TestCompactionAndPublishDoNotStageConcurrently(t *testing.T) {
 	const size = int64(1 << 20)
 	f := newFakeBlockPlatform(t, size)
 
@@ -1188,7 +1188,6 @@ func TestCompactionReleasesPublishDuringUpload(t *testing.T) {
 	mu.Unlock()
 
 	before := commitCount(f)
-	headBefore := w.Head()
 	if _, err := w.WriteAt(fill(0x33), 0); err != nil {
 		t.Fatalf("write during compaction: %v", err)
 	}
@@ -1196,31 +1195,29 @@ func TestCompactionReleasesPublishDuringUpload(t *testing.T) {
 	go func() { publishDone <- w.Publish(ctx) }()
 	select {
 	case err := <-publishDone:
-		if err != nil {
-			t.Fatalf("publish during compaction: %v", err)
-		}
-	case <-time.After(5 * time.Second):
 		close(releaseUpload)
-		t.Fatal("publish was blocked while compaction uploaded objects")
+		t.Fatalf("publish staged/committed while compaction was still uploading: %v", err)
+	case <-time.After(200 * time.Millisecond):
 	}
-	if commitCount(f) != before+1 {
-		t.Fatalf("commits = %d, want %d", commitCount(f), before+1)
-	}
-	if w.Head() == headBefore {
-		t.Fatal("publish did not advance the head during compaction")
-	}
-
 	close(releaseUpload)
 	select {
 	case err := <-compactDone:
 		if err != nil {
-			t.Fatalf("compaction after concurrent publish: %v", err)
+			t.Fatalf("compaction: %v", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("compaction did not finish")
 	}
-	if commitCount(f) != before+1 {
-		t.Fatalf("stale compaction committed after publish: commits=%d want %d", commitCount(f), before+1)
+	select {
+	case err := <-publishDone:
+		if err != nil {
+			t.Fatalf("publish after compaction: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("publish did not finish after compaction")
+	}
+	if got := commitCount(f); got != before+2 {
+		t.Fatalf("commits = %d, want %d (compaction then publish)", got, before+2)
 	}
 	got := make([]byte, pageSize)
 	if _, err := w.ReadAt(got, 0); err != nil {
@@ -1228,5 +1225,40 @@ func TestCompactionReleasesPublishDuringUpload(t *testing.T) {
 	}
 	if got[0] != 0x33 {
 		t.Fatalf("page 0 byte = %#x, want 0x33", got[0])
+	}
+}
+
+func TestPacingUnblocksWhenClosing(t *testing.T) {
+	oldSoft, oldPace := unpublishedSoftLimit, basePaceDelay
+	unpublishedSoftLimit = pageSize
+	basePaceDelay = time.Hour
+	defer func() {
+		unpublishedSoftLimit = oldSoft
+		basePaceDelay = oldPace
+	}()
+
+	const size = int64(1 << 20)
+	w, _ := newFakeWriter(t, size)
+	if _, err := w.WriteAt(make([]byte, 2*pageSize), 0); err != nil {
+		t.Fatalf("write above soft limit: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.WriteAt(make([]byte, pageSize), 2*pageSize)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("write was not paced: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	w.beginClose()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("write while closing: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("write stayed blocked in pacing after close began")
 	}
 }
