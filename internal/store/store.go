@@ -47,9 +47,16 @@ type Box struct {
 
 // Store is the platform's database.
 type Store struct {
-	dsn    string
-	db     *sql.DB
-	logger *log.Logger
+	dsn         string
+	db          *sql.DB
+	logger      *log.Logger
+	maxProjects int
+}
+
+// SetMaxProjects limits how many ordinary projects the store accepts.
+// Zero means no limit; the system project does not count.
+func (s *Store) SetMaxProjects(max int) {
+	s.maxProjects = max
 }
 
 // NewStore opens (or creates) the database named by dsn.
@@ -188,11 +195,23 @@ func (s *Store) CreateProject(ctx context.Context, name, publicKey, id string) (
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects`).Scan(&total); err != nil {
 		return Project{}, fmt.Errorf("count the projects: %w", err)
 	}
+	system := total == 0
+	if !system && s.maxProjects > 0 {
+		var ordinary int
+		if err := tx.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM projects WHERE `system` = 0").Scan(&ordinary); err != nil {
+			return Project{}, fmt.Errorf("count the projects: %w", err)
+		}
+		if ordinary >= s.maxProjects {
+			return Project{}, api.NewFault(403, api.CodeProjectQuotaExceeded,
+				"the server already holds the most projects it allows (%d)", s.maxProjects)
+		}
+	}
 	p := Project{
 		ID:        id,
 		Name:      name,
 		PublicKey: publicKey,
-		System:    total == 0,
+		System:    system,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	if _, err := tx.ExecContext(ctx,

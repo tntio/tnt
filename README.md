@@ -221,6 +221,10 @@ blocks:
   repository: ""
 logging:
   requests: true
+quotas:
+  max_projects: 0
+  max_blocks_per_project: 0
+  max_block_size: ""
 ```
 
 ```bash
@@ -306,6 +310,14 @@ client adds the prefix when it is missing.
 | `database.dsn` | MySQL/TiDB DSN to serve, or `@/path/to/file` to read it from a file, e.g. `root@tcp(127.0.0.1:4000)/tnt` (default `root@tcp(127.0.0.1:4000)/tnt`) |
 | `blocks.repository` | Object store for block packs and manifests (`s3://bucket` or `http://host:port/bucket`; empty = not configured) |
 | `logging.requests` | `false` turns the request log off (default `true`) |
+| `quotas.max_projects` | Most ordinary projects the server may hold (`0` = no limit; the system project is not counted and is never limited) |
+| `quotas.max_blocks_per_project` | Most blocks one ordinary project may own, including forks (`0` = no limit) |
+| `quotas.max_block_size` | Largest size a block may be created or resized to, e.g. `100G` or `1T` (empty or `0` = only the built-in 16T maximum) |
+
+Quotas apply to ordinary projects only: the system project is exempt from
+all three limits. A project at its block limit or a block above the size
+limit is refused with `403` and the codes `project_quota_exceeded`,
+`block_quota_exceeded` or `block_size_exceeded`.
 
 Unknown fields are rejected, so a typo fails at startup. A field left out
 takes its default. `tnt server` reads only this file: it ignores

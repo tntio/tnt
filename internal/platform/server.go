@@ -117,6 +117,32 @@ type Server struct {
 	// blockGCLiveKeys is the live key count observed by the previous GC
 	// scan, used as the next scan's Bloom filter capacity estimate.
 	blockGCLiveKeys uint
+
+	// quotas are the limits on what ordinary projects may create.
+	quotas Quotas
+}
+
+// Quotas limits what ordinary projects may create on the server.
+//
+// The system project is exempt from every limit, and zero means no
+// limit.
+type Quotas struct {
+	// MaxProjects is the most ordinary projects the server may hold.
+	MaxProjects int
+	// MaxBlocksPerProject is the most blocks one project may own.
+	MaxBlocksPerProject int
+	// MaxBlockSizeBytes is the largest size a block may be created or
+	// resized to.
+	MaxBlockSizeBytes int64
+}
+
+// SetQuotas applies the server's project and block limits.
+func (s *Server) SetQuotas(q Quotas) {
+	s.quotas = q
+	s.store.SetMaxProjects(q.MaxProjects)
+	if s.blocks != nil {
+		s.blocks.SetQuotas(q.MaxBlocksPerProject, q.MaxBlockSizeBytes)
+	}
 }
 
 // SetGatewayAddr records where the gateway listens.

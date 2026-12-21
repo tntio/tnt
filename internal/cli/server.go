@@ -66,6 +66,11 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 	}
 
 	srv := platform.NewLocalServer(stateDSN)
+	srv.SetQuotas(platform.Quotas{
+		MaxProjects:         cfg.Quotas.MaxProjects,
+		MaxBlocksPerProject: cfg.Quotas.MaxBlocksPerProject,
+		MaxBlockSizeBytes:   cfg.MaxBlockSizeBytes(),
+	})
 
 	if cfg.Blocks.Repository != "" {
 		if err := srv.SetBlockRepository(cfg.Blocks.Repository); err != nil {
