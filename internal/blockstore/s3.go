@@ -46,25 +46,31 @@ type ObjectStore interface {
 // default (MinIO / versitygw), and virtual-hosted-style addressing for
 // Alibaba Cloud OSS, which rejects path-style requests.
 type S3 struct {
-	Endpoint  string
-	Bucket    string
-	Region    string
-	AccessKey string
-	SecretKey string
+	Endpoint     string
+	Bucket       string
+	Region       string
+	AccessKey    string
+	SecretKey    string
+	SessionToken string
 	// VirtualHost says the bucket is part of Endpoint's hostname and the
 	// object key is the whole URL path.
 	VirtualHost bool
 	HTTP        *http.Client
 	Now         func() time.Time
+
+	// imds supplies credentials when no static key was given. The zero
+	// value means static credentials, or no credentials at all.
+	imds *imdsCredentials
 }
 
 // RepositoryConfig is what the server needs to reach the block store.
 type RepositoryConfig struct {
-	Endpoint  string
-	Bucket    string
-	Region    string
-	AccessKey string
-	SecretKey string
+	Endpoint     string
+	Bucket       string
+	Region       string
+	AccessKey    string
+	SecretKey    string
+	SessionToken string
 }
 
 // ParseRepository parses --block-repository / TNT_BLOCK_REPOSITORY.
@@ -88,15 +94,16 @@ func ParseRepository(raw string) (RepositoryConfig, error) {
 		return RepositoryConfig{}, fmt.Errorf("the block repository %q is not a URL: %w", raw, err)
 	}
 	cfg := RepositoryConfig{
-		Region:    strings.TrimSpace(os.Getenv("AWS_REGION")),
-		AccessKey: strings.TrimSpace(os.Getenv("AWS_ACCESS_KEY_ID")),
-		SecretKey: strings.TrimSpace(os.Getenv("AWS_SECRET_ACCESS_KEY")),
+		Region:       strings.TrimSpace(os.Getenv("AWS_REGION")),
+		AccessKey:    strings.TrimSpace(os.Getenv("AWS_ACCESS_KEY_ID")),
+		SecretKey:    strings.TrimSpace(os.Getenv("AWS_SECRET_ACCESS_KEY")),
+		SessionToken: strings.TrimSpace(os.Getenv("AWS_SESSION_TOKEN")),
 	}
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
 	}
-	if cfg.AccessKey == "" || cfg.SecretKey == "" {
-		return RepositoryConfig{}, fmt.Errorf("the block repository needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY")
+	if (cfg.AccessKey == "") != (cfg.SecretKey == "") {
+		return RepositoryConfig{}, fmt.Errorf("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set together")
 	}
 	switch u.Scheme {
 	case "s3":
@@ -134,23 +141,66 @@ func ParseRepository(raw string) (RepositoryConfig, error) {
 func NewS3(cfg RepositoryConfig) *S3 {
 	endpoint := strings.TrimRight(cfg.Endpoint, "/")
 	virtualHost := false
-	if u, err := url.Parse(endpoint); err == nil && isOSSEndpointHost(u.Hostname()) && cfg.Bucket != "" {
+	if u, err := url.Parse(endpoint); err == nil && cfg.Bucket != "" &&
+		(isOSSEndpointHost(u.Hostname()) || isAWSS3EndpointHost(u.Hostname())) {
 		if !strings.HasPrefix(u.Host, cfg.Bucket+".") {
 			u.Host = cfg.Bucket + "." + u.Host
 		}
 		endpoint = strings.TrimRight(u.String(), "/")
 		virtualHost = true
 	}
-	return &S3{
-		Endpoint:    endpoint,
-		Bucket:      cfg.Bucket,
-		Region:      cfg.Region,
-		AccessKey:   cfg.AccessKey,
-		SecretKey:   cfg.SecretKey,
-		VirtualHost: virtualHost,
-		HTTP:        &http.Client{Timeout: 60 * time.Second},
-		Now:         time.Now,
+	s := &S3{
+		Endpoint:     endpoint,
+		Bucket:       cfg.Bucket,
+		Region:       cfg.Region,
+		AccessKey:    cfg.AccessKey,
+		SecretKey:    cfg.SecretKey,
+		SessionToken: cfg.SessionToken,
+		VirtualHost:  virtualHost,
+		HTTP:         &http.Client{Timeout: 60 * time.Second},
+		Now:          time.Now,
 	}
+	if cfg.AccessKey == "" && cfg.SecretKey == "" {
+		s.imds = newIMDSCredentials()
+	}
+	return s
+}
+
+// isAWSS3EndpointHost reports whether host is an AWS S3 endpoint, either
+// the regional endpoint or one that already names the bucket.
+func isAWSS3EndpointHost(host string) bool {
+	host = strings.ToLower(host)
+	if host == "s3.amazonaws.com" || host == "s3-external-1.amazonaws.com" {
+		return true
+	}
+	if strings.HasSuffix(host, ".amazonaws.com") &&
+		(strings.HasPrefix(host, "s3.") || strings.Contains(host, ".s3.")) {
+		return true
+	}
+	return false
+}
+
+type s3Credentials struct {
+	AccessKey    string
+	SecretKey    string
+	SessionToken string
+}
+
+// credentials returns the credentials to sign one request with. Static
+// credentials from the environment take precedence; otherwise the EC2
+// instance role is used through IMDSv2.
+func (s *S3) credentials(ctx context.Context) (s3Credentials, error) {
+	if s.AccessKey != "" || s.SecretKey != "" {
+		return s3Credentials{
+			AccessKey:    s.AccessKey,
+			SecretKey:    s.SecretKey,
+			SessionToken: s.SessionToken,
+		}, nil
+	}
+	if s.imds == nil {
+		return s3Credentials{}, fmt.Errorf("no AWS credentials are available")
+	}
+	return s.imds.credentials(ctx)
 }
 
 // isOSSEndpointHost reports whether host is an Alibaba Cloud OSS endpoint,
@@ -208,8 +258,8 @@ func hmacSHA256(key []byte, data string) []byte {
 	return h.Sum(nil)
 }
 
-func (s *S3) signingKey(day string) []byte {
-	kDate := hmacSHA256([]byte("AWS4"+s.SecretKey), day)
+func (s *S3) signingKey(secret, day string) []byte {
+	kDate := hmacSHA256([]byte("AWS4"+secret), day)
 	kRegion := hmacSHA256(kDate, s.Region)
 	kService := hmacSHA256(kRegion, "s3")
 	return hmacSHA256(kService, "aws4_request")
@@ -217,12 +267,12 @@ func (s *S3) signingKey(day string) []byte {
 
 // PresignGet returns a short-lived GET URL for an object.
 func (s *S3) PresignGet(key string, ttl time.Duration) (string, error) {
-	return s.presignQuery(http.MethodGet, key, nil, ttl)
+	return s.presignQuery(context.Background(), http.MethodGet, key, nil, ttl)
 }
 
 // PresignPut returns a short-lived PUT URL for an object.
 func (s *S3) PresignPut(key string, ttl time.Duration) (string, error) {
-	return s.presignQuery(http.MethodPut, key, nil, ttl)
+	return s.presignQuery(context.Background(), http.MethodPut, key, nil, ttl)
 }
 
 // PresignUploadPart returns a short-lived PUT URL for one multipart part.
@@ -230,13 +280,29 @@ func (s *S3) PresignUploadPart(key, uploadID string, partNumber int32, ttl time.
 	if uploadID == "" || partNumber < 1 {
 		return "", fmt.Errorf("invalid multipart part request")
 	}
-	return s.presignQuery(http.MethodPut, key, url.Values{
+	if uploadID == "" || partNumber < 1 {
+		return "", fmt.Errorf("invalid multipart part request")
+	}
+	ctx := context.Background()
+	creds, err := s.credentials(ctx)
+	if err != nil {
+		return "", err
+	}
+	return s.presignQueryWith(ctx, http.MethodPut, key, url.Values{
 		"uploadId":   {uploadID},
 		"partNumber": {fmt.Sprintf("%d", partNumber)},
-	}, ttl)
+	}, ttl, creds)
 }
 
-func (s *S3) presignQuery(method, key string, extra url.Values, ttl time.Duration) (string, error) {
+func (s *S3) presignQuery(ctx context.Context, method, key string, extra url.Values, ttl time.Duration) (string, error) {
+	creds, err := s.credentials(ctx)
+	if err != nil {
+		return "", err
+	}
+	return s.presignQueryWith(ctx, method, key, extra, ttl, creds)
+}
+
+func (s *S3) presignQueryWith(_ context.Context, method, key string, extra url.Values, ttl time.Duration, creds s3Credentials) (string, error) {
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
 	}
@@ -252,10 +318,13 @@ func (s *S3) presignQuery(method, key string, extra url.Values, ttl time.Duratio
 		}
 	}
 	params.Set("X-Amz-Algorithm", "AWS4-HMAC-SHA256")
-	params.Set("X-Amz-Credential", s.AccessKey+"/"+scope)
+	params.Set("X-Amz-Credential", creds.AccessKey+"/"+scope)
 	params.Set("X-Amz-Date", amzDate)
 	params.Set("X-Amz-Expires", fmt.Sprintf("%d", int(ttl.Seconds())))
 	params.Set("X-Amz-SignedHeaders", "host")
+	if creds.SessionToken != "" {
+		params.Set("X-Amz-Security-Token", creds.SessionToken)
+	}
 	canonicalQuery := canonicalQuery(params)
 	canonicalRequest := strings.Join([]string{
 		method,
@@ -271,7 +340,7 @@ func (s *S3) presignQuery(method, key string, extra url.Values, ttl time.Duratio
 		scope,
 		sha256Hex([]byte(canonicalRequest)),
 	}, "\n")
-	sig := hex.EncodeToString(hmacSHA256(s.signingKey(day), stringToSign))
+	sig := hex.EncodeToString(hmacSHA256(s.signingKey(creds.SecretKey, day), stringToSign))
 	base := strings.TrimRight(s.Endpoint, "/")
 	return base + path + "?" + canonicalQuery + "&X-Amz-Signature=" + sig, nil
 }
@@ -374,6 +443,10 @@ func awsEscape(s string) string {
 }
 
 func (s *S3) request(ctx context.Context, method, key string, query url.Values, body []byte, headers map[string]string) (*http.Response, error) {
+	creds, err := s.credentials(ctx)
+	if err != nil {
+		return nil, err
+	}
 	rawURL, path, host := s.objectURL(key)
 	if len(query) > 0 {
 		rawURL += "?" + canonicalQuery(query)
@@ -387,10 +460,28 @@ func (s *S3) request(ctx context.Context, method, key string, query url.Values, 
 			payloadHash = sha256Hex(nil)
 		}
 	}
-	canonicalHeaders := "host:" + host + "\n" +
-		"x-amz-content-sha256:" + payloadHash + "\n" +
-		"x-amz-date:" + amzDate + "\n"
-	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
+	headerValues := map[string]string{
+		"host":                 host,
+		"x-amz-content-sha256": payloadHash,
+		"x-amz-date":           amzDate,
+	}
+	if creds.SessionToken != "" {
+		headerValues["x-amz-security-token"] = creds.SessionToken
+	}
+	headerNames := make([]string, 0, len(headerValues))
+	for name := range headerValues {
+		headerNames = append(headerNames, name)
+	}
+	sort.Strings(headerNames)
+	var canonicalHeaderBuilder strings.Builder
+	for _, name := range headerNames {
+		canonicalHeaderBuilder.WriteString(name)
+		canonicalHeaderBuilder.WriteString(":")
+		canonicalHeaderBuilder.WriteString(headerValues[name])
+		canonicalHeaderBuilder.WriteString("\n")
+	}
+	canonicalHeaders := canonicalHeaderBuilder.String()
+	signedHeaders := strings.Join(headerNames, ";")
 	canonicalQueryStr := ""
 	if len(query) > 0 {
 		canonicalQueryStr = canonicalQuery(query)
@@ -402,9 +493,9 @@ func (s *S3) request(ctx context.Context, method, key string, query url.Values, 
 	stringToSign := strings.Join([]string{
 		"AWS4-HMAC-SHA256", amzDate, scope, sha256Hex([]byte(canonicalRequest)),
 	}, "\n")
-	sig := hex.EncodeToString(hmacSHA256(s.signingKey(day), stringToSign))
+	sig := hex.EncodeToString(hmacSHA256(s.signingKey(creds.SecretKey, day), stringToSign))
 	auth := fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
-		s.AccessKey, scope, signedHeaders, sig)
+		creds.AccessKey, scope, signedHeaders, sig)
 
 	var rdr io.Reader
 	if body != nil {
@@ -417,6 +508,9 @@ func (s *S3) request(ctx context.Context, method, key string, query url.Values, 
 	req.Host = host
 	req.Header.Set("x-amz-content-sha256", payloadHash)
 	req.Header.Set("x-amz-date", amzDate)
+	if creds.SessionToken != "" {
+		req.Header.Set("x-amz-security-token", creds.SessionToken)
+	}
 	req.Header.Set("Authorization", auth)
 	for k, v := range headers {
 		req.Header.Set(k, v)
