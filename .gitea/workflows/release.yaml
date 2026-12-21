@@ -123,7 +123,10 @@ jobs:
 
           for file in dist/*.tar.gz dist/SHA256SUMS; do
             name="$(basename "$file")"
-            code="$(curl -sS -o /tmp/asset.json -w '%{http_code}' \
+            # Large uploads to gitea.com occasionally drop mid-transfer with
+            # an HTTP/2 framing error; retry instead of failing the release.
+            code="$(curl -sS --http1.1 --retry 5 --retry-all-errors --retry-delay 3 \
+              -o /tmp/asset.json -w '%{http_code}' \
               -X POST "$api/releases/$id/assets?name=$name" \
               -H "$auth" \
               -F "attachment=@$file")"
