@@ -180,3 +180,65 @@
     那么 退出码应该是 0
     并且 状态数据库 <其他状态> 里有 project
     当 我停止它
+
+  场景: 服务器限制 project 数量
+    假如 服务器配置为:
+      """
+      server:
+        address: 127.0.0.1:0
+      database:
+        dsn: <state>
+      quotas:
+        max_projects: 1
+      """
+    并且 我启动 "tnt server --config <dir>/server.yaml"
+    那么 平台 API 服务器已就绪
+    当 我清空输出
+    并且 我执行 "tnt project create admin"
+    那么 退出码应该是 0
+    当 我清空输出
+    并且 我执行 "tnt project create web"
+    那么 退出码应该是 0
+    当 我清空输出
+    并且 我执行 "tnt project create third"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 project_quota_exceeded
+    当 我停止它
+
+  场景: 服务器限制 block 数量和大小
+    假如 服务器配置为:
+      """
+      server:
+        address: 127.0.0.1:0
+      database:
+        dsn: <state>
+      quotas:
+        max_projects: 2
+        max_blocks_per_project: 1
+        max_block_size: 10M
+      """
+    并且 我启动 "tnt server --config <dir>/server.yaml"
+    那么 平台 API 服务器已就绪
+    当 我执行 "tnt project create admin"
+    并且 我执行 "tnt project create web"
+    并且 我执行 "tnt project use web"
+    那么 退出码应该是 0
+    当 我清空输出
+    并且 我执行 "tnt block create data --size 10M"
+    那么 退出码应该是 0
+    当 我清空输出
+    并且 我执行 "tnt block create more --size 1M"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 block_quota_exceeded
+    当 我清空输出
+    并且 我执行 "tnt block resize data --size 20M"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 block_size_exceeded
+    当 我清空输出
+    并且 我执行 "tnt project use admin"
+    并且 我执行 "tnt block create big --size 20M"
+    那么 退出码应该是 0
+    当 我清空输出
+    并且 我执行 "tnt block create big2 --size 20M"
+    那么 退出码应该是 0
+    当 我停止它

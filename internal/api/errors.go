@@ -132,6 +132,15 @@ const (
 	CodeBlockWriter = "block_writer"
 	// CodeBlockRepository means no object store repository is configured.
 	CodeBlockRepository = "block_repository"
+	// CodeProjectQuotaExceeded means the server already holds as many
+	// projects as its configuration allows.
+	CodeProjectQuotaExceeded = "project_quota_exceeded"
+	// CodeBlockQuotaExceeded means the project already holds as many
+	// blocks as the server's configuration allows.
+	CodeBlockQuotaExceeded = "block_quota_exceeded"
+	// CodeBlockSizeExceeded means the block would be larger than the
+	// server's configuration allows.
+	CodeBlockSizeExceeded = "block_size_exceeded"
 	// CodeRemoveTimeout means the machine did not finish taking a box
 	// away in time.
 	CodeRemoveTimeout = "remove_timeout"

@@ -507,7 +507,11 @@ server flags. Fields left out take the defaults:
   blocks:
     repository: ""                     # s3://bucket or http://host:port/bucket
   logging:
-    requests: true                     # false turns the request log off`)
+    requests: true                     # false turns the request log off
+  quotas:
+    max_projects: 0                    # 0 = no limit; system project is exempt
+    max_blocks_per_project: 0          # 0 = no limit
+    max_block_size: ""                 # e.g. 100G; empty = no limit`)
 	case "server service", "server service install", "server service start", "server service stop", "server service status":
 		writeHelp(w, "tnt server service", "Manage the platform server service.", `  tnt server service install [--config <path>]
   tnt server service start|stop|status

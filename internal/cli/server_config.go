@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"gitea.com/tnthub/tnt/internal/api"
 	"gitea.com/tnthub/tnt/internal/platform"
 	"gitea.com/tnthub/tnt/internal/project"
 	"gopkg.in/yaml.v3"
@@ -30,6 +31,12 @@ type ServerConfig struct {
 	Blocks BlocksSection `yaml:"blocks"`
 	// Logging holds the request log switch.
 	Logging LoggingSection `yaml:"logging"`
+	// Quotas holds the limits on what ordinary projects may create.
+	Quotas QuotasSection `yaml:"quotas"`
+
+	// maxBlockSizeBytes is the parsed form of Quotas.MaxBlockSize;
+	// zero means no extra limit.
+	maxBlockSizeBytes int64
 }
 
 // ServerSection is the network part of the configuration.
@@ -65,9 +72,30 @@ type LoggingSection struct {
 	Requests *bool `yaml:"requests"`
 }
 
+// QuotasSection is the limits on what ordinary projects may create.
+//
+// The system project is never limited. Zero or an omitted field means no
+// limit.
+type QuotasSection struct {
+	// MaxProjects is the most ordinary projects the server may hold.
+	MaxProjects int `yaml:"max_projects"`
+	// MaxBlocksPerProject is the most blocks one project may own.
+	MaxBlocksPerProject int `yaml:"max_blocks_per_project"`
+	// MaxBlockSize is the largest size a block may be created or
+	// resized to, such as 100G. Empty or "0" leaves only the built-in
+	// 16T maximum.
+	MaxBlockSize string `yaml:"max_block_size"`
+}
+
 // RequestLogEnabled reports whether the server should log requests.
 func (c ServerConfig) RequestLogEnabled() bool {
 	return c.Logging.Requests == nil || *c.Logging.Requests
+}
+
+// MaxBlockSizeBytes returns the configured block size limit in bytes, or
+// zero when there is no extra limit.
+func (c ServerConfig) MaxBlockSizeBytes() int64 {
+	return c.maxBlockSizeBytes
 }
 
 // DefaultServerConfig returns the values used when the file leaves a field
@@ -133,6 +161,20 @@ func LoadServerConfig(path string) (ServerConfig, error) {
 		cfg.Database.DSN = platform.DefaultStateDSN
 	}
 	cfg.Blocks.Repository = strings.TrimSpace(cfg.Blocks.Repository)
+	cfg.Quotas.MaxBlockSize = strings.TrimSpace(cfg.Quotas.MaxBlockSize)
+	if cfg.Quotas.MaxProjects < 0 {
+		return ServerConfig{}, fmt.Errorf("parse the configuration file %s: quotas.max_projects cannot be negative", path)
+	}
+	if cfg.Quotas.MaxBlocksPerProject < 0 {
+		return ServerConfig{}, fmt.Errorf("parse the configuration file %s: quotas.max_blocks_per_project cannot be negative", path)
+	}
+	if cfg.Quotas.MaxBlockSize != "" && cfg.Quotas.MaxBlockSize != "0" {
+		size, err := api.ParseBlockSize(cfg.Quotas.MaxBlockSize)
+		if err != nil {
+			return ServerConfig{}, fmt.Errorf("parse the configuration file %s: quotas.max_block_size: %w", path, err)
+		}
+		cfg.maxBlockSizeBytes = size
+	}
 	return cfg, nil
 }
 
@@ -168,6 +210,20 @@ blocks:
 logging:
   # false turns the request log off.
   requests: true
+
+quotas:
+  # Limits for ordinary projects; the system project is never limited.
+  # Zero or empty means no limit.
+
+  # Most projects the server may hold.
+  max_projects: 0
+
+  # Most blocks one project may own (create and fork).
+  max_blocks_per_project: 0
+
+  # Largest size a project may create or resize a block to, such as 100G.
+  # Empty or 0 leaves only the built-in 16T maximum.
+  max_block_size: ""
 `
 
 // WriteDefaultServerConfig writes the annotated default configuration to

@@ -32,8 +32,57 @@ type ManifestReader interface {
 
 // MySQL is the MySQL/TiDB implementation of Metadata.
 type MySQL struct {
-	db        *sql.DB
-	manifests ManifestReader
+	db                  *sql.DB
+	manifests           ManifestReader
+	maxBlocksPerProject int
+	maxBlockSizeBytes   int64
+}
+
+// SetQuotas limits what one ordinary project may hold. Zero means no
+// limit; the system project is exempt.
+func (s *MySQL) SetQuotas(maxBlocksPerProject int, maxBlockSizeBytes int64) {
+	s.maxBlocksPerProject = maxBlocksPerProject
+	s.maxBlockSizeBytes = maxBlockSizeBytes
+}
+
+// projectIsSystemTx reports whether the project is the platform's own.
+func projectIsSystemTx(tx *sql.Tx, projectID string) (bool, error) {
+	var system int
+	err := tx.QueryRow("SELECT `system` FROM projects WHERE id = ?", projectID).Scan(&system)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the project %s: %w", projectID, err)
+	}
+	return system != 0, nil
+}
+
+// checkBlockSize rejects a block larger than the configured limit.
+func (s *MySQL) checkBlockSize(system bool, name string, sizeBytes int64) error {
+	if system || s.maxBlockSizeBytes <= 0 || sizeBytes <= s.maxBlockSizeBytes {
+		return nil
+	}
+	return api.NewFault(403, api.CodeBlockSizeExceeded,
+		"block %q would be %s, above the server limit of %s",
+		name, api.FormatBlockSize(sizeBytes), api.FormatBlockSize(s.maxBlockSizeBytes))
+}
+
+// checkBlockQuotaTx rejects a new block when the project is already at
+// its block count limit.
+func (s *MySQL) checkBlockQuotaTx(tx *sql.Tx, projectID string, system bool) error {
+	if system || s.maxBlocksPerProject <= 0 {
+		return nil
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM blocks WHERE project_id = ?`, projectID).Scan(&n); err != nil {
+		return fmt.Errorf("count the blocks of project %s: %w", projectID, err)
+	}
+	if n >= s.maxBlocksPerProject {
+		return api.NewFault(403, api.CodeBlockQuotaExceeded,
+			"the project already holds the most blocks it allows (%d)", s.maxBlocksPerProject)
+	}
+	return nil
 }
 
 // SetManifestReader configures where manifest objects are read from.
@@ -202,14 +251,32 @@ func (s *MySQL) Create(ctx context.Context, projectID, name string, sizeBytes in
 	if err != nil {
 		return Block{}, err
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Block{}, err
+	}
+	defer tx.Rollback()
+	system, err := projectIsSystemTx(tx, projectID)
+	if err != nil {
+		return Block{}, err
+	}
+	if err := s.checkBlockSize(system, name, sizeBytes); err != nil {
+		return Block{}, err
+	}
+	if err := s.checkBlockQuotaTx(tx, projectID, system); err != nil {
+		return Block{}, err
+	}
 	now := stamp(time.Now())
-	_, err = s.db.ExecContext(ctx, `INSERT INTO blocks
+	_, err = tx.ExecContext(ctx, `INSERT INTO blocks
 		(id, name, project_id, size_bytes, fs, public, parent_id, box_id, state,
 		 head_manifest_key, writer_id, ticket, lease_expires_at, created_at)
 		VALUES (?, ?, ?, ?, ?, 0, NULL, NULL, ?, '', '', '', NULL, ?)`,
 		id, name, projectID, sizeBytes, fs, api.BlockStateDetached, now)
 	if err != nil {
 		return Block{}, fmt.Errorf("create block: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Block{}, err
 	}
 	return s.Get(ctx, id)
 }
@@ -320,6 +387,13 @@ func (s *MySQL) Resize(ctx context.Context, projectID, id string, sizeBytes int6
 			"block %q cannot shrink from %s to %s; blocks can only grow",
 			b.Name, api.FormatBlockSize(b.SizeBytes), api.FormatBlockSize(sizeBytes))
 	}
+	system, err := projectIsSystemTx(tx, projectID)
+	if err != nil {
+		return Block{}, err
+	}
+	if err := s.checkBlockSize(system, b.Name, sizeBytes); err != nil {
+		return Block{}, err
+	}
 	if b.HeadManifestKey != expectedHead {
 		return Block{}, api.NewFault(409, api.CodeBlockConflict,
 			"the head of block %q changed while it was being resized", b.Name)
@@ -365,6 +439,16 @@ func (s *MySQL) Fork(ctx context.Context, projectID, parentID, name string) (Blo
 	}
 	if parent.ProjectID != projectID && !parent.Public {
 		return Block{}, api.NewFault(404, api.CodeBlockNotFound, "block %q does not exist", parentID)
+	}
+	system, err := projectIsSystemTx(tx, projectID)
+	if err != nil {
+		return Block{}, err
+	}
+	if err := s.checkBlockSize(system, name, parent.SizeBytes); err != nil {
+		return Block{}, err
+	}
+	if err := s.checkBlockQuotaTx(tx, projectID, system); err != nil {
+		return Block{}, err
 	}
 	id, err := randomToken("blk_", 6)
 	if err != nil {
