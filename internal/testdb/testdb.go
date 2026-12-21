@@ -153,7 +153,7 @@ func resetLocked() (string, error) {
 }
 
 // Separate returns a DSN for an extra, empty database in the same test
-// process. Scenarios that start a second server with its own --state use
+// process. Scenarios that start a second server with its own state DSN use
 // it. The database is dropped first, so the scenario starts clean.
 func Separate(t testing.TB, suffix string) string {
 	t.Helper()

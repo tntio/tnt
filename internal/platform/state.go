@@ -7,9 +7,12 @@ import (
 	"strings"
 )
 
-// defaultStateDSN is the database the platform serves when nothing names
+// DefaultStateDSN is the database the platform serves when nothing names
 // another one.
-const defaultStateDSN = "root@tcp(127.0.0.1:4000)/tnt"
+const DefaultStateDSN = "root@tcp(127.0.0.1:4000)/tnt"
+
+// defaultStateDSN is kept for callers inside this package.
+const defaultStateDSN = DefaultStateDSN
 
 // StateCredentialName is the systemd credential file that holds the state
 // DSN when the service is started with LoadCredential=state-dsn:... .
@@ -31,6 +34,10 @@ func DefaultStateDSNValue() string {
 // daemon without putting it on the command line or in the environment.
 // When value is empty, TNT_STATE_DSN is tried, then the systemd credential
 // in $CREDENTIALS_DIRECTORY/state-dsn, and finally the default DSN.
+//
+// `tnt server` passes the state from its configuration file, which is
+// non-empty (or defaults to DefaultStateDSN), so its options come only
+// from that file. `tnt gateway` resolves its --state flag through here.
 func ResolveStateDSN(value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {

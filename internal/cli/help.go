@@ -490,17 +490,30 @@ reach each other.`)
 	case "fleet service", "fleet service install", "fleet service start", "fleet service stop", "fleet service status":
 		writeHelp(w, "tnt fleet service", "Manage the fleet node service.", `  tnt fleet service install|start|stop|status [--fleet <fleet>] [--fleet-dir <dir>]`)
 	case "server":
-		writeHelp(w, "tnt server", "Serve the platform API locally.", `  tnt server [flags]
+		writeHelp(w, "tnt server", "Serve the platform API locally.", `  tnt server [--config <path>]
   tnt server service install|start|stop|status
 
 Flags:
-  --addr <host:port>            Listen address (default `+DefaultServerAddr+`)
-  --gateway <addr>              Where the machines publish (default the gateway address)
-  --state <dsn>                 MySQL/TiDB DSN to serve, or @file (default root@tcp(127.0.0.1:4000)/tnt)
-  --block-repository <url>      Object store for blocks (or TNT_BLOCK_REPOSITORY)
-  --quiet                       Do not log the requests`)
+  --config <path>   YAML configuration file (default ~/.config/tnt/server.yaml)
+
+The configuration file holds every server option; there are no other
+server flags. Fields left out take the defaults:
+
+  server:
+    address: 127.0.0.1:8080            # listen address; port 0 picks a free one
+    gateway: 127.0.0.1:8443          # gateway address told to machines and clients
+  database:
+    dsn: root@tcp(127.0.0.1:4000)/tnt  # MySQL/TiDB DSN, or @/path/to/file
+  blocks:
+    repository: ""                     # s3://bucket or http://host:port/bucket
+  logging:
+    requests: true                     # false turns the request log off`)
 	case "server service", "server service install", "server service start", "server service stop", "server service status":
-		writeHelp(w, "tnt server service", "Manage the platform server service.", `  tnt server service install|start|stop|status [--addr <host:port>] [--state <dsn>]`)
+		writeHelp(w, "tnt server service", "Manage the platform server service.", `  tnt server service install [--config <path>]
+  tnt server service start|stop|status
+
+Without --config, install writes a default server configuration into the
+service directory.`)
 	case "gateway":
 		writeHelp(w, "tnt gateway", "Serve the box gateway locally.", `  tnt gateway [flags]
   tnt gateway service install|start|stop|status

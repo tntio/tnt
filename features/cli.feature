@@ -71,12 +71,12 @@
   场景: box 命令不接受 --addr
     当 我执行 "tnt box create web --addr 127.0.0.1:9"
     那么 退出码应该是 2
-    并且 错误输出应该包含 --addr belongs to `tnt server`
+    并且 错误输出应该包含 --addr belongs to `tnt gateway`
 
   场景: project 命令不接受 --state
     当 我执行 "tnt project current --state /tmp/x.json"
     那么 退出码应该是 2
-    并且 错误输出应该包含 --state belongs to `tnt server`
+    并且 错误输出应该包含 --state belongs to `tnt gateway`
 
   场景: server 命令不接受参数
     当 我执行 "tnt server extra"
@@ -93,7 +93,35 @@
     那么 退出码应该是 2
     并且 错误输出应该包含 --output must be text or json
 
+  场景: server 没写 --config 时读默认配置文件
+    当 我执行 "tnt server"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 configuration file
+
+  场景: server 的选项只认配置文件
+    当 我执行 "tnt server --addr 127.0.0.1:9"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 configuration file
+
+  场景: server 配置拒绝不认识的字段
+    假如 服务器配置为:
+      """
+      server:
+        address: 127.0.0.1:0
+        not_a_field: true
+      """
+    当 我执行 "tnt server --config <dir>/server.yaml"
+    那么 退出码应该是 2
+    并且 错误输出应该包含 not_a_field
+
   场景: server 命令的监听地址不合法
-    当 我执行 "tnt server --addr not-an-address"
+    假如 服务器配置为:
+      """
+      server:
+        address: not-an-address
+      database:
+        dsn: <state>
+      """
+    当 我执行 "tnt server --config <dir>/server.yaml"
     那么 退出码应该是 1
     并且 错误输出应该包含 listen on

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"gitea.com/tnthub/tnt/internal/service"
 )
@@ -76,14 +78,30 @@ func serviceInstall(ctx context.Context, g *globals, args []string, env *Env, gr
 		fmt.Fprintf(env.Stderr, "tnt %s service install: %v\n", group, err)
 		return ExitUsage
 	}
+	if group == "server" {
+		if err := rejectServerOptions(g); err != nil {
+			fmt.Fprintf(env.Stderr, "tnt server service install: %v\n", err)
+			return ExitUsage
+		}
+	}
 
-	descriptor, err := serviceDescriptor(group, g, env)
+	manager := service.NewManager(env.ServiceDir)
+	serverConfigPath := ""
+	if group == "server" {
+		path, err := serverServiceConfigPath(g, manager)
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "tnt server service install: %v\n", err)
+			return ExitUsage
+		}
+		serverConfigPath = path
+	}
+
+	descriptor, err := serviceDescriptor(group, g, env, serverConfigPath)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt %s service install: %v\n", group, err)
 		return ExitUsage
 	}
 
-	manager := service.NewManager(env.ServiceDir)
 	result, err := manager.Install(descriptor)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt %s service install: %v\n", group, err)
@@ -117,6 +135,16 @@ func serviceStart(ctx context.Context, g *globals, args []string, env *Env, grou
 	if err := rejectFleetFlag(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt %s service start: %v\n", group, err)
 		return ExitUsage
+	}
+	if group == "server" {
+		if err := rejectServerOptions(g); err != nil {
+			fmt.Fprintf(env.Stderr, "tnt server service start: %v\n", err)
+			return ExitUsage
+		}
+		if g.configSet {
+			fmt.Fprintln(env.Stderr, "tnt server service start: --config belongs to `tnt server service install`")
+			return ExitUsage
+		}
 	}
 
 	manager := service.NewManager(env.ServiceDir)
@@ -154,6 +182,16 @@ func serviceStop(ctx context.Context, g *globals, args []string, env *Env, group
 	if err := rejectFleetFlag(g); err != nil {
 		fmt.Fprintf(env.Stderr, "tnt %s service stop: %v\n", group, err)
 		return ExitUsage
+	}
+	if group == "server" {
+		if err := rejectServerOptions(g); err != nil {
+			fmt.Fprintf(env.Stderr, "tnt server service stop: %v\n", err)
+			return ExitUsage
+		}
+		if g.configSet {
+			fmt.Fprintln(env.Stderr, "tnt server service stop: --config belongs to `tnt server service install`")
+			return ExitUsage
+		}
 	}
 
 	manager := service.NewManager(env.ServiceDir)
@@ -195,6 +233,16 @@ func serviceStatus(ctx context.Context, g *globals, args []string, env *Env, gro
 		fmt.Fprintf(env.Stderr, "tnt %s service status: %v\n", group, err)
 		return ExitUsage
 	}
+	if group == "server" {
+		if err := rejectServerOptions(g); err != nil {
+			fmt.Fprintf(env.Stderr, "tnt server service status: %v\n", err)
+			return ExitUsage
+		}
+		if g.configSet {
+			fmt.Fprintln(env.Stderr, "tnt server service status: --config belongs to `tnt server service install`")
+			return ExitUsage
+		}
+	}
 
 	manager := service.NewManager(env.ServiceDir)
 	status, err := manager.Status(serviceName(group))
@@ -219,8 +267,46 @@ func serviceStatus(ctx context.Context, g *globals, args []string, env *Env, gro
 	return ExitOK
 }
 
+// serverServiceConfigPath returns the configuration file a server service
+// runs with.
+//
+// An explicit --config is used as it is — after it has been validated, so
+// a broken file fails at install time rather than when the service starts.
+// Without one, a default file is written into the service directory, so
+// `tnt server service install` keeps working without the operator having
+// to bring a file first.
+func serverServiceConfigPath(g *globals, manager *service.Manager) (string, error) {
+	if strings.TrimSpace(g.config) != "" {
+		path, err := filepath.Abs(strings.TrimSpace(g.config))
+		if err != nil {
+			return "", fmt.Errorf("resolve the configuration file path: %w", err)
+		}
+		if _, err := LoadServerConfig(path); err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+
+	path := filepath.Join(manager.Dir, "tnt-server.yaml")
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		if err := WriteDefaultServerConfig(path); err != nil {
+			return "", err
+		}
+	} else if err != nil {
+		return "", fmt.Errorf("stat the configuration file: %w", err)
+	}
+	if _, err := LoadServerConfig(path); err != nil {
+		return "", err
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve the configuration file path: %w", err)
+	}
+	return abs, nil
+}
+
 // serviceDescriptor returns the descriptor for the group's service.
-func serviceDescriptor(group string, g *globals, env *Env) (service.Descriptor, error) {
+func serviceDescriptor(group string, g *globals, env *Env, serverConfigPath string) (service.Descriptor, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return service.Descriptor{}, fmt.Errorf("find the tnt executable: %w", err)
@@ -236,14 +322,6 @@ func serviceDescriptor(group string, g *globals, env *Env) (service.Descriptor, 
 		}
 		return service.Gateway(exe, addr, g.state, g.endpoint), nil
 	default:
-		addr := g.addr
-		if addr == "" {
-			addr = DefaultServerAddr
-		}
-		gatewayAddr := g.gateway
-		if gatewayAddr == "" {
-			gatewayAddr = DefaultGatewayAddr
-		}
-		return service.Server(exe, addr, g.state, gatewayAddr), nil
+		return service.Server(exe, serverConfigPath), nil
 	}
 }

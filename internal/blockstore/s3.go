@@ -73,7 +73,7 @@ type RepositoryConfig struct {
 	SessionToken string
 }
 
-// ParseRepository parses --block-repository / TNT_BLOCK_REPOSITORY.
+// ParseRepository parses the server configuration's block_repository.
 //
 // Accepted shapes:
 //

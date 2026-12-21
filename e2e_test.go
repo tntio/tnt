@@ -180,11 +180,19 @@ func (e *e2e) env() []string {
 func (e *e2e) startPlatform() {
 	e.t.Helper()
 
+	configPath := filepath.Join(e.configDir, "server.yaml")
+	config := fmt.Sprintf("server:\n  address: %q\n", "127.0.0.1:0")
+	if e.gateway != "" {
+		config += fmt.Sprintf("  gateway: %q\n", e.gateway)
+	}
+	config += fmt.Sprintf("database:\n  dsn: %q\n", e.statePath)
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		e.t.Fatalf("写服务器配置失败: %v", err)
+	}
+
 	lines, log := e.start("server",
 		"server",
-		"--addr", "127.0.0.1:0",
-		"--gateway", e.gateway,
-		"--state", e.statePath,
+		"--config", configPath,
 	)
 	e.serverLog = log
 
