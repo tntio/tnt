@@ -41,16 +41,11 @@ type Descriptor struct {
 
 // Server returns the descriptor for the platform API server.
 //
-// The gateway's address goes in the unit: the platform tells the machines
-// and the clients where it is, and a daemon has nobody to ask.
-func Server(exe, addr, statePath, gatewayAddr string) Descriptor {
-	exec := []string{exe, "server", "--addr", addr}
-	if gatewayAddr != "" {
-		exec = append(exec, "--gateway", gatewayAddr)
-	}
-	if statePath != "" {
-		exec = append(exec, "--state", statePath)
-	}
+// The server reads every option from its YAML configuration file, so the
+// unit only names the file. The path is absolute: a service has no working
+// directory to resolve a relative one against.
+func Server(exe, configPath string) Descriptor {
+	exec := []string{exe, "server", "--config", configPath}
 	return Descriptor{
 		Name:        "tnt-server",
 		Description: "TNT platform API server",

@@ -27,7 +27,7 @@ func TestInstallWritesTheUnitFile(t *testing.T) {
 	result, err := m.Install(Descriptor{
 		Name:        "tnt-server",
 		Description: "TNT platform API server",
-		Exec:        []string{"/usr/local/bin/tnt", "server", "--addr", "127.0.0.1:8080"},
+		Exec:        []string{"/usr/local/bin/tnt", "server", "--config", "/etc/tnt/server.yaml"},
 	})
 	if err != nil {
 		t.Fatalf("Install failed: %v", err)
@@ -45,7 +45,7 @@ func TestInstallWritesTheUnitFile(t *testing.T) {
 	for _, want := range []string{
 		"[Unit]",
 		"[Service]",
-		"ExecStart=/usr/local/bin/tnt server --addr 127.0.0.1:8080",
+		"ExecStart=/usr/local/bin/tnt server --config /etc/tnt/server.yaml",
 		"[Install]",
 	} {
 		if !strings.Contains(unit, want) {
@@ -181,10 +181,10 @@ func TestStoppingAServiceThatIsNotRunningIsNotAnError(t *testing.T) {
 func TestTheUnitFileQuotesArgumentsWithSpaces(t *testing.T) {
 	d := Descriptor{
 		Name: "tnt-server",
-		Exec: []string{"/usr/local/bin/tnt", "server", "--state", "/tmp/a b/state.db"},
+		Exec: []string{"/usr/local/bin/tnt", "server", "--config", "/tmp/a b/server.yaml"},
 	}
 	unit := d.Unit()
-	if !strings.Contains(unit, `"/tmp/a b/state.db"`) {
+	if !strings.Contains(unit, `"/tmp/a b/server.yaml"`) {
 		t.Errorf("the unit file does not quote the argument:\n%s", unit)
 	}
 }

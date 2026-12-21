@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"gitea.com/tnthub/tnt/internal/platform"
@@ -23,6 +22,9 @@ const DefaultServerAddr = "127.0.0.1:8080"
 // CLI can be pointed at it with --endpoint and exercise the real HTTP path
 // while the platform itself does not exist yet.
 //
+// Every server option comes from the YAML file named by --config; the
+// command line takes no other server flags.
+//
 // `tnt server service …` manages the server as a long-running service
 // instead of running it in the foreground.
 func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
@@ -34,17 +36,30 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 		fmt.Fprintf(env.Stderr, "tnt server: %v\n", err)
 		return ExitUsage
 	}
+	if err := rejectServerOptions(g); err != nil {
+		fmt.Fprintf(env.Stderr, "tnt server: %v\n", err)
+		return ExitUsage
+	}
 	if len(args) != 0 {
 		fmt.Fprintln(env.Stderr, "tnt server: expected no arguments")
 		return ExitUsage
 	}
 
-	addr := g.addr
-	if addr == "" {
-		addr = DefaultServerAddr
+	configPath := DefaultServerConfigPath()
+	if g.configSet {
+		if strings.TrimSpace(g.config) == "" {
+			fmt.Fprintln(env.Stderr, "tnt server: --config requires a file path")
+			return ExitUsage
+		}
+		configPath = g.config
+	}
+	cfg, err := LoadServerConfig(configPath)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "tnt server: %v\n", err)
+		return ExitUsage
 	}
 
-	stateDSN, err := env.stateDSN(g.state)
+	stateDSN, err := platform.ResolveStateDSN(cfg.Database.DSN)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt server: %v\n", err)
 		return ExitError
@@ -52,12 +67,8 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 
 	srv := platform.NewLocalServer(stateDSN)
 
-	repository := g.blockRepository
-	if repository == "" {
-		repository = strings.TrimSpace(os.Getenv("TNT_BLOCK_REPOSITORY"))
-	}
-	if repository != "" {
-		if err := srv.SetBlockRepository(repository); err != nil {
+	if cfg.Blocks.Repository != "" {
+		if err := srv.SetBlockRepository(cfg.Blocks.Repository); err != nil {
 			fmt.Fprintf(env.Stderr, "tnt server: %v\n", err)
 			return ExitUsage
 		}
@@ -65,23 +76,19 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 
 	// The request log goes to stderr, so stdout stays clean for the
 	// banner — and for piping.
-	if !g.quiet {
+	if cfg.RequestLogEnabled() {
 		srv.SetLogger(env.Stderr)
 	}
 
 	// The gateway's address is what the machines are told to publish to,
 	// and what the clients are told to dial: the platform knows where its
 	// own data plane is.
-	gatewayAddr := g.gateway
-	if gatewayAddr == "" {
-		gatewayAddr = DefaultGatewayAddr
-	}
-	srv.SetGatewayAddr(gatewayAddr)
+	srv.SetGatewayAddr(cfg.Server.Gateway)
 
 	// The listener is opened before anything is printed, so the address
 	// that goes out is the one that is really being served — including
 	// the port when the user asked for port 0.
-	ln, err := srv.Listen(addr)
+	ln, err := srv.Listen(cfg.Server.Address)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "tnt server: %v\n", err)
 		return ExitError
@@ -90,7 +97,7 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 	listenAddr := ln.Addr().String()
 	fmt.Fprintf(env.Stdout, "tnt server listening on %s\n", listenAddr)
 	fmt.Fprintf(env.Stdout, "platform API base URL: http://%s%s\n", listenAddr, platform.APIPrefix)
-	fmt.Fprintf(env.Stdout, "gateway: %s\n", gatewayAddr)
+	fmt.Fprintf(env.Stdout, "gateway: %s\n", cfg.Server.Gateway)
 	fmt.Fprintf(env.Stdout, "state database: %s\n", store.RedactDSN(stateDSN))
 
 	// The channel is served next to the API: both go away together.
@@ -99,4 +106,33 @@ func runServer(ctx context.Context, g *globals, args []string, env *Env) int {
 		return ExitError
 	}
 	return ExitOK
+}
+
+// rejectServerOptions reports a server option given on the command line.
+//
+// Every server option moved into the configuration file, so the server
+// has a single flag: --config. Saying which field the flag became turns a
+// rejected old command line into an easy fix.
+func rejectServerOptions(g *globals) error {
+	for _, f := range []struct {
+		given bool
+		name  string
+		field string
+	}{
+		{g.addrSet, "--addr", "server.address"},
+		{g.gatewaySet, "--gateway", "server.gateway"},
+		{g.stateSet, "--state", "database.dsn"},
+		{g.quietSet, "--quiet", "logging.requests"},
+		{g.blockRepositorySet, "--block-repository", "blocks.repository"},
+		{g.publicTimeoutSet, "--public-timeout", ""},
+	} {
+		if !f.given {
+			continue
+		}
+		if f.field == "" {
+			return fmt.Errorf("%s belongs to `tnt gateway`", f.name)
+		}
+		return fmt.Errorf("%s moved to the configuration file — set %s there", f.name, f.field)
+	}
+	return nil
 }

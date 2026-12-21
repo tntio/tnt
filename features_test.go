@@ -1313,6 +1313,27 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			api.reset()
 		})
 
+		// 服务器配置写在场景自己的目录里，命令用 `--config <dir>/server.yaml`
+		// 读它。配置里的 <state> / <其他状态> 换成场景的数据库 DSN。
+		sc.Step(`^服务器配置为:$`, func(ctx context.Context, body string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			if strings.Contains(body, "<其他状态>") {
+				dsn := testdb.Separate(t, "other")
+				st.mu.Lock()
+				st.otherStateDSN = dsn
+				st.mu.Unlock()
+			}
+			body = strings.ReplaceAll(body, "<state>", st.statePath)
+			st.mu.Lock()
+			other := st.otherStateDSN
+			st.mu.Unlock()
+			body = strings.ReplaceAll(body, "<其他状态>", other)
+			if err := os.WriteFile(filepath.Join(st.credDir, "server.yaml"), []byte(body), 0o600); err != nil {
+				return ctx, fmt.Errorf("write the server configuration: %v", err)
+			}
+			return ctx, nil
+		})
+
 		sc.Step(`^平台 API 返回 (\d+) 和:$`, func(ctx context.Context, status int, body string) (context.Context, error) {
 			api.set(status, body)
 			return ctx, nil
@@ -1499,7 +1520,7 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 
 		sc.Step(`^我启动 "(.*)"$`, func(ctx context.Context, cmd string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
-			if strings.Contains(cmd, "<其他状态>") {
+			if strings.Contains(cmd, "<其他状态>") && st.otherStateDSN == "" {
 				dsn := testdb.Separate(t, "other")
 				st.mu.Lock()
 				st.otherStateDSN = dsn
@@ -3323,6 +3344,17 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			}
 			if !strings.Contains(string(raw), want) {
 				return ctx, fmt.Errorf("the unit file does not carry %q:\n%s", want, raw)
+			}
+			return ctx, nil
+		})
+		sc.Step(`^服务 (.*) 的配置文件应该包含 (.*)$`, func(ctx context.Context, name, want string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			raw, err := os.ReadFile(filepath.Join(st.credDir, "services", name+".yaml"))
+			if err != nil {
+				return ctx, fmt.Errorf("read the service configuration: %v", err)
+			}
+			if !strings.Contains(string(raw), want) {
+				return ctx, fmt.Errorf("the service configuration does not carry %q:\n%s", want, raw)
 			}
 			return ctx, nil
 		})

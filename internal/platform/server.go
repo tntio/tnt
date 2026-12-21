@@ -6,8 +6,8 @@
 // HTTP instead of against a hand-written fake.
 //
 // The data lives in a MySQL-compatible database (TiDB) named by the
-// server's --state DSN. The client never opens that database. It talks to
-// this server over HTTP.
+// server configuration's state DSN. The client never opens that database.
+// It talks to this server over HTTP.
 //
 // The endpoints are:
 //
@@ -47,7 +47,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -173,21 +172,12 @@ func (s *Server) pki() (*pki.Authority, error) {
 
 // NewLocalServer returns a server backed by the database named by dsn.
 //
-// It reads TNT_BLOCK_REPOSITORY from the environment so `tnt server` and
-// tests can configure the block repository the same way. The CLI client
-// never calls this: it always talks to a platform server over HTTP.
+// The block repository is configured by the caller with
+// SetBlockRepository — `tnt server` reads it from its configuration file.
+// The CLI client never calls this: it always talks to a platform server
+// over HTTP.
 func NewLocalServer(dsn string) *Server {
-	s := NewServer(store.NewStore(dsn))
-	// The server is the only component with the object-store address:
-	// TNT_BLOCK_REPOSITORY supplies it, and tnt server's flag overrides.
-	if repo := strings.TrimSpace(os.Getenv("TNT_BLOCK_REPOSITORY")); repo != "" {
-		if err := s.SetBlockRepository(repo); err == nil {
-			s.hub.logf("block repository configured")
-		} else {
-			s.hub.logf("block repository ignored: %v", err)
-		}
-	}
-	return s
+	return NewServer(store.NewStore(dsn))
 }
 
 // SetLogger sends the request log to w.

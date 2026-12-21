@@ -45,7 +45,7 @@ For development, run the platform and gateway locally and point the project
 at the server:
 
 ```bash
-tnt server  --addr 127.0.0.1:8080 --gateway 127.0.0.1:8443
+tnt server --config tnt-server.yaml   # see `tnt server` below for the file
 tnt gateway --addr 127.0.0.1:8443
 tnt fleet connect --fleet pool && tnt fleet node   # the machine
 
@@ -204,8 +204,27 @@ The platform does not exist yet, so there is no production platform to talk
 to. `tnt server` serves that API locally, so the CLI can be exercised over
 real HTTP instead of against a hand-written fake:
 
+Every server option lives in a YAML configuration file, and `--config` is
+the only flag `tnt server` takes. Without `--config`, the server reads
+`~/.config/tnt/server.yaml` (moved by `$TNT_CONFIG_DIR` or
+`$XDG_CONFIG_HOME`, like the client config):
+
+```yaml
+# ~/.config/tnt/server.yaml — every field is optional; the value shown is
+# the default.
+server:
+  address: 127.0.0.1:8080
+  gateway: 127.0.0.1:8443
+database:
+  dsn: root@tcp(127.0.0.1:4000)/tnt
+blocks:
+  repository: ""
+logging:
+  requests: true
+```
+
 ```bash
-$ tnt server
+$ tnt server --config tnt-server.yaml
 tnt server listening on 127.0.0.1:8080
 platform API base URL: http://127.0.0.1:8080/api/v1
 gateway: 127.0.0.1:8443
@@ -274,14 +293,26 @@ The `/api/v1` prefix is optional on the client's endpoint:
 `--endpoint http://127.0.0.1:8080/api/v1` are the same platform. The
 client adds the prefix when it is missing.
 
-**Flags:**
+**Configuration file:**
 
 | Flag | Meaning |
 |---|---|
-| `--addr <host:port>` | Listen address (default `127.0.0.1:8080`; port 0 picks a free one) |
-| `--state <dsn>` | MySQL/TiDB DSN to serve, or `@/path/to/file` to read it from a file, e.g. `root@tcp(127.0.0.1:4000)/tnt` (default `root@tcp(127.0.0.1:4000)/tnt`, or `TNT_STATE_DSN`, or the systemd credential `state-dsn`) |
-| `--block-repository <url>` | Object store for block packs and manifests (`s3://bucket` or `http://host:port/bucket`; also `TNT_BLOCK_REPOSITORY`) |
-| `--quiet` | Do not log the requests |
+| `--config <path>` | YAML file holding every server option (default `~/.config/tnt/server.yaml`) |
+
+| Field | Meaning |
+|---|---|
+| `server.address` | Listen address (default `127.0.0.1:8080`; port 0 picks a free one) |
+| `server.gateway` | Gateway address told to machines and clients (default `127.0.0.1:8443`) |
+| `database.dsn` | MySQL/TiDB DSN to serve, or `@/path/to/file` to read it from a file, e.g. `root@tcp(127.0.0.1:4000)/tnt` (default `root@tcp(127.0.0.1:4000)/tnt`) |
+| `blocks.repository` | Object store for block packs and manifests (`s3://bucket` or `http://host:port/bucket`; empty = not configured) |
+| `logging.requests` | `false` turns the request log off (default `true`) |
+
+Unknown fields are rejected, so a typo fails at startup. A field left out
+takes its default. `tnt server` reads only this file: it ignores
+`TNT_STATE_DSN`, `TNT_GATEWAY`, `TNT_BLOCK_REPOSITORY` and the systemd
+credential directory. The old server flags (`--addr`, `--gateway`,
+`--state`, `--block-repository`, `--quiet`) are refused with a hint naming
+the field to set in the file.
 
 The address is printed when the server is up, so a script can read the port
 back when it asked for port 0.
@@ -322,7 +353,7 @@ grep req_db442f39f701c5fc /tmp/tnt-server.log   # the same line on the server
 ```
 
 The log goes to stderr so stdout stays clean for the banner — and for
-piping. `--quiet` turns it off.
+piping. `logging.requests: false` in the configuration file turns it off.
 
 **The client talks to the server over HTTP.** A box created through a
 running `tnt server` shows up in `tnt box list` when the project points at
@@ -332,8 +363,9 @@ database is re-read on every request, so the server and gateway stay in step.
 
 **It binds to the loopback address on purpose.** The server hands out
 projects to anyone who asks, so it should not be reachable from the outside
-until there is a real signup flow. `--addr 0.0.0.0:8080` overrides that —
-don't, unless you know what you are doing.
+until there is a real signup flow. `server.address: 0.0.0.0:8080` in the
+configuration file overrides that — don't, unless you know what you are
+doing.
 
 ## Commands
 
@@ -421,7 +453,7 @@ tnt fleet node [--fleet-dir <dir>]  Hold the node connection open.
                                     boxes are run (auto: containers).
 tnt fleet service install|start|stop|status
                                     Manage the fleet node service.
-tnt server [--addr <host:port>]    Serve the platform API locally.
+tnt server --config <path>         Serve the platform API locally.
 tnt server service install|start|stop|status
                                     Manage the platform server service.
 tnt gateway [--addr <host:port>]   Serve the box gateway locally.
@@ -603,12 +635,13 @@ Start the server with a block repository:
 export AWS_ACCESS_KEY_ID=tntkey
 export AWS_SECRET_ACCESS_KEY=tntsecret
 export AWS_REGION=us-east-1
-tnt server --block-repository http://127.0.0.1:7070/tnt-blocks
+tnt server --config tnt-server.yaml
 ```
+
+with `blocks.repository: http://127.0.0.1:7070/tnt-blocks` in the file.
 
 The repository can be `s3://bucket` (endpoint from `AWS_ENDPOINT_URL_S3` or
 `AWS_ENDPOINT_URL`), or a path-style `http(s)://host:port/bucket` endpoint.
-`TNT_BLOCK_REPOSITORY` supplies the same value without the flag.
 
 ```bash
 $ tnt block create data --size 20G --fs ext4
@@ -913,7 +946,7 @@ web   box_f2a2e4b464dc  running
 ### The database, by hand
 
 The platform's data lives in a MySQL-compatible database: TiDB in the
-test environment, addressed by the server's `--state` DSN (for example
+test environment, addressed by the server's `state` DSN in its config file (for example
 `root@tcp(127.0.0.1:4000)/tnt`). On a fresh DSN the server creates the
 database and applies the schema in `internal/store/migrations/` — one
 numbered file per change. The platform re-reads the database before every
@@ -1184,7 +1217,7 @@ node web-01 serving fleet pool, control ws://127.0.0.1:8080/api/v1/nodes/connect
 The control channel is a **WebSocket on the same server as the API**.
 
 ```
-$ tnt server --addr 127.0.0.1:8080
+$ tnt server --config tnt-server.yaml
 tnt server listening on 127.0.0.1:8080
 platform API base URL: http://127.0.0.1:8080/api/v1
 gateway: 127.0.0.1:8443
@@ -1705,7 +1738,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/tnt server --addr 127.0.0.1:8080
+ExecStart=/usr/local/bin/tnt server --config /etc/tnt/tnt-server.yaml
 Restart=on-failure
 RestartSec=5
 
@@ -1717,6 +1750,10 @@ The mock runs the daemon itself: `start` launches it detached, writes the
 pid to `tnt-server.pid` and the output to `tnt-server.log`, and `stop`
 asks it to go away. Installing never needs root, and the same commands work
 on a laptop and on a server.
+
+`tnt server service install --config <path>` puts that file (made absolute)
+into the unit. Without `--config`, install writes a default
+`tnt-server.yaml` next to the unit and points the service at it.
 
 The fleet node's service takes the fleet directory with it — a service has
 no home directory to guess from:
@@ -1733,6 +1770,7 @@ them:
 ~/.config/tnt/services/
 ├── tnt-server.service   the unit file
 ├── tnt-server.json      what was installed
+├── tnt-server.yaml      the server configuration
 ├── tnt-server.pid       the running process
 └── tnt-server.log       its output
 ```
@@ -2283,14 +2321,16 @@ to a server, and the flags say *which* one. Without an endpoint it uses the
 platform remembered with the project, or the default platform; the gateway
 is always the one the platform names (or `--gateway`).
 
-Server flags (`tnt server` and `tnt gateway` only):
+`tnt server` takes only `--config <path>` (default
+`~/.config/tnt/server.yaml`); every server option lives in that YAML file
+(see [`tnt server`](#tnt-server--the-platform-api-locally)). The gateway
+keeps its flags:
 
 | Flag | Meaning |
 |---|---|
-| `--addr <host:port>` | Listen address (`127.0.0.1:8080` for the server, `127.0.0.1:8443` for the gateway) |
-| `--gateway <addr>` | The gateway's address (for `tnt server`: what it tells the machines and the clients) |
+| `--addr <host:port>` | Listen address (`127.0.0.1:8443` for the gateway) |
 | `--state <dsn>` | MySQL/TiDB DSN to serve, or `@/path/to/file` to read it from a file, e.g. `root@tcp(127.0.0.1:4000)/tnt` (default `root@tcp(127.0.0.1:4000)/tnt`, or `TNT_STATE_DSN`, or the systemd credential `state-dsn`) |
-| `--quiet` | Do not log the requests |
+| `--quiet` | Do not log the tunnels |
 | `--public-timeout <duration>` | How long a public connection waits for its box before it is closed (`tnt gateway` only; default `60s`) |
 
 Flags work before or after the command: `tnt --json box create web` and
@@ -2300,11 +2340,11 @@ Environment:
 
 | Variable | Meaning |
 |---|---|
-| `TNT_CONFIG_DIR` | Directory holding `config.json`, `keys/`, `pki/`, `node.json`, `ssh_host_ed25519` and `services/` |
-| `TNT_STATE_DSN` | MySQL/TiDB DSN used when `--state` is not given (also accepts `@/path/to/file`) |
-| `CREDENTIALS_DIRECTORY` | systemd credential directory; if it holds `state-dsn`, that file is used when neither `--state` nor `TNT_STATE_DSN` is set |
+| `TNT_CONFIG_DIR` | Directory holding `config.json`, `keys/`, `pki/`, `node.json`, `server.yaml`, `ssh_host_ed25519` and `services/` |
+| `TNT_STATE_DSN` | MySQL/TiDB DSN used by `tnt gateway` when `--state` is not given (also accepts `@/path/to/file`); `tnt server` ignores it |
+| `CREDENTIALS_DIRECTORY` | systemd credential directory; if it holds `state-dsn`, `tnt gateway` uses that file when neither `--state` nor `TNT_STATE_DSN` is set; `tnt server` ignores it |
 | `TNT_BASE_URL` | The platform to talk to, instead of the stored one (unattended runs) |
-| `TNT_GATEWAY` | Same as `--gateway` |
+| `TNT_GATEWAY` | Same as `--gateway` (the client/gateway; `tnt server` ignores it) |
 | `TNT_PROJECT` | The local project to speak for, instead of the current one |
 | `TNT_PROJECT_ID` | The project id, for a run that carries the key itself |
 | `TNT_PROJECT_KEY` | The project's private key, base64url, for a run that has no files |
@@ -2340,7 +2380,7 @@ with mode 0600. Both are the client's files, and the private key never
 leaves this machine — the platform only ever sees the public half.
 
 The platform's **database** is a MySQL/TiDB database named by the
-server's `--state` DSN. The client never opens it, it only tells the
+`database.dsn` in the server's configuration file. The client never opens it, it only tells the
 server where it is. It holds the projects, the boxes, the fleets, the
 machines, the publishes, the certificates and the open connections.
 

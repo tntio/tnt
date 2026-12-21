@@ -5,7 +5,14 @@
   以便在没有平台的时候也能走真实的 HTTP 路径
 
   场景: 服务器提供平台 API
-    假如 我启动 "tnt server --addr 127.0.0.1:0"
+    假如 服务器配置为:
+      """
+      server:
+        address: 127.0.0.1:0
+      database:
+        dsn: <state>
+      """
+    并且 我启动 "tnt server --config <dir>/server.yaml"
     那么 平台 API 服务器已就绪
     当 我清空输出
     并且 我执行 "tnt project create web"
@@ -14,7 +21,14 @@
     当 我停止它
 
   场景: 通过服务器创建沙箱
-    假如 我启动 "tnt server --addr 127.0.0.1:0"
+    假如 服务器配置为:
+      """
+      server:
+        address: 127.0.0.1:0
+      database:
+        dsn: <state>
+      """
+    并且 我启动 "tnt server --config <dir>/server.yaml"
     那么 平台 API 服务器已就绪
     当 我清空输出
     并且 我执行 "tnt project create web"
@@ -28,7 +42,14 @@
     当 我停止它
 
   场景: 通过服务器列出沙箱
-    假如 我启动 "tnt server --addr 127.0.0.1:0"
+    假如 服务器配置为:
+      """
+      server:
+        address: 127.0.0.1:0
+      database:
+        dsn: <state>
+      """
+    并且 我启动 "tnt server --config <dir>/server.yaml"
     那么 平台 API 服务器已就绪
     当 我清空输出
     并且 我执行 "tnt project create web"
@@ -44,7 +65,14 @@
     当 我停止它
 
   场景: 服务器拒绝没签名的请求
-    假如 我启动 "tnt server --addr 127.0.0.1:0"
+    假如 服务器配置为:
+      """
+      server:
+        address: 127.0.0.1:0
+      database:
+        dsn: <state>
+      """
+    并且 我启动 "tnt server --config <dir>/server.yaml"
     那么 平台 API 服务器已就绪
     当 我清空输出
     并且 环境变量 TNT_PROJECT_KEY 是 enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6eno
@@ -54,7 +82,14 @@
     当 我停止它
 
   场景: 服务器记录每个请求
-    假如 我启动 "tnt server --addr 127.0.0.1:0"
+    假如 服务器配置为:
+      """
+      server:
+        address: 127.0.0.1:0
+      database:
+        dsn: <state>
+      """
+    并且 我启动 "tnt server --config <dir>/server.yaml"
     那么 平台 API 服务器已就绪
     当 我清空输出
     并且 我执行 "tnt project create web"
@@ -63,7 +98,14 @@
     当 我停止它
 
   场景: 服务器记录失败的请求和 request_id
-    假如 我启动 "tnt server --addr 127.0.0.1:0"
+    假如 服务器配置为:
+      """
+      server:
+        address: 127.0.0.1:0
+      database:
+        dsn: <state>
+      """
+    并且 我启动 "tnt server --config <dir>/server.yaml"
     那么 平台 API 服务器已就绪
     当 我清空输出
     并且 环境变量 TNT_PROJECT_KEY 是 enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6eno
@@ -74,7 +116,16 @@
     当 我停止它
 
   场景: 安静模式不记请求
-    假如 我启动 "tnt server --addr 127.0.0.1:0 --quiet"
+    假如 服务器配置为:
+      """
+      server:
+        address: 127.0.0.1:0
+      database:
+        dsn: <state>
+      logging:
+        requests: false
+      """
+    并且 我启动 "tnt server --config <dir>/server.yaml"
     那么 平台 API 服务器已就绪
     当 我清空输出
     并且 我执行 "tnt project create web"
@@ -83,13 +134,28 @@
     当 我停止它
 
   场景: 平台说出网关在哪里
-    假如 我启动 "tnt server --addr 127.0.0.1:0 --gateway 127.0.0.1:19443"
+    假如 服务器配置为:
+      """
+      server:
+        address: 127.0.0.1:0
+        gateway: 127.0.0.1:19443
+      database:
+        dsn: <state>
+      """
+    并且 我启动 "tnt server --config <dir>/server.yaml"
     那么 平台 API 服务器已就绪
     并且 输出应该包含 gateway: 127.0.0.1:19443
     当 我停止它
 
   场景: 网关的地址是告诉机器和客户端的
-    假如 我启动 "tnt server --addr 127.0.0.1:0"
+    假如 服务器配置为:
+      """
+      server:
+        address: 127.0.0.1:0
+      database:
+        dsn: <state>
+      """
+    并且 我启动 "tnt server --config <dir>/server.yaml"
     那么 平台 API 服务器已就绪
     并且 输出应该包含 gateway: 127.0.0.1:8443
     当 我停止它
@@ -99,7 +165,14 @@
     当 project 可以换成客户端证书
 
   场景: 服务器可以指定自己的状态数据库
-    假如 我启动 "tnt server --addr 127.0.0.1:0 --state <其他状态>"
+    假如 服务器配置为:
+      """
+      server:
+        address: 127.0.0.1:0
+      database:
+        dsn: <其他状态>
+      """
+    并且 我启动 "tnt server --config <dir>/server.yaml"
     那么 平台 API 服务器已就绪
     并且 输出应该包含 state database:
     当 我清空输出

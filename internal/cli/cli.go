@@ -157,7 +157,11 @@ type globals struct {
 	endpointSet bool
 	// gateway is the gateway address. Empty means use the address the
 	// platform names.
-	gateway string
+	gateway    string
+	gatewaySet bool
+	// config is the YAML configuration file of `tnt server`.
+	config    string
+	configSet bool
 	// name is the public name `tnt box publish` asks for. Empty means
 	// the platform picks one.
 	name    string
@@ -330,6 +334,14 @@ func parseGlobals(args []string, env *Env) (*globals, error) {
 				return nil, err
 			}
 			g.gateway = v
+			g.gatewaySet = true
+		case "--config":
+			v, err := needValue()
+			if err != nil {
+				return nil, err
+			}
+			g.config = v
+			g.configSet = true
 		case "--name":
 			v, err := needValue()
 			if err != nil {
@@ -726,6 +738,7 @@ func foreignFlag(g *globals, group string, rest []string) (string, string) {
 		owners  []string
 		allowed bool
 	}{
+		{g.configSet, "--config", []string{"tnt server"}, group == "server"},
 		{g.stdioSet, "--stdio", []string{"tnt box ssh"}, ssh},
 		{g.printConfig, "--print-config", []string{"tnt box ssh"}, ssh},
 		{g.forwardSet, "--forward", []string{"tnt box ssh"}, ssh},
@@ -766,27 +779,28 @@ func rejectUnknown(unknown []string) error {
 	return fmt.Errorf("unknown flag %s", name)
 }
 
-// rejectServerFlags reports a flag that belongs to `tnt server` or
-// `tnt gateway` used with another command.
+// rejectServerFlags reports a server flag used with a command that is not
+// `tnt gateway` or a server service.
 //
 // The flags are global so they can be written before or after the command,
-// but they only mean something for the two server groups — silently
-// ignoring them would be a trap.
+// but they only mean something for those commands — silently ignoring
+// them would be a trap. `tnt server` itself takes only --config; its
+// options live in the YAML file.
 func rejectServerFlags(g *globals) error {
 	if g.addrSet {
-		return fmt.Errorf("--addr belongs to `tnt server` and `tnt gateway`")
+		return fmt.Errorf("--addr belongs to `tnt gateway`")
 	}
 	if g.stateSet {
-		return fmt.Errorf("--state belongs to `tnt server` and `tnt gateway`")
+		return fmt.Errorf("--state belongs to `tnt gateway`")
 	}
 	if g.quietSet {
-		return fmt.Errorf("--quiet belongs to `tnt server` and `tnt gateway`")
+		return fmt.Errorf("--quiet belongs to `tnt gateway`")
 	}
 	if g.publicTimeoutSet {
 		return fmt.Errorf("--public-timeout belongs to `tnt gateway`")
 	}
 	if g.blockRepositorySet {
-		return fmt.Errorf("--block-repository belongs to `tnt server`")
+		return fmt.Errorf("--block-repository moved to the tnt server configuration file")
 	}
 	return nil
 }
