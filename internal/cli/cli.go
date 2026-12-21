@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -39,10 +40,31 @@ import (
 	"gitea.com/tnthub/tnt/internal/sandbox"
 )
 
-// Version is the tnt version, and the version the release workflow builds
-// into the binaries. Bump it with every tag: `go install …@v1.2.3` compiles
-// this file as it is at that tag, so the value here is what it reports.
-var Version = "0.2.0"
+// Version is the tnt version.
+//
+// A release sets it from the tag with -ldflags. A binary built with
+// `go install gitea.com/tnthub/tnt@vX.Y.Z` has no -ldflags, but Go stamps the
+// module version into the binary, so buildVersion reads it from there. A
+// local `go build` reports "dev".
+var Version = ""
+
+func init() {
+	if Version == "" {
+		Version = buildVersion()
+	}
+}
+
+func buildVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "dev"
+	}
+	v := info.Main.Version
+	if v == "" || v == "(devel)" {
+		return "dev"
+	}
+	return strings.TrimPrefix(v, "v")
+}
 
 // Exit codes.
 const (
