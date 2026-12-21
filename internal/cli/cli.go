@@ -42,7 +42,7 @@ import (
 // Version is the tnt version, and the version the release workflow builds
 // into the binaries. Bump it with every tag: `go install …@v1.2.3` compiles
 // this file as it is at that tag, so the value here is what it reports.
-var Version = "0.1.2"
+var Version = "0.2.0"
 
 // Exit codes.
 const (
