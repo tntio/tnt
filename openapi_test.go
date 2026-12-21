@@ -475,7 +475,16 @@ func TestOpenAPIMatchesTheServer(t *testing.T) {
 		{
 			method: "POST", path: "/boxes/{id}/start", want: 200,
 			run: func(t *testing.T, base string, project *testKey) (int, []byte) {
-				return request(t, http.MethodPost, base+"/boxes/"+boxID+"/start", project, nil)
+				// Stop is asynchronous: wait for the box to finish stopping
+				// before starting it, instead of racing the machine.
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					status, body := request(t, http.MethodPost, base+"/boxes/"+boxID+"/start", project, nil)
+					if status != http.StatusConflict || !strings.Contains(string(body), "box_stopping") || time.Now().After(deadline) {
+						return status, body
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
 			},
 		},
 

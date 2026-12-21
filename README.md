@@ -10,9 +10,10 @@ Module path: `gitea.com/tnthub/tnt` (the repository is at
 
 ## Install
 
-A tag is a release. Pushing `v0.2.0` (or any later `v*` tag) builds six
-binaries — Linux, macOS and Windows, on x86-64 and arm64 — and attaches them
-to the release at <https://gitea.com/tnthub/tnt/releases>:
+A tag is a release. Pushing any `v*` tag builds six binaries — Linux, macOS
+and Windows, on x86-64 and arm64 — and attaches them to the release at
+<https://gitea.com/tnthub/tnt/releases>. The version the binary reports comes
+from the tag, not from a constant in the source:
 
 ```bash
 go install gitea.com/tnthub/tnt@v0.2.0     # from source, any platform
