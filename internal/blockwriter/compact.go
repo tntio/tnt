@@ -115,6 +115,12 @@ func (w *Writer) compactPass(ctx context.Context, force bool) (CompactResult, er
 	if w.readOnly {
 		return CompactResult{}, nil
 	}
+	if w.isPublishDeferred() {
+		if force {
+			return CompactResult{}, fmt.Errorf("block %q has a resized filesystem waiting to grow; mount it writable before compacting", w.block.Name)
+		}
+		return CompactResult{}, nil
+	}
 	// Staged objects are scoped to the writer's ticket: a commit verifies
 	// and deletes every staged object for that ticket. Compaction and a
 	// checkpoint therefore must not stage or commit at the same time.

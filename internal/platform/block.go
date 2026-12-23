@@ -2,8 +2,6 @@ package platform
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,7 +10,6 @@ import (
 	"time"
 
 	"gitea.com/tnthub/tnt/internal/api"
-	"gitea.com/tnthub/tnt/internal/blockmanifest"
 	"gitea.com/tnthub/tnt/internal/blockstore"
 	"gitea.com/tnthub/tnt/internal/node"
 	"gitea.com/tnthub/tnt/internal/store"
@@ -581,18 +578,10 @@ func (s *Server) patchBlock(w http.ResponseWriter, r *http.Request, id string) {
 	writeJSON(w, http.StatusOK, s.blockView(project, b))
 }
 
-func resizeManifestKey() (string, error) {
-	buf := make([]byte, 16)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return "blocks/resize/" + hex.EncodeToString(buf) + ".manifest", nil
-}
-
-// resizeBlock grows a detached block. When the block has a published head,
-// a new manifest with the larger size is written first and the block's head
-// is switched atomically; the packs are untouched because growth only adds
-// implicit zero ranges. Shrinking is refused.
+// resizeBlock grows a detached block. Only the block's virtual size
+// changes: the published head keeps its manifest and packs, and the
+// filesystem inside the block is grown to fill the new size the next time
+// the block is mounted writable or its box starts. Shrinking is refused.
 func (s *Server) resizeBlock(w http.ResponseWriter, r *http.Request, id string) {
 	project, ok := s.requireProject(w, r)
 	if !ok {
@@ -614,83 +603,8 @@ func (s *Server) resizeBlock(w http.ResponseWriter, r *http.Request, id string) 
 		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
 		return
 	}
-	b, err := s.blocks.Get(r.Context(), id)
+	updated, err := s.blocks.Resize(r.Context(), project.ID, id, size)
 	if err != nil {
-		writeFault(r, w, err)
-		return
-	}
-	if b.ProjectID != project.ID {
-		if b.Public {
-			writeError(r, w, http.StatusForbidden, api.CodeBlockPublic,
-				fmt.Sprintf("public block %q can only be forked", b.Name))
-		} else {
-			writeError(r, w, http.StatusNotFound, api.CodeBlockNotFound, fmt.Sprintf("block %q does not exist", id))
-		}
-		return
-	}
-	if b.State == api.BlockStateAttached || b.WriterID != "" {
-		writeError(r, w, http.StatusConflict, api.CodeBlockConflict, fmt.Sprintf("block %q is attached", b.Name))
-		return
-	}
-	if size < b.SizeBytes {
-		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest,
-			fmt.Sprintf("block %q cannot shrink from %s to %s; blocks can only grow",
-				b.Name, api.FormatBlockSize(b.SizeBytes), api.FormatBlockSize(size)))
-		return
-	}
-	if size == b.SizeBytes {
-		writeJSON(w, http.StatusOK, s.blockView(project, b))
-		return
-	}
-	newHead := b.HeadManifestKey
-	if b.HeadManifestKey != "" {
-		if s.objects == nil {
-			writeError(r, w, http.StatusServiceUnavailable, api.CodeBlockRepository,
-				"the block repository is not configured")
-			return
-		}
-		raw, err := s.objects.Get(r.Context(), b.HeadManifestKey)
-		if err != nil {
-			writeError(r, w, http.StatusBadGateway, "object_store_error",
-				fmt.Sprintf("could not read the manifest of block %q: %v", b.Name, err))
-			return
-		}
-		m, err := blockmanifest.Decode(raw)
-		if err != nil {
-			writeError(r, w, http.StatusConflict, "block_integrity",
-				fmt.Sprintf("block %q is not resizable: %v", b.Name, err))
-			return
-		}
-		if m.FS != b.FS {
-			writeError(r, w, http.StatusConflict, "block_integrity",
-				fmt.Sprintf("block %q is not resizable: the manifest filesystem %q does not match %q", b.Name, m.FS, b.FS))
-			return
-		}
-		m.Size = size
-		encoded, err := blockmanifest.Encode(m)
-		if err != nil {
-			writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
-			return
-		}
-		key, err := resizeManifestKey()
-		if err != nil {
-			writeError(r, w, http.StatusInternalServerError, "internal_error", err.Error())
-			return
-		}
-		if err := s.objects.Put(r.Context(), key, encoded); err != nil {
-			writeError(r, w, http.StatusBadGateway, "object_store_error",
-				fmt.Sprintf("could not write the resized manifest of block %q: %v", b.Name, err))
-			return
-		}
-		newHead = key
-	}
-	updated, err := s.blocks.Resize(r.Context(), project.ID, id, size, b.HeadManifestKey, newHead)
-	if err != nil {
-		if newHead != b.HeadManifestKey && s.objects != nil {
-			cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			_ = s.objects.Delete(cleanupCtx, newHead)
-			cancel()
-		}
 		writeFault(r, w, err)
 		return
 	}

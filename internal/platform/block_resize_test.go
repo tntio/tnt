@@ -71,7 +71,7 @@ func TestResizeBlockWithoutPublishedHead(t *testing.T) {
 	}
 }
 
-func TestResizeBlockRewritesPublishedManifest(t *testing.T) {
+func TestResizeBlockKeepsPublishedManifest(t *testing.T) {
 	srv, _ := newTestServer(t)
 	project := newProject(t, srv)
 	objects := newBlockTestStore()
@@ -98,23 +98,30 @@ func TestResizeBlockRewritesPublishedManifest(t *testing.T) {
 		t.Fatalf("resize answer size = %q, want 2M", got)
 	}
 
+	// Only the virtual size moved: the head keeps its manifest, and the
+	// filesystem inside grows on the next writable mount.
 	code, inspectOut := do(t, srv, http.MethodGet, "/api/v1/blocks/"+id+"/inspect", project, "")
 	if code != http.StatusOK {
 		t.Fatalf("inspect resized block: status %d body %v", code, inspectOut)
 	}
-	newHead, _ := inspectOut["head"].(string)
-	if newHead == "" || newHead == manifestKey {
-		t.Fatalf("resized head = %q, want a new manifest key different from %q", newHead, manifestKey)
+	if head, _ := inspectOut["head"].(string); head != manifestKey {
+		t.Fatalf("resized head = %q, want the published head %q", head, manifestKey)
+	}
+	block, _ := inspectOut["block"].(map[string]any)
+	if size, _ := block["size"].(string); size != "2M" {
+		t.Fatalf("inspected block size = %q, want 2M", size)
 	}
 	manifest, _ := inspectOut["manifest"].(map[string]any)
-	if size, _ := manifest["size"].(float64); int64(size) != 2<<20 {
-		t.Fatalf("resized manifest size = %v, want %d", manifest["size"], int64(2<<20))
+	if size, _ := manifest["size"].(float64); int64(size) != 1<<20 {
+		t.Fatalf("head manifest size = %v, want %d", manifest["size"], int64(1<<20))
 	}
-	if _, ok := objects.data[newHead]; !ok {
-		t.Fatalf("new head manifest %q was not written to the object store", newHead)
+	if len(objects.data) != 2 {
+		t.Fatalf("object store holds %d objects, want the pack and the head manifest only: %v", len(objects.data), objects.data)
 	}
-	if _, ok := objects.data[manifestKey]; !ok {
-		t.Fatalf("old head manifest %q was deleted while a reader pins it", manifestKey)
+	for key := range objects.data {
+		if strings.HasPrefix(key, "blocks/resize/") {
+			t.Fatalf("resize wrote a new manifest %q", key)
+		}
 	}
 
 	// The old reader pin still points at the old manifest and old size.
@@ -134,12 +141,12 @@ func TestResizeBlockRewritesPublishedManifest(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("snapshot resized block: status %d body %v", code, snapOut)
 	}
-	if got, _ := snapOut["head"].(string); got != newHead {
-		t.Fatalf("snapshot head = %q, want %q", got, newHead)
+	if got, _ := snapOut["head"].(string); got != manifestKey {
+		t.Fatalf("snapshot head = %q, want %q", got, manifestKey)
 	}
 	snapManifest, _ := snapOut["manifest"].(map[string]any)
-	if size, _ := snapManifest["size"].(float64); int64(size) != 2<<20 {
-		t.Fatalf("snapshot manifest size = %v, want %d", snapManifest["size"], int64(2<<20))
+	if size, _ := snapManifest["size"].(float64); int64(size) != 1<<20 {
+		t.Fatalf("snapshot manifest size = %v, want %d", snapManifest["size"], int64(1<<20))
 	}
 	objectsData, _ := objects.data[packKey]
 	if len(objectsData) == 0 {
@@ -191,16 +198,28 @@ func TestResizeBlockRejectsAttachedShrinkAndForeignBlocks(t *testing.T) {
 	}
 }
 
-func TestResizeBlockRequiresRepositoryForPublishedHead(t *testing.T) {
+func TestResizeBlockNeedsNoRepository(t *testing.T) {
 	srv, _ := newTestServer(t)
 	project := newProject(t, srv)
 	p := loadTestProject(t, srv.store.DSN(), project)
-	id, _, _ := seedCommittedTestBlock(t, srv, p.id, "data", nil)
+	id, _, manifestKey := seedCommittedTestBlock(t, srv, p.id, "data", nil)
 	releaseSeedBlock(t, srv, id)
 
+	// Resizing touches no object: a block with a published head grows
+	// without a repository, and its head stays as it was.
 	code, out := do(t, srv, http.MethodPost, "/api/v1/blocks/"+id+"/resize", project,
 		jsonBody(t, api.BlockResizeRequest{Size: "2M"}))
-	if code != http.StatusServiceUnavailable || errorCode(out) != api.CodeBlockRepository {
-		t.Fatalf("resize without repository: status %d body %v, want 503 block_repository", code, out)
+	if code != http.StatusOK {
+		t.Fatalf("resize without repository: status %d body %v, want 200", code, out)
+	}
+	if got, _ := out["size"].(string); got != "2M" {
+		t.Fatalf("resized size = %q, want 2M", got)
+	}
+	b, err := srv.blocks.Get(context.Background(), id)
+	if err != nil {
+		t.Fatalf("get block: %v", err)
+	}
+	if b.SizeBytes != 2<<20 || b.HeadManifestKey != manifestKey {
+		t.Fatalf("resized block = %+v, want size 2M and head %q", b, manifestKey)
 	}
 }

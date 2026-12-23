@@ -686,8 +686,11 @@ paths:
       description: |
         Grows a block's virtual size. The block must be detached: mounted
         blocks, running boxes' root blocks and blocks with a writer lease are
-        refused. Shrinking is not supported. The filesystem is grown to fill
-        the new size the next time the block is mounted or its box starts.
+        refused. Shrinking is not supported. Only the size changes: the
+        published head keeps its manifest, and the filesystem is grown to
+        fill the new size the next time the block is mounted writable or its
+        box starts. Until then the head manifest still describes the old
+        size, and writers that do not grow the filesystem refuse to publish.
       parameters:
         - $ref: "#/components/parameters/BlockID"
       requestBody:
@@ -718,12 +721,6 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: The block is attached or changed while it was being resized.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "503":
-          description: No block repository is configured.
           content:
             application/json:
               schema:

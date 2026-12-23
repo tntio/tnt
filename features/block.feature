@@ -49,9 +49,10 @@
 # 块里的文件系统就是沙箱的根目录，根的内容来自 rootfs 公开块（或者别的块）。
 #
 # resize 把空闲（detached）的块调大；挂着的块、运行中沙箱的根块不能调。
-# 只支持变大，不支持缩小。已发布版本会换成一个新大小的 manifest（数据 pack
-# 不动，新增的空间读作零）；块里的文件系统在下次挂载或者沙箱下次启动时扩展
-# 到新的大小。
+# 只支持变大，不支持缩小。只改虚拟大小：已发布版本的 manifest 和数据 pack 都
+# 不动（新增的空间读作零），块里的文件系统在下次可写挂载或者沙箱下次启动时
+# 扩展到新的大小，并由那次挂载发布带新大小的 manifest；在那之前不增长的写者
+# （只读挂载、import、compact）拒绝发布。
 #
 # 写进去的东西什么时候算数：
 #
@@ -913,6 +914,26 @@
     那么 退出码应该是 0
     并且 输出应该包含 (2M virtual,
     并且 文件 "<dir>/exported.raw" 的大小应该是 2097152 字节
+
+  场景: 调整后还没增长的块拒绝 compact 和 import
+    假如 我有一个 project
+    并且 我有一个大小为 1M 的 ext4 镜像 "<dir>/source.raw"，写着 "first image"
+    并且 我执行 "tnt block create data --size 1M"
+    并且 我执行 "tnt block import data <dir>/source.raw"
+    并且 我执行 "tnt block resize data --size 2M"
+    当 我清空输出
+    并且 我执行 "tnt block compact data"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 waiting to grow
+    当 我清空输出
+    并且 我有一个大小为 2M 的 ext4 镜像 "<dir>/bigger.raw"，写着 "second image"
+    并且 我执行 "tnt block import data <dir>/bigger.raw --force"
+    那么 退出码应该是 1
+    并且 错误输出应该包含 waiting to grow
+    当 我清空输出
+    并且 我执行 "tnt block export data <dir>/exported.raw"
+    那么 退出码应该是 0
+    并且 输出应该包含 (2M virtual,
 
   场景: 导出不会覆盖已有文件除非强制
     假如 我有一个 project

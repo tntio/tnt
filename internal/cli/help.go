@@ -342,8 +342,11 @@ Resize grows the block's virtual size. The block must be detached: it
 cannot be mounted, used by a running box or held by another writer.
 Shrinking is not supported.
 
-The filesystem inside the block is grown to fill the new size the next
-time the block is mounted or its box starts.
+Only the size changes: the published head keeps its manifest. The
+filesystem inside the block is grown to fill the new size the next time
+the block is mounted writable or its box starts, and that mount publishes
+the manifest with the new size. Until then a writer that does not grow
+the filesystem refuses to publish, so nothing claims the new size early.
 
 Flags:
   --size <size>   New size with a K/M/G/T suffix (at most 16T)`)

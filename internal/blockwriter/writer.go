@@ -218,6 +218,10 @@ type Writer struct {
 	closing     bool
 	closingCh   chan struct{}
 	closingOnce sync.Once
+	// publishDeferred pauses object-store checkpoints while a mount grows a
+	// resized filesystem, so no manifest claims the new size before the grow
+	// has succeeded.
+	publishDeferred bool
 
 	// writeMu serializes writes and layer rotations, so a page is never split
 	// across a cut. Network I/O never holds writeMu or mu.
@@ -450,6 +454,9 @@ func (w *Writer) applyOpen(open *api.BlockOpen) {
 	w.manifest = open.Manifest
 	w.objectURLs = urls
 	w.objectSize = sizes
+	if w.manifest != nil && w.manifest.Size < w.size {
+		w.publishDeferred = true
+	}
 }
 
 func (w *Writer) setFailedLocked(err error) {
@@ -579,6 +586,7 @@ func (w *Writer) StartMaintenance(ctx context.Context) {
 			age := time.Since(w.lastPublish)
 			activeBytes := int64(w.active.pages()) * pageSize
 			closing := w.closing
+			deferred := w.publishDeferred
 			w.mu.Unlock()
 			// While closing, leave the checkpoint to Final. Only publish if
 			// the unpublished layer reaches the soft limit, so shutdown writes
@@ -587,14 +595,14 @@ func (w *Writer) StartMaintenance(ctx context.Context) {
 			if !closing {
 				due = due || age >= checkpointAge || activeBytes >= checkpointDirty
 			}
-			if dirty && due {
+			if dirty && due && !deferred {
 				if err := w.Publish(ctx); err != nil && ctx.Err() == nil {
 					if !errors.Is(err, ErrLeaseLost) {
 						fmt.Fprintf(os.Stderr, "tnt block: background checkpoint failed: %v\n", err)
 					}
 				}
 			}
-			if !closing && ctx.Err() == nil {
+			if !closing && !deferred && ctx.Err() == nil {
 				if err := w.maybeCompact(ctx); err != nil && ctx.Err() == nil {
 					if !errors.Is(err, ErrLeaseLost) {
 						fmt.Fprintf(os.Stderr, "tnt block: background compaction failed: %v\n", err)
@@ -693,6 +701,36 @@ func (w *Writer) Empty() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.manifest == nil
+}
+
+// NeedsGrow says whether the block is larger than its published filesystem
+// size, so the next writable mount must grow the filesystem and publish a
+// new manifest.
+func (w *Writer) NeedsGrow() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.manifest != nil && w.manifest.Size < w.size
+}
+
+// DeferPublish pauses object-store checkpoints until AllowPublish.
+func (w *Writer) DeferPublish() {
+	w.mu.Lock()
+	w.publishDeferred = true
+	w.mu.Unlock()
+}
+
+// AllowPublish resumes object-store checkpoints after DeferPublish.
+func (w *Writer) AllowPublish() {
+	w.mu.Lock()
+	w.publishDeferred = false
+	w.mu.Unlock()
+	w.signalWake()
+}
+
+func (w *Writer) isPublishDeferred() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.publishDeferred
 }
 
 // LocalFiles lists the writer's local write-layer files, so that a forced
@@ -1314,7 +1352,7 @@ func (w *Writer) Flush(ctx context.Context) error {
 	if w.readOnly {
 		return nil
 	}
-	if !w.isClosing() {
+	if !w.isClosing() && !w.isPublishDeferred() {
 		return w.Publish(ctx)
 	}
 	return w.syncLocal()
@@ -1348,6 +1386,17 @@ func (w *Writer) syncLocal() error {
 // and the commit run without holding the read/write locks, so NBD reads and
 // new writes continue while a checkpoint is in flight.
 func (w *Writer) Publish(ctx context.Context) error {
+	return w.publish(ctx, false)
+}
+
+// PublishSize publishes the active writes and makes sure the new head
+// manifest records the writer's current block size, even when there are no
+// dirty pages to upload.
+func (w *Writer) PublishSize(ctx context.Context) error {
+	return w.publish(ctx, true)
+}
+
+func (w *Writer) publish(ctx context.Context, forceSize bool) error {
 	if w.readOnly {
 		if w.localWrites {
 			return nil
@@ -1356,7 +1405,7 @@ func (w *Writer) Publish(ctx context.Context) error {
 	}
 	w.pubMu.Lock()
 	defer w.pubMu.Unlock()
-	return w.publishLocked(ctx)
+	return w.publishLocked(ctx, forceSize)
 }
 
 type pageGroup struct {
@@ -1365,7 +1414,7 @@ type pageGroup struct {
 	zero      bool
 }
 
-func (w *Writer) publishLocked(ctx context.Context) error {
+func (w *Writer) publishLocked(ctx context.Context, forceSize bool) error {
 	w.writeMu.Lock()
 	w.mu.Lock()
 	if w.failed != nil {
@@ -1374,11 +1423,25 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 		w.writeMu.Unlock()
 		return err
 	}
-	if w.active == nil || w.active.pages() == 0 {
+	if w.publishDeferred {
+		w.mu.Unlock()
+		w.writeMu.Unlock()
+		return fmt.Errorf("block %q has a resized filesystem waiting to grow; mount it writable before publishing", w.block.Name)
+	}
+	if w.active == nil {
 		w.lastPublish = time.Now()
 		w.mu.Unlock()
 		w.writeMu.Unlock()
 		return nil
+	}
+	if w.active.pages() == 0 {
+		noSizeUpdate := !forceSize || w.manifest == nil || w.manifest.Size >= w.size
+		if noSizeUpdate {
+			w.lastPublish = time.Now()
+			w.mu.Unlock()
+			w.writeMu.Unlock()
+			return nil
+		}
 	}
 	frozen := w.active
 	next, err := newWriteLayer(w.size, w.layerDir)
@@ -1843,7 +1906,7 @@ func (w *Writer) Final(ctx context.Context) error {
 	}
 	w.stopBackground()
 	w.pubMu.Lock()
-	err := w.publishLocked(ctx)
+	err := w.publishLocked(ctx, false)
 	w.pubMu.Unlock()
 	if err != nil {
 		_ = w.client.FailBlock(context.Background(), w.block.ID, w.writer, w.ticket, w.epoch, "final checkpoint failed: "+err.Error())
