@@ -990,9 +990,9 @@ func (s *Server) createBox(w http.ResponseWriter, r *http.Request) {
 			// The machine that should have started it was not there.
 			// The box is not asleep — nobody has put it to sleep — but
 			// it is not up either, and the history says why.
-			if err := s.store.RecordEvent(box.ID, api.BoxStateError,
+			if err := s.store.SetBoxState(box.ID, api.BoxStateError,
 				"the box could not be started: "+err.Error()); err != nil {
-				s.hub.logf("could not record the event of the box %s: %v", box.ID, err)
+				s.hub.logf("could not record the state of the box %s: %v", box.ID, err)
 			}
 		}
 	}
@@ -1087,18 +1087,15 @@ func (s *Server) startBox(w http.ResponseWriter, r *http.Request, id string) {
 
 	// A box that is already up stays up: starting it again would boot
 	// it a second time for nothing. A start that is already under way
-	// is the same answer.
-	if box.State == api.BoxStateRunning && box.Node != "" {
-		writeJSON(w, http.StatusOK, s.boxView(project, box))
+	// is the same answer. The transition is atomic, so two starts that
+	// arrive together only one of them reaches the machine.
+	box, started, err := s.store.BeginBoxStart(box.ID, "the box was started by hand")
+	if err != nil {
+		writeFault(r, w, err)
 		return
 	}
-	if box.State == api.BoxStateStarting {
+	if !started {
 		writeJSON(w, http.StatusOK, s.boxView(project, box))
-		return
-	}
-	if box.State == api.BoxStateStopping {
-		writeFault(r, w, api.NewFault(409, api.CodeBoxStopping,
-			"the box %q is stopping — wait for it to stop before starting it", box.Name))
 		return
 	}
 
@@ -1107,6 +1104,12 @@ func (s *Server) startBox(w http.ResponseWriter, r *http.Request, id string) {
 	// it before lets it go.
 	placed, machine, left, err := s.store.PlaceBox(box.ID)
 	if err != nil {
+		if fault, ok := api.AsFault(err); !ok || fault.Code != api.CodeWaitingCapacity {
+			if stateErr := s.store.SetBoxState(box.ID, api.BoxStateError,
+				"the box could not be started: "+err.Error()); stateErr != nil {
+				s.hub.logf("could not record the state of the box %s: %v", box.ID, stateErr)
+			}
+		}
 		writeFault(r, w, err)
 		return
 	}
@@ -1132,13 +1135,6 @@ func (s *Server) startBox(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 
-	// Record the transition before telling the machine: a machine that
-	// answers almost immediately must not have its running report
-	// overwritten by the starting state afterwards.
-	if err := s.store.SetBoxState(placed.ID, api.BoxStateStarting,
-		"the box was started by hand"); err != nil {
-		s.hub.logf("could not record the state of the box %s: %v", placed.ID, err)
-	}
 	if err := s.hub.StartWithBlock(machine.ID, placed.ID, placed.Name, startBlock); err != nil {
 		s.hub.logf("could not start the box %s: %v", placed.ID, err)
 		if err := s.store.SetBoxState(placed.ID, api.BoxStateError,

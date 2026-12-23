@@ -174,9 +174,9 @@ func TestPublish_NoMachineMeansWaitingAtOnce(t *testing.T) {
 	if !ok {
 		t.Fatal("the box is gone")
 	}
-	if placed.State != api.BoxStateRunning || placed.Node == "" {
+	if placed.State != api.BoxStateStarting || placed.Node == "" {
 		t.Errorf("the box is %q on %q, want %q on the machine that came back",
-			placed.State, placed.Node, api.BoxStateRunning)
+			placed.State, placed.Node, api.BoxStateStarting)
 	}
 }
 

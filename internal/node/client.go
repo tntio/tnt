@@ -104,6 +104,12 @@ type Client struct {
 	blockHandles map[string]BlockHandle
 	closing      bool
 
+	// startMu guards starts, the boots that are in flight. A box is
+	// mounted and booted once even when a start and a publish arrive
+	// together: the second caller joins the first, or stays quiet.
+	startMu sync.Mutex
+	starts  map[string]*startCall
+
 	// Fleet and Host say which fleet this machine serves.
 	Fleet string
 	Host  string
@@ -154,6 +160,13 @@ type Client struct {
 	// machine is told what to do, not when. The machine keeps the number
 	// so it can say what the fleet's rule is.
 	idle time.Duration
+}
+
+// startCall is one box boot in flight.
+type startCall struct {
+	done   chan struct{}
+	rootfs string
+	err    error
 }
 
 // runningEvery is how often the machine says what it has running.
@@ -338,6 +351,83 @@ func (c *Client) session(ctx context.Context) error {
 	}
 }
 
+// beginStart claims the right to boot a box.
+//
+// It returns the boot already in flight when there is one, and false:
+// the caller is not the one that boots the box. A caller that gets true
+// owns the boot and must finish it with finishStart.
+func (c *Client) beginStart(boxID string) (*startCall, bool) {
+	c.startMu.Lock()
+	defer c.startMu.Unlock()
+	if c.starts == nil {
+		c.starts = map[string]*startCall{}
+	}
+	if call, ok := c.starts[boxID]; ok {
+		return call, false
+	}
+	call := &startCall{done: make(chan struct{})}
+	c.starts[boxID] = call
+	return call, true
+}
+
+// finishStart publishes the outcome of a boot to every caller waiting on
+// it and lets the next boot begin.
+func (c *Client) finishStart(boxID string, call *startCall, rootfs string, err error) {
+	c.startMu.Lock()
+	call.rootfs, call.err = rootfs, err
+	if c.starts[boxID] == call {
+		delete(c.starts, boxID)
+	}
+	close(call.done)
+	c.startMu.Unlock()
+}
+
+// bootBox mounts the root block of a box and starts it, once.
+//
+// The caller owns the boot (beginStart returned true). Other callers that
+// arrive meanwhile join the same startCall instead of mounting and
+// booting the box a second time.
+func (c *Client) bootBox(ctx context.Context, msg Message, call *startCall) (string, error) {
+	rootfs, err := c.mountBlock(ctx, msg)
+	if err != nil {
+		c.finishStart(msg.BoxID, call, "", err)
+		return "", err
+	}
+	if err := c.startSandbox(ctx, msg.BoxID, rootfs); err != nil {
+		if rootfs != "" {
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Minute)
+			_ = c.closeBlock(closeCtx, msg.BoxID)
+			closeCancel()
+			rootfs = ""
+		}
+		c.finishStart(msg.BoxID, call, "", err)
+		return "", err
+	}
+	c.finishStart(msg.BoxID, call, rootfs, nil)
+	return rootfs, nil
+}
+
+// waitStart waits for a boot another caller owns to finish.
+func waitStart(ctx context.Context, call *startCall) (string, error) {
+	select {
+	case <-call.done:
+		return call.rootfs, call.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// ensureRunning boots a box unless it is already being booted: when it
+// is, the caller waits for that boot and then goes on with what it
+// wanted (publishing a port or a shell).
+func (c *Client) ensureRunning(ctx context.Context, msg Message) (string, error) {
+	call, owner := c.beginStart(msg.BoxID)
+	if !owner {
+		return waitStart(ctx, call)
+	}
+	return c.bootBox(ctx, msg, call)
+}
+
 // start boots a box.
 //
 // The platform says a box is made: the box is not asleep, it is a
@@ -355,24 +445,20 @@ func (c *Client) start(conn *websocket.Conn, msg Message) {
 		return
 	}
 
+	// A box that is already being booted is not booted again. The boot
+	// in flight reports the state when it is done, so a repeat start is
+	// answered by staying quiet.
+	call, owner := c.beginStart(msg.BoxID)
+	if !owner {
+		return
+	}
+
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 		defer cancel()
 
-		rootfs, err := c.mountBlock(ctx, msg)
-		if err != nil {
+		if _, err := c.bootBox(ctx, msg, call); err != nil {
 			c.logf("could not start the box %s: %v", msg.Box, err)
-			c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
-			return
-		}
-
-		if err := c.startSandbox(ctx, msg.BoxID, rootfs); err != nil {
-			c.logf("could not start the box %s: %v", msg.Box, err)
-			if rootfs != "" {
-				closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Minute)
-				_ = c.closeBlock(closeCtx, msg.BoxID)
-				closeCancel()
-			}
 			c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
 			return
 		}
@@ -572,19 +658,11 @@ func (c *Client) assign(ctx context.Context, conn *websocket.Conn, msg Message) 
 	// to do, not when.
 	//
 	// The box is started first: a published port is a port of a box that
-	// is running.
-	rootfs, err := c.mountBlock(ctx, msg)
+	// is running. A box that is already being booted is joined, not
+	// booted again.
+	_, err := c.ensureRunning(ctx, msg)
 	if err != nil {
 		c.logf("could not run the box %s: %v", msg.Box, err)
-		c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
-		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
-		return
-	}
-	if err := c.startSandbox(ctx, msg.BoxID, rootfs); err != nil {
-		c.logf("could not run the box %s: %v", msg.Box, err)
-		if rootfs != "" {
-			_ = c.closeBlock(context.Background(), msg.BoxID)
-		}
 		// The box could not be started. The platform is told, so the
 		// box's state says what happened and not only that it is not
 		// running.
@@ -640,18 +718,9 @@ func (c *Client) assignShell(ctx context.Context, conn *websocket.Conn, msg Mess
 		return
 	}
 
-	rootfs, err := c.mountBlock(ctx, msg)
+	_, err := c.ensureRunning(ctx, msg)
 	if err != nil {
 		c.logf("could not run the box %s: %v", msg.Box, err)
-		c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
-		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
-		return
-	}
-	if err := c.startSandbox(ctx, msg.BoxID, rootfs); err != nil {
-		c.logf("could not run the box %s: %v", msg.Box, err)
-		if rootfs != "" {
-			_ = c.closeBlock(context.Background(), msg.BoxID)
-		}
 		c.ReportState(msg.BoxID, api.BoxStateError, err.Error())
 		c.reply(conn, Message{Type: TypePublished, ID: msg.ID, Error: err.Error()})
 		return

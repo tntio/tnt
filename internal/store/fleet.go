@@ -903,6 +903,51 @@ func placeBoxQ(ctx context.Context, q queryer, fleet Fleet) (Node, bool, error) 
 	return Node{}, false, nil
 }
 
+// BeginBoxStart moves a box into the starting state, and says whether
+// this caller is the one that starts it.
+//
+// The transition is atomic: a box that is already starting, or already
+// running on a machine, is not started a second time. The caller that
+// gets false is told what the box is doing and tells its client the same
+// answer; it does not send another start to the machine.
+func (s *Store) BeginBoxStart(boxID, message string) (Box, bool, error) {
+	if s.db == nil {
+		return Box{}, false, errNoDatabase
+	}
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Box{}, false, fmt.Errorf("start the write: %w", err)
+	}
+	defer tx.Rollback()
+
+	box, found, err := getBoxForUpdateQ(ctx, tx, boxID)
+	if err != nil {
+		return Box{}, false, err
+	}
+	if !found {
+		return Box{}, false, api.NewFault(404, api.CodeBoxNotFound, "box %q does not exist", boxID)
+	}
+	if box.State == api.BoxStateStopping {
+		return Box{}, false, api.NewFault(409, api.CodeBoxStopping,
+			"the box %q is stopping — wait for it to stop before starting it", box.Name)
+	}
+	if box.State == api.BoxStateStarting {
+		return box, false, nil
+	}
+	if box.State == api.BoxStateRunning && box.Node != "" {
+		return box, false, nil
+	}
+	if err := setBoxStateTx(ctx, tx, boxID, api.BoxStateStarting, message); err != nil {
+		return Box{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Box{}, false, fmt.Errorf("start the box %s: %w", boxID, err)
+	}
+	box.State = api.BoxStateStarting
+	return box, true, nil
+}
+
 // PlaceBox puts a box on a machine of its fleet.
 func (s *Store) PlaceBox(boxID string) (Box, Node, string, error) {
 	if s.db == nil {
@@ -986,7 +1031,11 @@ func (s *Store) PlaceBox(boxID string) (Box, Node, string, error) {
 	}
 	if previous != node.ID {
 		box.Node = node.ID
-		box.State = api.BoxStateRunning
+		// A box that moved is about to be started on its new machine;
+		// a box already starting stays starting.
+		if box.State != api.BoxStateStarting {
+			box.State = api.BoxStateStarting
+		}
 		message := fmt.Sprintf("the box moved to the machine %s", node.Host)
 		if previous == "" {
 			message = fmt.Sprintf("the box is on the machine %s now", node.Host)
@@ -1047,7 +1096,7 @@ func (s *Store) PromoteWaitingBox(boxID string) (Box, Node, bool, error) {
 		message = fmt.Sprintf("the box moved to the machine %s", node.Host)
 	}
 	box.Node = node.ID
-	box.State = api.BoxStateRunning
+	box.State = api.BoxStateStarting
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE boxes SET state = ?, node_id = ? WHERE id = ?`,
 		box.State, box.Node, box.ID); err != nil {
