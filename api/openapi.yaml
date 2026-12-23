@@ -2759,9 +2759,18 @@ components:
         size:
           type: integer
 
+    BlockIntegrity:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        problem:
+          type: string
+
     BlockInspect:
       type: object
-      required: [block, packs, zero_extents, staged, readers]
+      required: [block, packs, zero_extents, integrity, staged, readers]
       properties:
         block:
           $ref: "#/components/schemas/Block"
@@ -2777,6 +2786,8 @@ components:
             $ref: "#/components/schemas/BlockPackInfo"
         zero_extents:
           type: integer
+        integrity:
+          $ref: "#/components/schemas/BlockIntegrity"
         writer:
           type: string
         ticket:

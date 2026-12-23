@@ -218,6 +218,15 @@ type BlockStagedInfo struct {
 	Size int64  `json:"size"`
 }
 
+// BlockIntegrity says whether a block's published head is complete: the
+// head manifest and every pack it refers to are in the object store, and
+// their sizes are what the manifest says. A block with no published head
+// has nothing to read and is complete.
+type BlockIntegrity struct {
+	OK      bool   `json:"ok"`
+	Problem string `json:"problem,omitempty"`
+}
+
 // BlockInspect is the read-only metadata view of one block.
 type BlockInspect struct {
 	Block          Block             `json:"block"`
@@ -226,6 +235,7 @@ type BlockInspect struct {
 	Manifest       *BlockManifest    `json:"manifest,omitempty"`
 	Packs          []BlockPackInfo   `json:"packs"`
 	ZeroExtents    int               `json:"zero_extents"`
+	Integrity      BlockIntegrity    `json:"integrity"`
 	Writer         string            `json:"writer,omitempty"`
 	Ticket         string            `json:"ticket,omitempty"`
 	LeaseExpiresAt string            `json:"lease_expires_at,omitempty"`
