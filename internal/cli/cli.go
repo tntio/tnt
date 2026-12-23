@@ -731,6 +731,7 @@ func foreignFlag(g *globals, group string, rest []string) (string, string) {
 	blockRecover := group == "block" && sub == "recover"
 	blockExport := group == "block" && sub == "export"
 	blockImport := group == "block" && sub == "import"
+	blockUmount := group == "block" && (sub == "umount" || sub == "unmount")
 
 	for _, f := range []struct {
 		given   bool
@@ -754,7 +755,7 @@ func foreignFlag(g *globals, group string, rest []string) (string, string) {
 		{g.fromSet, "--from", []string{"tnt block fork", "tnt box create"}, blockFork || boxCreate},
 		{g.blockSet, "--block", []string{"tnt box create"}, boxCreate},
 		{g.readOnlySet, "--read-only", []string{"tnt block mount"}, blockMount},
-		{g.forceSet, "--force", []string{"tnt block recover", "tnt block export", "tnt block import"}, blockRecover || blockExport || blockImport},
+		{g.forceSet, "--force", []string{"tnt block recover", "tnt block export", "tnt block import", "tnt block umount"}, blockRecover || blockExport || blockImport || blockUmount},
 	} {
 		if f.given && !f.allowed {
 			quoted := make([]string, len(f.owners))

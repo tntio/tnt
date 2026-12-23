@@ -389,7 +389,21 @@ With --read-only the block is mounted read-only from its current published
 head. It does not claim the block, so it can also be mounted while another
 writer or box is using it, and unmounting leaves the block untouched.`)
 	case "block umount":
-		writeHelp(w, "tnt block umount", "Unmount a block mounted by tnt.", `  tnt block umount <mountpoint>`)
+		writeHelp(w, "tnt block umount", "Unmount a block mounted by tnt.", `  tnt block umount <mountpoint> [--force]
+
+The daemon unmounts the filesystem, publishes the final checkpoint and
+releases the block.
+
+Flags:
+  --force   Put this machine back the way it was before the mount when the
+            daemon cannot do it
+
+--force runs the normal unmount first and says nothing extra when it works.
+Only when the daemon is gone, stuck, or the mountpoint is still mounted does
+it stop the daemon, unmount the mountpoint, detach the NBD device and take
+away what the mount left behind, so that the block can be mounted again.
+Unpublished writes may be lost. The daemon's log and the shared block cache
+stay: neither keeps a block from being mounted.`)
 	case "block recover":
 		writeHelp(w, "tnt block recover", "Release a stale writer lease on a block.", `  tnt block recover <block> [--force]
 
@@ -640,6 +654,7 @@ Commands:
   tnt block mount <block> <mountpoint>      Mount a block on Linux (root)
   tnt block mount ... --read-only           Mount without the writer lease
   tnt block umount <mountpoint>             Unmount a block mounted by tnt
+  tnt block umount ... --force              Put the machine back when it cannot
   tnt block recover <block> [--force]       Release a stale writer lease
   tnt block export <block> <file> [--force] Export a raw image
   tnt block import <block> <file> [--force] Import a raw image into a block

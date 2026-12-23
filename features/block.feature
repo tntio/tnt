@@ -65,6 +65,14 @@
 # juicefs mount 一样），等挂载完成后返回；umount 让 daemon 卸载 + 最后一次
 # 发布 + 释放。
 #
+# umount --force 先走这条正常路径：正常时它和普通 umount 一模一样，不多
+# 说一句。只有 daemon 不在、卡住、或者挂载点还挂着的时候，它才自己把 daemon
+# 该做的事做一遍——停掉 daemon、卸载挂载点、断开 NBD 设备、删掉挂载留下的
+# 文件（socket、状态文件、写层临时文件），再让平台放开这个块。没发布的写入
+# 可能丢。普通 umount 不动的东西它也不动：挂载时建的目录、daemon 的日志、
+# 共享的块缓存、不是这个挂载的挂载和设备、不是这个挂载的写者租约。什么都
+# 不剩的时候它什么也不做。
+#
 # 导出和导入（不要求 Linux 或 root）：
 #
 #   export   把块当前已发布的版本写成一个 raw 稀疏镜像，文件大小严格等于块
@@ -824,6 +832,45 @@
     当 我执行 "tnt block umount <dir>/nobody"
     那么 退出码应该是 1
     并且 错误输出应该包含 no block is mounted at
+
+  @linux-root
+  场景: 正常挂载时 --force 和普通 umount 一样
+    假如 我有一个 project
+    并且 我执行 "tnt block create data --size 1G"
+    当 我执行 "tnt block mount data <dir>/mnt"
+    那么 输出应该包含 Mounted data at
+    当 我清空输出
+    并且 我执行 "tnt block umount <dir>/mnt --force"
+    那么 退出码应该是 0
+    并且 输出应该包含 Unmounted
+    并且 块 data 的状态应该是 detached
+
+  @linux-root
+  场景: 没挂块的目录 --force 什么都不用做
+    假如 我有一个 project
+    并且 我有 root
+    当 我执行 "tnt block umount <dir>/nobody --force"
+    那么 退出码应该是 0
+    并且 输出应该包含 Nothing mounted at
+
+  @linux-root
+  场景: daemon 被杀掉之后 --force 把机器和块都收干净
+    假如 我有一个 project
+    并且 我执行 "tnt block create data --size 1G"
+    当 我执行 "tnt block mount data <dir>/mnt"
+    那么 输出应该包含 Mounted data at
+    当 我杀掉 "<dir>/mnt" 的挂载 daemon
+    并且 我清空输出
+    并且 我执行 "tnt block umount <dir>/mnt --force"
+    那么 退出码应该是 0
+    并且 输出应该包含 Unmounted
+    并且 块 data 的状态应该是 detached
+    当 我清空输出
+    并且 我执行 "tnt block mount data <dir>/mnt"
+    那么 退出码应该是 0
+    并且 输出应该包含 Mounted data at
+    当 我执行 "tnt block umount <dir>/mnt"
+    那么 退出码应该是 0
 
   # ------------------------------------------------------- 导出和导入
 

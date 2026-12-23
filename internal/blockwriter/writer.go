@@ -140,8 +140,8 @@ type writeLayer struct {
 	zero  map[int64]bool // page reads as zero and is not uploaded
 }
 
-func newWriteLayer(size int64) (*writeLayer, error) {
-	f, err := os.CreateTemp("", "tnt-block-*")
+func newWriteLayer(size int64, dir string) (*writeLayer, error) {
+	f, err := os.CreateTemp(dir, "tnt-block-*")
 	if err != nil {
 		return nil, err
 	}
@@ -189,12 +189,17 @@ type Writer struct {
 	fs          string
 	readOnly    bool
 	localWrites bool
-	readerID    string
-	epoch       int64
-	writer      string
-	ticket      string
-	head        string
-	lease       api.BlockLease
+	// layerDir is where this writer's write layers live; empty means the
+	// temporary directory. A local mount gives each mount a directory of its
+	// own, so that a forced unmount can take away every layer the mount
+	// made, including ones rotated after the mount recorded its state.
+	layerDir string
+	readerID string
+	epoch    int64
+	writer   string
+	ticket   string
+	head     string
+	lease    api.BlockLease
 
 	mu         sync.Mutex
 	manifest   *api.BlockManifest
@@ -244,6 +249,16 @@ func randomID(prefix string, n int) (string, error) {
 
 // ForLocal claims the block as a local writer and opens its head.
 func ForLocal(ctx context.Context, client *api.Client, block api.Block) (*Writer, error) {
+	return forLocal(ctx, client, block, "")
+}
+
+// ForLocalDir is ForLocal with the write layers in a directory of the
+// caller's choosing, so that a mount can own everything its layers live in.
+func ForLocalDir(ctx context.Context, client *api.Client, block api.Block, layerDir string) (*Writer, error) {
+	return forLocal(ctx, client, block, layerDir)
+}
+
+func forLocal(ctx context.Context, client *api.Client, block api.Block, layerDir string) (*Writer, error) {
 	writerID, err := randomID("client_", 6)
 	if err != nil {
 		return nil, err
@@ -252,7 +267,7 @@ func ForLocal(ctx context.Context, client *api.Client, block api.Block) (*Writer
 	if err != nil {
 		return nil, err
 	}
-	w, err := newWriter(ctx, client, lease.Block, lease.Writer, lease.Ticket)
+	w, err := newWriter(ctx, client, lease.Block, lease.Writer, lease.Ticket, layerDir)
 	if err != nil {
 		_ = client.FailBlock(context.Background(), block.ID, lease.Writer, lease.Ticket, lease.Epoch, "could not open the block")
 		return nil, err
@@ -263,31 +278,37 @@ func ForLocal(ctx context.Context, client *api.Client, block api.Block) (*Writer
 // ForRead opens a block's published head for reading only. It does not claim
 // a writer lease and does not modify any block metadata.
 func ForRead(ctx context.Context, client *api.Client, block api.Block) (*Writer, error) {
-	return newReadWriter(ctx, client, block, false)
+	return newReadWriter(ctx, client, block, false, "")
 }
 
 // ForReadMount opens a read-only mount of a block's published head. Kernel
 // filesystem journal replay may write to a temporary local overlay so a live
 // snapshot becomes consistent; the overlay is never uploaded or published.
 func ForReadMount(ctx context.Context, client *api.Client, block api.Block) (*Writer, error) {
-	return newReadWriter(ctx, client, block, true)
+	return newReadWriter(ctx, client, block, true, "")
 }
 
-func newReadWriter(ctx context.Context, client *api.Client, block api.Block, localWrites bool) (*Writer, error) {
+// ForReadMountDir is ForReadMount with the overlay in a directory of the
+// caller's choosing.
+func ForReadMountDir(ctx context.Context, client *api.Client, block api.Block, layerDir string) (*Writer, error) {
+	return newReadWriter(ctx, client, block, true, layerDir)
+}
+
+func newReadWriter(ctx context.Context, client *api.Client, block api.Block, localWrites bool, layerDir string) (*Writer, error) {
 	size, err := api.ParseBlockSize(block.Size)
 	if err != nil {
 		return nil, err
 	}
 	var active *writeLayer
 	if localWrites {
-		active, err = newWriteLayer(size)
+		active, err = newWriteLayer(size, layerDir)
 		if err != nil {
 			return nil, fmt.Errorf("make the read overlay: %w", err)
 		}
 	}
 	w := &Writer{
 		client: client, block: block, size: size, fs: block.FS,
-		readOnly: true, localWrites: localWrites, active: active,
+		readOnly: true, localWrites: localWrites, layerDir: layerDir, active: active,
 		objectURLs: map[string]string{}, objectSize: map[string]int64{},
 		stop: make(chan struct{}), closingCh: make(chan struct{}),
 		bgStop: make(chan struct{}), wake: make(chan struct{}, 1),
@@ -306,21 +327,21 @@ func newReadWriter(ctx context.Context, client *api.Client, block api.Block, loc
 
 // ForBox opens a block with the lease the platform gave the box.
 func ForBox(ctx context.Context, client *api.Client, block api.Block, writer, ticket string) (*Writer, error) {
-	return newWriter(ctx, client, block, writer, ticket)
+	return newWriter(ctx, client, block, writer, ticket, "")
 }
 
-func newWriter(ctx context.Context, client *api.Client, block api.Block, writer, ticket string) (*Writer, error) {
+func newWriter(ctx context.Context, client *api.Client, block api.Block, writer, ticket, layerDir string) (*Writer, error) {
 	size, err := api.ParseBlockSize(block.Size)
 	if err != nil {
 		return nil, err
 	}
-	active, err := newWriteLayer(size)
+	active, err := newWriteLayer(size, layerDir)
 	if err != nil {
 		return nil, fmt.Errorf("make the write layer: %w", err)
 	}
 	w := &Writer{
 		client: client, block: block, size: size, fs: block.FS,
-		writer: writer, ticket: ticket,
+		writer: writer, ticket: ticket, layerDir: layerDir,
 		objectURLs: map[string]string{}, objectSize: map[string]int64{},
 		active:      active,
 		lastPublish: time.Now(),
@@ -673,6 +694,26 @@ func (w *Writer) Empty() bool {
 	defer w.mu.Unlock()
 	return w.manifest == nil
 }
+
+// LocalFiles lists the writer's local write-layer files, so that a forced
+// unmount can take them away when the writer never got to clean up.
+func (w *Writer) LocalFiles() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []string
+	for _, l := range []*writeLayer{w.active, w.frozen} {
+		if l != nil && l.file != nil {
+			out = append(out, l.file.Name())
+		}
+	}
+	return out
+}
+
+// WriterID is the writer id this writer holds its lease with.
+func (w *Writer) WriterID() string { return w.writer }
+
+// ReaderID is the reader pin a read-only writer holds; a writer has none.
+func (w *Writer) ReaderID() string { return w.readerID }
 
 // ReadAt reads from the block's virtual disk.
 func (w *Writer) ReadAt(p []byte, off int64) (int, error) {
@@ -1340,7 +1381,7 @@ func (w *Writer) publishLocked(ctx context.Context) error {
 		return nil
 	}
 	frozen := w.active
-	next, err := newWriteLayer(w.size)
+	next, err := newWriteLayer(w.size, w.layerDir)
 	if err != nil {
 		w.mu.Unlock()
 		w.writeMu.Unlock()

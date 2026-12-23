@@ -435,7 +435,7 @@ tnt block public <block>           Make one of the system project's blocks
 tnt block mount <block> <dir>      Mount a block at <dir> on Linux as root.
                                     Starts a background daemon and returns
                                     once the filesystem is mounted.
-tnt block umount <dir>             Stop the mount daemon, unmount, and finish
+tnt block umount <dir> [--force]  Stop the mount daemon, unmount, and finish
                                     its final checkpoint.
 tnt block export <block> <file> [--force]
                                     Export a block's published head as a raw
@@ -681,6 +681,18 @@ filesystem tools (`mkfs.ext4` / `mkfs.xfs` / `resize2fs` / `xfs_growfs`).
 is mounted, like
 `juicefs mount`; `tnt block umount` stops the daemon, unmounts, publishes the
 final checkpoint and releases the writer.
+
+`tnt block umount --force` runs that same path first and says nothing extra
+when it works. Only when the daemon is gone, stuck, or the mountpoint is
+still mounted does it do the daemon's work by hand, until the block can be
+mounted again: stop the daemon, unmount the mountpoint, detach the NBD
+device, take away the files the mount left behind (its control socket, its
+state file, the writer's local write layers) and give the block back to the
+platform. Unpublished writes may be lost. What a plain `umount` leaves, a
+forced one leaves too: the directory `mount` created, the daemon's log, the
+shared block cache — and anything that is not this mount's, whether that is a
+mount, an NBD device or a writer lease. On a directory where nothing of
+tnt's is mounted it does nothing and says so.
 
 ## Fleets
 
