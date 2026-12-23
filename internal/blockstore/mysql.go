@@ -1210,32 +1210,31 @@ func (s *MySQL) Inspect(ctx context.Context, id string) (Inspect, error) {
 	}
 	out := Inspect{Block: b, Packs: []api.BlockPackInfo{}, Staged: []api.BlockStagedInfo{}}
 	if b.HeadManifestKey != "" {
-		raw, size, err := s.loadManifestRawTx(ctx, tx, b.HeadManifestKey)
-		if err != nil {
-			return Inspect{}, fmt.Errorf("read the head manifest of block %s: %w", b.Name, err)
-		}
-		m, err := blockmanifest.Decode(raw)
-		if err != nil {
-			return Inspect{}, fmt.Errorf("parse the head manifest of block %s: %w", b.Name, err)
-		}
-		out.Manifest = m
-		out.Size = size
-		live := map[string]int64{}
-		sizes := map[string]int64{}
-		for _, e := range m.Extents {
-			if e.Zero {
-				out.ZeroExtents++
-				continue
+		// A missing or unreadable head does not stop the view: the head
+		// key is still shown, and the integrity check reports what could
+		// not be read.
+		if raw, size, err := s.loadManifestRawTx(ctx, tx, b.HeadManifestKey); err == nil {
+			if m, err := blockmanifest.Decode(raw); err == nil {
+				out.Manifest = m
+				out.Size = size
+				live := map[string]int64{}
+				sizes := map[string]int64{}
+				for _, e := range m.Extents {
+					if e.Zero {
+						out.ZeroExtents++
+						continue
+					}
+					live[e.Pack] += e.Length
+					if end := e.Offset + e.Length; end > sizes[e.Pack] {
+						sizes[e.Pack] = end
+					}
+				}
+				for key, bytes := range live {
+					out.Packs = append(out.Packs, api.BlockPackInfo{Key: key, Size: sizes[key], LiveBytes: bytes})
+				}
+				sort.Slice(out.Packs, func(i, j int) bool { return out.Packs[i].Key < out.Packs[j].Key })
 			}
-			live[e.Pack] += e.Length
-			if end := e.Offset + e.Length; end > sizes[e.Pack] {
-				sizes[e.Pack] = end
-			}
 		}
-		for key, bytes := range live {
-			out.Packs = append(out.Packs, api.BlockPackInfo{Key: key, Size: sizes[key], LiveBytes: bytes})
-		}
-		sort.Slice(out.Packs, func(i, j int) bool { return out.Packs[i].Key < out.Packs[j].Key })
 	}
 	stagedRows, err := tx.QueryContext(ctx, `SELECT object_key, size FROM block_staged WHERE block_id = ? ORDER BY object_key`, id)
 	if err != nil {

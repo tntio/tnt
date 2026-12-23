@@ -358,6 +358,16 @@ func blockInspect(ctx context.Context, g *globals, args []string, env *Env) int 
 	fmt.Fprintf(env.Stdout, "Head size:   %d bytes\n", ins.HeadSize)
 	fmt.Fprintf(env.Stdout, "Extents:     %d (%d zero, %d packed)\n", extents, ins.ZeroExtents, packed)
 	fmt.Fprintf(env.Stdout, "Live packs:  %d (%s)\n", len(ins.Packs), formatByteCount(liveBytes))
+	integrity := "ok"
+	if ins.Head == "" {
+		integrity = "ok (no published head)"
+	} else if !ins.Integrity.OK {
+		integrity = "incomplete"
+		if ins.Integrity.Problem != "" {
+			integrity += ": " + ins.Integrity.Problem
+		}
+	}
+	fmt.Fprintf(env.Stdout, "Integrity:   %s\n", integrity)
 	fmt.Fprintf(env.Stdout, "Writer:      %s\n", writer)
 	if ins.Writer != "" && ins.LeaseExpiresAt != "" {
 		fmt.Fprintf(env.Stdout, "Lease expires: %s\n", ins.LeaseExpiresAt)

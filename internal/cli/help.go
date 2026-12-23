@@ -362,9 +362,14 @@ Columns: NAME ID SIZE FS STATE ACCESS.`)
 	case "block inspect":
 		writeHelp(w, "tnt block inspect", "Show a block's published head and metadata.", `  tnt block inspect <block>
 
-This is a read-only view: it does not access the object store, take a writer
-lease or change the block. It shows the head manifest, extents, packs,
-writer lease and staged objects.`)
+This is a read-only view: it takes no writer lease and changes nothing. It
+shows the head manifest, extents, packs, writer lease and staged objects,
+and checks the object store that the head manifest and every pack it refers
+to are there and the right size.
+
+Integrity is ok when the published head can be read, and incomplete with
+the first missing or short object otherwise. A block with no published head
+is ok: there is nothing to read yet.`)
 	case "block delete":
 		writeHelp(w, "tnt block delete", "Delete a block.", `  tnt block delete <block>
 

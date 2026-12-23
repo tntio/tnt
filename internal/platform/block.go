@@ -243,6 +243,7 @@ func (s *Server) inspectBlock(w http.ResponseWriter, r *http.Request, id string)
 		Manifest:       ins.Manifest,
 		Packs:          ins.Packs,
 		ZeroExtents:    ins.ZeroExtents,
+		Integrity:      s.checkBlockIntegrity(r.Context(), b),
 		Writer:         b.WriterID,
 		Ticket:         b.Ticket,
 		LeaseExpiresAt: b.LeaseExpiresAt,
@@ -432,19 +433,26 @@ func (s *Server) releaseBlockReader(w http.ResponseWriter, r *http.Request, id, 
 	writeJSON(w, http.StatusOK, map[string]any{"released": readerID})
 }
 
-func (s *Server) verifyBlockRecoverable(ctx context.Context, b blockstore.Block) *api.Fault {
+// checkBlockIntegrity checks that a block's published head is complete:
+// the head manifest and every pack the manifest refers to are in the object
+// store, and their sizes are what the manifest says. A block with no
+// published head has nothing to read and is complete.
+//
+// Both inspect and recover report this result: inspect shows it, and recover
+// refuses to release a lease when the head it would keep cannot be read.
+func (s *Server) checkBlockIntegrity(ctx context.Context, b blockstore.Block) api.BlockIntegrity {
 	if b.HeadManifestKey == "" {
-		return nil
+		return api.BlockIntegrity{OK: true}
 	}
 	if s.objects == nil {
-		return api.NewFault(503, api.CodeBlockRepository, "the block repository is not configured")
+		return api.BlockIntegrity{Problem: "the block repository is not configured"}
 	}
 	snap, err := s.blocks.Snapshot(ctx, b.ID)
 	if err != nil {
-		return api.NewFault(409, "block_integrity", "block %q is not recoverable: %v", b.Name, err)
+		return api.BlockIntegrity{Problem: err.Error()}
 	}
 	if snap.Head == "" || snap.Manifest == nil {
-		return api.NewFault(409, "block_integrity", "block %q is not recoverable: the head manifest is missing", b.Name)
+		return api.BlockIntegrity{Problem: "the head manifest is missing"}
 	}
 	present := map[string]bool{}
 	for _, o := range snap.Objects {
@@ -455,31 +463,36 @@ func (s *Server) verifyBlockRecoverable(ctx context.Context, b blockstore.Block)
 			continue
 		}
 		if e.Pack == "" || !present[e.Pack] {
-			return api.NewFault(409, "block_integrity",
-				"block %q is not recoverable: the manifest refers to pack %q with no object record", b.Name, e.Pack)
+			return api.BlockIntegrity{
+				Problem: fmt.Sprintf("the manifest refers to pack %q with no object record", e.Pack),
+			}
 		}
 	}
 	headSize, err := s.objects.Head(ctx, snap.Head)
 	if err != nil {
-		return api.NewFault(409, "block_integrity",
-			"block %q is not recoverable: object %q is missing or unreadable: %v", b.Name, snap.Head, err)
+		return api.BlockIntegrity{
+			Problem: fmt.Sprintf("object %q is missing or unreadable: %v", snap.Head, err),
+		}
 	}
 	if headSize != snap.Size {
-		return api.NewFault(409, "block_integrity",
-			"block %q is not recoverable: object %q has size %d, expected %d", b.Name, snap.Head, headSize, snap.Size)
+		return api.BlockIntegrity{
+			Problem: fmt.Sprintf("object %q has size %d, expected %d", snap.Head, headSize, snap.Size),
+		}
 	}
 	for _, o := range snap.Objects {
 		got, err := s.objects.Head(ctx, o.Key)
 		if err != nil {
-			return api.NewFault(409, "block_integrity",
-				"block %q is not recoverable: object %q is missing or unreadable: %v", b.Name, o.Key, err)
+			return api.BlockIntegrity{
+				Problem: fmt.Sprintf("object %q is missing or unreadable: %v", o.Key, err),
+			}
 		}
 		if o.Size > 0 && got < o.Size {
-			return api.NewFault(409, "block_integrity",
-				"block %q is not recoverable: object %q has size %d, expected at least %d", b.Name, o.Key, got, o.Size)
+			return api.BlockIntegrity{
+				Problem: fmt.Sprintf("object %q has size %d, expected at least %d", o.Key, got, o.Size),
+			}
 		}
 	}
-	return nil
+	return api.BlockIntegrity{OK: true}
 }
 
 func (s *Server) recoverBlock(w http.ResponseWriter, r *http.Request, id string) {
@@ -507,8 +520,14 @@ func (s *Server) recoverBlock(w http.ResponseWriter, r *http.Request, id string)
 		writeError(r, w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
 		return
 	}
-	if fault := s.verifyBlockRecoverable(r.Context(), b); fault != nil {
-		writeError(r, w, fault.Status, fault.Code, fault.Message)
+	if b.HeadManifestKey != "" && s.objects == nil {
+		writeError(r, w, http.StatusServiceUnavailable, api.CodeBlockRepository,
+			"the block repository is not configured")
+		return
+	}
+	if integrity := s.checkBlockIntegrity(r.Context(), b); !integrity.OK {
+		writeError(r, w, http.StatusConflict, "block_integrity",
+			fmt.Sprintf("block %q is incomplete: %s", b.Name, integrity.Problem))
 		return
 	}
 	res, err := s.blocks.Recover(r.Context(), id, req.Force)
