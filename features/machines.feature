@@ -100,7 +100,8 @@
     并且 我执行 "tnt box create three"
     并且 我执行 "tnt box create four"
     那么 退出码应该是 0
-    并且 输出应该包含 state=running
+    并且 输出应该包含 fleet=pool
+    并且 输出不应该包含 waiting_capacity
     当 我执行 "tnt box create five"
     那么 退出码应该是 0
     并且 输出应该包含 waiting_capacity
@@ -115,4 +116,5 @@
     并且 我执行 "tnt box create four"
     并且 我执行 "tnt box create five"
     那么 退出码应该是 0
-    并且 输出应该包含 state=running
+    并且 输出应该包含 fleet=pool
+    并且 输出不应该包含 waiting_capacity

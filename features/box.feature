@@ -7,10 +7,14 @@
   场景: 创建沙箱
     假如 我有一个 project
     并且 我有权限使用机群 pool
+    并且 我把机器接入机群 pool
+    并且 我启动 "tnt fleet node --sandbox stub"
+    并且 节点已经连上平台
     当 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
-    并且 输出应该包含 state=running
+    并且 沙箱 web 的状态应该是 running
+    当 我停止它
 
   场景: 同名沙箱可以再创建一个
     假如 我有一个 project
@@ -54,10 +58,17 @@
 
   场景: 已经在跑的沙箱不用再启动
     假如 我有一个 project
-    并且 我已经创建了沙箱 web
-    当 我执行 "tnt box start web"
+    并且 我有权限使用机群 pool
+    并且 我把机器接入机群 pool
+    并且 我启动 "tnt fleet node --sandbox stub"
+    并且 节点已经连上平台
+    并且 我执行 "tnt box create web"
+    并且 沙箱 web 的状态应该是 running
+    当 我清空输出
+    并且 我执行 "tnt box start web"
     那么 退出码应该是 0
     并且 输出应该包含 already running
+    当 我停止它
 
   场景: 已经在睡的沙箱不用再停
     假如 我有一个 project
@@ -84,8 +95,13 @@
 
   场景: 列出已有的沙箱
     假如 我有一个 project
-    并且 我已经创建了沙箱 web
-    并且 我已经创建了沙箱 api
+    并且 我有权限使用机群 pool
+    并且 我把机器接入机群 pool
+    并且 我启动 "tnt fleet node --sandbox stub"
+    并且 节点已经连上平台
+    并且 我执行 "tnt box create web"
+    并且 我执行 "tnt box create api"
+    并且 沙箱 web 的状态应该是 running
     当 我执行 "tnt box list"
     那么 退出码应该是 0
     并且 输出应该包含 NAME
@@ -93,6 +109,7 @@
     并且 输出应该包含 web
     并且 输出应该包含 api
     并且 输出应该包含 running
+    当 我停止它
 
   场景: 没有沙箱时列出空列表
     假如 我有一个 project
@@ -111,11 +128,17 @@
 
   场景: 沙箱列表可以输出 JSON
     假如 我有一个 project
-    并且 我已经创建了沙箱 web
+    并且 我有权限使用机群 pool
+    并且 我把机器接入机群 pool
+    并且 我启动 "tnt fleet node --sandbox stub"
+    并且 节点已经连上平台
+    并且 我执行 "tnt box create web"
+    并且 沙箱 web 的状态应该是 running
     当 我执行 "tnt box list --json"
     那么 退出码应该是 0
     并且 输出应该包含 "name": "web"
     并且 输出应该包含 "state": "running"
+    当 我停止它
 
   场景: 沙箱的事件
     假如 我有一个 project

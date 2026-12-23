@@ -89,7 +89,7 @@
     并且 机群 pool 里的节点状态应该是 ready
     并且 我执行 "tnt box create web"
     那么 退出码应该是 0
-    并且 输出应该包含 state=running
+    并且 输出应该包含 state=starting
     并且 沙箱 web 的状态应该是 running
     当 我停止它
 
