@@ -21,12 +21,8 @@ import (
 )
 
 const (
-	blockDaemonChildEnv    = "TNT_BLOCK_DAEMON_CHILD"
-	blockDaemonBlockEnv    = "TNT_BLOCK_DAEMON_BLOCK"
-	blockDaemonMountEnv    = "TNT_BLOCK_DAEMON_MOUNT"
-	blockDaemonReadOnlyEnv = "TNT_BLOCK_DAEMON_READ_ONLY"
-	blockDaemonReadyFD     = 3
-	blockDaemonReadyLine   = "\t"
+	blockDaemonReadyFD   = 3
+	blockDaemonReadyLine = "\t"
 )
 
 // The mount daemon is the same executable started again with a marker in
@@ -34,7 +30,7 @@ const (
 // binary and the release binary both import this package and the child
 // must not fall through to the test runner or the command dispatcher.
 func init() {
-	if os.Getenv(blockDaemonChildEnv) != "1" {
+	if os.Getenv(blockwriter.DaemonChildEnv) != "1" {
 		return
 	}
 	os.Exit(runBlockMountDaemon())
@@ -71,15 +67,15 @@ func startBlockMountDaemon(ctx context.Context, conn *platformConn, block api.Bl
 
 	seed := base64.RawURLEncoding.EncodeToString(conn.credential.Key.Seed())
 	overrides := map[string]string{
-		blockDaemonChildEnv: "1",
-		blockDaemonBlockEnv: block.ID,
-		blockDaemonMountEnv: abs,
-		"TNT_BASE_URL":      conn.client.Endpoint,
-		"TNT_PROJECT_ID":    conn.credential.ID,
-		"TNT_PROJECT_KEY":   seed,
+		blockwriter.DaemonChildEnv: "1",
+		blockwriter.DaemonBlockEnv: block.ID,
+		blockwriter.DaemonMountEnv: abs,
+		"TNT_BASE_URL":             conn.client.Endpoint,
+		"TNT_PROJECT_ID":           conn.credential.ID,
+		"TNT_PROJECT_KEY":          seed,
 	}
 	if readOnly {
-		overrides[blockDaemonReadOnlyEnv] = "1"
+		overrides[blockwriter.DaemonReadOnlyEnv] = "1"
 	}
 	childEnv := envWith(os.Environ(), overrides)
 
@@ -204,8 +200,8 @@ func runBlockMountDaemonErr(out *daemonReadyWriter) error {
 	endpoint := strings.TrimSpace(os.Getenv("TNT_BASE_URL"))
 	projectID := strings.TrimSpace(os.Getenv("TNT_PROJECT_ID"))
 	keyText := strings.TrimSpace(os.Getenv("TNT_PROJECT_KEY"))
-	blockID := strings.TrimSpace(os.Getenv(blockDaemonBlockEnv))
-	mountpoint := strings.TrimSpace(os.Getenv(blockDaemonMountEnv))
+	blockID := strings.TrimSpace(os.Getenv(blockwriter.DaemonBlockEnv))
+	mountpoint := strings.TrimSpace(os.Getenv(blockwriter.DaemonMountEnv))
 	if endpoint == "" || keyText == "" || blockID == "" || mountpoint == "" {
 		return fmt.Errorf("the block mount daemon is missing its environment")
 	}
@@ -229,7 +225,7 @@ func runBlockMountDaemonErr(out *daemonReadyWriter) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(os.Getenv(blockDaemonReadOnlyEnv)) == "1" {
+	if strings.TrimSpace(os.Getenv(blockwriter.DaemonReadOnlyEnv)) == "1" {
 		return blockwriter.MountReadOnly(ctx, client, block, mountpoint, out)
 	}
 	return blockwriter.Mount(ctx, client, block, mountpoint, out)

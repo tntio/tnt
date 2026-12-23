@@ -4,9 +4,7 @@ package blockwriter
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -53,8 +51,6 @@ const (
 	nbdCmdTrim        = 4
 	nbdCmdWriteZeroes = 6
 )
-
-const mountRegistryDir = "/run/tnt/block-mounts"
 
 // CheckHost verifies this is a Linux machine running as root.
 func CheckHost() error {
@@ -490,25 +486,6 @@ func unmountDir(mountpoint string) error {
 	return nil
 }
 
-func socketPathFor(mountpoint string) string {
-	abs, err := filepath.Abs(mountpoint)
-	if err != nil {
-		abs = mountpoint
-	}
-	sum := sha256.Sum256([]byte(abs))
-	return filepath.Join(mountRegistryDir, hex.EncodeToString(sum[:12])+".sock")
-}
-
-// MountLogPath returns the log file of the background mount daemon for a
-// mountpoint.
-func MountLogPath(mountpoint string) string {
-	abs, err := filepath.Abs(mountpoint)
-	if err != nil {
-		abs = mountpoint
-	}
-	return socketPathFor(abs) + ".log"
-}
-
 // Mount mounts a block on this machine and stays until ctx is cancelled
 // or `tnt block umount` asks it to stop. The CLI runs this in a detached
 // daemon process; the command that started it returns once the mount is up.
@@ -542,6 +519,9 @@ func mountBlock(ctx context.Context, client *api.Client, block api.Block, mountp
 		}
 		os.Remove(sockPath)
 	}
+	// A state file without a live daemon describes a mount that is gone.
+	statePath := statePathFor(mountpoint)
+	os.Remove(statePath)
 	if err := os.MkdirAll(mountRegistryDir, 0o755); err != nil {
 		return fmt.Errorf("make the mount registry: %w", err)
 	}
@@ -569,17 +549,30 @@ func mountBlock(ctx context.Context, client *api.Client, block api.Block, mountp
 			conn.Close()
 		}
 	}()
+	// Every write layer this mount makes lives in a directory of its own, so
+	// that a forced unmount can take all of them away — including layers
+	// rotated after the state file was written. The directory is removed
+	// when the mount ends, like the layers themselves.
+	layerDir, err := os.MkdirTemp("", "tnt-block-")
+	if err != nil {
+		ln.Close()
+		os.Remove(sockPath)
+		acceptWG.Wait()
+		return fmt.Errorf("make the write layer directory: %w", err)
+	}
 	cleanupRegistry := func() {
 		ln.Close()
 		os.Remove(sockPath)
+		os.Remove(statePath)
+		os.RemoveAll(layerDir)
 		acceptWG.Wait()
 	}
 
 	var w *Writer
 	if readOnly {
-		w, err = ForReadMount(ctx, client, block)
+		w, err = ForReadMountDir(ctx, client, block, layerDir)
 	} else {
-		w, err = ForLocal(ctx, client, block)
+		w, err = ForLocalDir(ctx, client, block, layerDir)
 	}
 	if err != nil {
 		cleanupRegistry()
@@ -590,6 +583,31 @@ func mountBlock(ctx context.Context, client *api.Client, block api.Block, mountp
 		cleanupRegistry()
 		return fmt.Errorf("block %q has no published filesystem to mount read-only", block.Name)
 	}
+	// The state file is what `tnt block umount --force` reads to put this
+	// machine back the way it was. Write it before the device exists, and
+	// again once it does: a mount that cannot say what it left behind is
+	// worse than a mount that did not happen.
+	state := mountState{
+		Mountpoint: mountpoint,
+		BlockID:    block.ID,
+		BlockName:  block.Name,
+		FS:         block.FS,
+		Size:       block.Size,
+		ReadOnly:   readOnly,
+		Writer:     w.WriterID(),
+		ReaderID:   w.ReaderID(),
+		PID:        os.Getpid(),
+		LayerDir:   layerDir,
+		Layers:     w.LocalFiles(),
+		Socket:     sockPath,
+		Log:        MountLogPath(mountpoint),
+		StartedAt:  time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := writeMountState(statePath, state); err != nil {
+		w.Abort(context.Background())
+		cleanupRegistry()
+		return err
+	}
 	// Start checkpoints before formatting/mounting: mkfs and the filesystem
 	// can dirty tens of megabytes before the mountpoint is ready, and the
 	// writer must be able to publish them instead of hitting the
@@ -597,6 +615,14 @@ func mountBlock(ctx context.Context, client *api.Client, block api.Block, mountp
 	w.StartMaintenance(ctx)
 	dev, err := attachNBD(w)
 	if err != nil {
+		w.Abort(context.Background())
+		cleanupRegistry()
+		return err
+	}
+	state.Device = dev.path
+	state.Layers = w.LocalFiles()
+	if err := writeMountState(statePath, state); err != nil {
+		dev.close()
 		w.Abort(context.Background())
 		cleanupRegistry()
 		return err

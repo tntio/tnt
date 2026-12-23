@@ -31,6 +31,11 @@ func Umount(ctx context.Context, mountpoint string) error {
 	return CheckHost()
 }
 
+// UmountForce is not available outside Linux.
+func UmountForce(ctx context.Context, mountpoint string) (*ForceReport, error) {
+	return nil, CheckHost()
+}
+
 // MountSpec is what a node knows about the root block a box starts with.
 type MountSpec struct {
 	BlockID   string

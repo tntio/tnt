@@ -43,6 +43,7 @@ import (
 	"github.com/cucumber/godog"
 
 	"gitea.com/tnthub/tnt/internal/api"
+	"gitea.com/tnthub/tnt/internal/blockwriter"
 	"gitea.com/tnthub/tnt/internal/cli"
 	"gitea.com/tnthub/tnt/internal/gateway"
 	"gitea.com/tnthub/tnt/internal/pki"
@@ -3175,6 +3176,20 @@ func initializeScenario(t *testing.T, apiURL string, api *fakeAPI, gw *fakeGatew
 			return ctx, nil
 		})
 
+		// 杀掉某个挂载点的后台 daemon（SIGKILL），让场景可以验证
+		// `tnt block umount --force` 能把机器和块都收干净。
+		sc.Step(`^我杀掉 "(.*)" 的挂载 daemon$`, func(ctx context.Context, mountpoint string) (context.Context, error) {
+			ctx, st := ensureState(ctx, t)
+			abs, err := filepath.Abs(strings.ReplaceAll(mountpoint, "<dir>", st.credDir))
+			if err != nil {
+				return ctx, err
+			}
+			if _, err := killMountDaemon(abs); err != nil {
+				return ctx, err
+			}
+			return ctx, nil
+		})
+
 		sc.Step(`^块 (.*) 的状态应该是 (.*)$`, func(ctx context.Context, name, want string) (context.Context, error) {
 			ctx, st := ensureState(ctx, t)
 			deadline := time.Now().Add(3 * time.Second)
@@ -3414,6 +3429,44 @@ func blockState(st *scenarioState, name string) string {
 		return ""
 	}
 	return state
+}
+
+// killMountDaemon kills the background mount daemon of a mountpoint with
+// SIGKILL, so that a scenario can leave the machine in the state a forced
+// unmount has to clean up. It returns the pid it killed.
+func killMountDaemon(abs string) (int, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return 0, fmt.Errorf("read /proc: %w", err)
+	}
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 0 {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
+		if err != nil {
+			continue
+		}
+		env := map[string]string{}
+		for _, kv := range strings.Split(string(raw), "\x00") {
+			if i := strings.IndexByte(kv, '='); i > 0 {
+				env[kv[:i]] = kv[i+1:]
+			}
+		}
+		if env[blockwriter.DaemonChildEnv] != "1" || env[blockwriter.DaemonMountEnv] != abs {
+			continue
+		}
+		proc, err := os.FindProcess(pid)
+		if err != nil {
+			return 0, fmt.Errorf("find the mount daemon %d: %w", pid, err)
+		}
+		if err := proc.Kill(); err != nil {
+			return 0, fmt.Errorf("kill the mount daemon %d: %w", pid, err)
+		}
+		return pid, nil
+	}
+	return 0, fmt.Errorf("no mount daemon for %s", abs)
 }
 
 // startBackground starts a command that does not stop by itself — a
