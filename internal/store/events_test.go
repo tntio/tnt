@@ -12,7 +12,7 @@ import (
 //
 // A box is a machine that has to be booted: it is not asleep, and the
 // platform tells a machine to boot it right away.
-func TestCreateBox_TheNewBoxIsRunning(t *testing.T) {
+func TestCreateBox_TheNewBoxIsStarting(t *testing.T) {
 	_, backend := newFleetBackend(t, "tok_abc")
 	usableFleet(t, backend, "team")
 	addMachine(t, backend, "team")
@@ -22,8 +22,8 @@ func TestCreateBox_TheNewBoxIsRunning(t *testing.T) {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
 
-	if box.State != api.BoxStateRunning {
-		t.Errorf("the box is %q, want %q", box.State, api.BoxStateRunning)
+	if box.State != api.BoxStateStarting {
+		t.Errorf("the box is %q, want %q", box.State, api.BoxStateStarting)
 	}
 }
 
@@ -107,8 +107,8 @@ func TestReportState_AnUnknownStateIsNotTaken(t *testing.T) {
 	if err := store.ReportState(box.Node, box.ID, "banana", ""); err == nil {
 		t.Fatal("the platform took a state that is not a state of a box")
 	}
-	if got := boxState(t, store, box.ID); got != api.BoxStateRunning {
-		t.Errorf("the box is %q, want %q", got, api.BoxStateRunning)
+	if got := boxState(t, store, box.ID); got != api.BoxStateStarting {
+		t.Errorf("the box is %q, want %q", got, api.BoxStateStarting)
 	}
 }
 
@@ -130,8 +130,8 @@ func TestReportState_NotSomeoneElsesBox(t *testing.T) {
 		t.Fatalf("ReportState failed: %v", err)
 	}
 
-	if got := boxState(t, store, box.ID); got != api.BoxStateRunning {
-		t.Errorf("the box is %q, want %q — a machine that does not carry the box does not get to say", got, api.BoxStateRunning)
+	if got := boxState(t, store, box.ID); got != api.BoxStateStarting {
+		t.Errorf("the box is %q, want %q — a machine that does not carry the box does not get to say", got, api.BoxStateStarting)
 	}
 }
 
@@ -220,10 +220,10 @@ func TestRecordEvent_ALineThePlatformWrote(t *testing.T) {
 		t.Fatalf("RecordEvent failed: %v", err)
 	}
 
-	// The state is the machine's to say: the box was made running and
+	// The state is the machine's to say: the box was made starting and
 	// nothing has said otherwise.
-	if got := boxState(t, store, box.ID); got != api.BoxStateRunning {
-		t.Errorf("the box is %q, want %q", got, api.BoxStateRunning)
+	if got := boxState(t, store, box.ID); got != api.BoxStateStarting {
+		t.Errorf("the box is %q, want %q", got, api.BoxStateStarting)
 	}
 
 	events := store.BoxEvents(box.ID, 10)

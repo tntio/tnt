@@ -324,7 +324,10 @@ func (b *Backend) CreateBox(ctx context.Context, name string) (*api.Box, error) 
 	if err != nil {
 		return nil, err
 	}
-	state := api.BoxStateRunning
+	// A box that was put on a machine is starting: the platform is
+	// about to tell the machine to boot it, and the machine says when
+	// it is running. A box that waits for capacity is not starting yet.
+	state := api.BoxStateStarting
 	if !placed {
 		state = api.BoxStateWaitingCapacity
 	}

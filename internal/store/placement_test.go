@@ -163,8 +163,8 @@ func TestPlaceBox_TheBoxDoesNotFallAsleepWhenItMoves(t *testing.T) {
 		t.Fatalf("PlaceBox failed: %v", err)
 	}
 
-	if got := boxState(t, store, box.ID); got != api.BoxStateRunning {
-		t.Errorf("the box is %q, want %q — a box that moved is being started", got, api.BoxStateRunning)
+	if got := boxState(t, store, box.ID); got != api.BoxStateStarting {
+		t.Errorf("the box is %q, want %q — a box that moved is being started", got, api.BoxStateStarting)
 	}
 
 	// And the history says where it went.

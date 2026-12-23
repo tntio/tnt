@@ -92,6 +92,19 @@ func (s *Server) authorizeInternal(r *http.Request) bool {
 // connection, and there is no client waiting on an HTTP response — the
 // gateway is waiting for the control connection instead.
 func (s *Server) wakeBox(box store.Box) {
+	// A box that is already starting is on its way up: the machine that
+	// is booting it reports running and registers its public publishes
+	// when it comes up. Sending another instruction now would start the
+	// same box a second time.
+	box, starting, err := s.store.BeginBoxStart(box.ID, "a public connection asked for the box")
+	if err != nil {
+		s.hub.logf("could not wake the box %s: %v", box.ID, err)
+		return
+	}
+	if !starting && box.State == api.BoxStateStarting {
+		return
+	}
+
 	placed, machine, left, err := s.store.PlaceBox(box.ID)
 	if err != nil {
 		s.hub.logf("could not wake the box %s: %v", box.ID, err)

@@ -37,8 +37,8 @@ func TestCreateBox_ABoxWaitsWhenTheMachineIsFull(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateBox %d failed: %v", i, err)
 		}
-		if box.State != api.BoxStateRunning {
-			t.Fatalf("box %d is %q, want %q — the machine had room", i, box.State, api.BoxStateRunning)
+		if box.State != api.BoxStateStarting {
+			t.Fatalf("box %d is %q, want %q — the machine had room", i, box.State, api.BoxStateStarting)
 		}
 		if box.Node == "" {
 			t.Fatalf("box %d has no machine, want the machine with room", i)
@@ -98,8 +98,8 @@ func TestCreateBox_ABoxWaitsWhenTheFleetHasNoMachine(t *testing.T) {
 	if promoted.Node != node.ID {
 		t.Errorf("the box is on %q, want %q", promoted.Node, node.ID)
 	}
-	if promoted.State != api.BoxStateRunning {
-		t.Errorf("the box is %q, want %q", promoted.State, api.BoxStateRunning)
+	if promoted.State != api.BoxStateStarting {
+		t.Errorf("the box is %q, want %q", promoted.State, api.BoxStateStarting)
 	}
 }
 
@@ -119,8 +119,8 @@ func TestCreateBox_TheOversubscriptionRatioLetsAMachineTakeMore(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateBox %d failed: %v", i, err)
 		}
-		if box.State != api.BoxStateRunning {
-			t.Fatalf("box %d is %q, want %q — the ratio says the machine still has room", i, box.State, api.BoxStateRunning)
+		if box.State != api.BoxStateStarting {
+			t.Fatalf("box %d is %q, want %q — the ratio says the machine still has room", i, box.State, api.BoxStateStarting)
 		}
 	}
 
@@ -208,8 +208,8 @@ func TestPromoteWaitingBox_ItTakesThePlaceWhenThereIsRoom(t *testing.T) {
 	if node.Host != "web-01" {
 		t.Errorf("the box went to %q, want %q", node.Host, "web-01")
 	}
-	if promoted.State != api.BoxStateRunning {
-		t.Errorf("the box is %q, want %q — it is being started", promoted.State, api.BoxStateRunning)
+	if promoted.State != api.BoxStateStarting {
+		t.Errorf("the box is %q, want %q — it is being started", promoted.State, api.BoxStateStarting)
 	}
 }
 

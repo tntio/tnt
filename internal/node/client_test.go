@@ -323,3 +323,142 @@ func TestClient_CloseWaitsForInFlightRootBlock(t *testing.T) {
 		t.Error("in-flight block was closed before its box was stopped")
 	}
 }
+
+type gatedStartSandbox struct {
+	sandbox.Sandbox
+	mu      sync.Mutex
+	starts  int
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *gatedStartSandbox) Start(ctx context.Context, name string) error {
+	s.mu.Lock()
+	s.starts++
+	s.mu.Unlock()
+	s.entered <- struct{}{}
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return s.Sandbox.Start(ctx, name)
+}
+
+func (s *gatedStartSandbox) startCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.starts
+}
+
+// TestClient_ARepeatStartWhileBootingIsIgnored is the idempotent start.
+//
+// The platform can say twice to start a box. The machine boots it once and
+// stays quiet about the repeat: the boot in flight reports the state.
+func TestClient_ARepeatStartWhileBootingIsIgnored(t *testing.T) {
+	stand := sandbox.NewStub()
+	defer stand.Close()
+	gate := &gatedStartSandbox{
+		Sandbox: stand,
+		entered: make(chan struct{}, 2),
+		release: make(chan struct{}),
+	}
+	var mu sync.Mutex
+	var log bytes.Buffer
+	client := &Client{
+		Sandbox: gate,
+		Logf: func(format string, args ...any) {
+			mu.Lock()
+			defer mu.Unlock()
+			fmt.Fprintf(&log, format+"\n", args...)
+		},
+	}
+
+	msg := Message{Type: TypeStart, BoxID: "box_a", Box: "a"}
+	client.start(nil, msg)
+	<-gate.entered
+	client.start(nil, msg)
+
+	time.Sleep(50 * time.Millisecond)
+	if got := gate.startCount(); got != 1 {
+		t.Fatalf("the box was started %d times, want 1", got)
+	}
+
+	close(gate.release)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		got := log.String()
+		mu.Unlock()
+		if strings.Contains(got, "started the box a") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got := strings.Count(log.String(), "started the box a"); got != 1 {
+		t.Errorf("the machine said it started the box %d times, want 1: %q", got, log.String())
+	}
+	if got := gate.startCount(); got != 1 {
+		t.Errorf("the box was started %d times after the boot, want 1", got)
+	}
+}
+
+// TestClient_APublishJoinsTheBootInFlight is the publish half.
+//
+// A publish for a box that is still booting waits for the boot and then
+// goes on; it does not boot the box a second time.
+func TestClient_APublishJoinsTheBootInFlight(t *testing.T) {
+	stand := sandbox.NewStub()
+	defer stand.Close()
+	gate := &gatedStartSandbox{
+		Sandbox: stand,
+		entered: make(chan struct{}, 2),
+		release: make(chan struct{}),
+	}
+	client := &Client{Sandbox: gate}
+
+	msg := Message{Type: TypeStart, BoxID: "box_a", Box: "a"}
+	first := make(chan error, 1)
+	go func() {
+		_, err := client.ensureRunning(context.Background(), msg)
+		first <- err
+	}()
+	<-gate.entered
+
+	second := make(chan error, 1)
+	go func() {
+		_, err := client.ensureRunning(context.Background(), msg)
+		second <- err
+	}()
+	select {
+	case err := <-second:
+		t.Fatalf("the publish finished before the boot did: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if got := gate.startCount(); got != 1 {
+		t.Fatalf("the box was started %d times, want 1", got)
+	}
+
+	close(gate.release)
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-first:
+			if err != nil {
+				t.Fatalf("the start failed: %v", err)
+			}
+			first = nil
+		case err := <-second:
+			if err != nil {
+				t.Fatalf("the publish failed: %v", err)
+			}
+			second = nil
+		case <-time.After(3 * time.Second):
+			t.Fatal("a caller did not finish after the boot")
+		}
+	}
+	if got := gate.startCount(); got != 1 {
+		t.Errorf("the box was started %d times, want 1", got)
+	}
+}

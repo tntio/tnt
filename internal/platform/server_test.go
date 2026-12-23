@@ -275,8 +275,10 @@ func TestListBoxes(t *testing.T) {
 	if box["name"] != "web" {
 		t.Errorf("box = %v, want the name web", box)
 	}
-	if box["state"] != "running" {
-		t.Errorf("box = %v, want the state running", box)
+	// The machine is not connected in this test, so the box could not
+	// be started: it says so instead of looking running.
+	if box["state"] != api.BoxStateError {
+		t.Errorf("box = %v, want the state %q", box, api.BoxStateError)
 	}
 }
 
@@ -391,6 +393,46 @@ func TestStartStopBox_ByHand(t *testing.T) {
 	if box, _ := srv.store.BoxByID(id); box.State != api.BoxStateStarting {
 		t.Fatalf("the box is %q while starting, want %q", box.State, api.BoxStateStarting)
 	}
+	stand.startRelease <- struct{}{}
+	waitBoxState(t, statePath, id, api.BoxStateRunning)
+}
+
+// TestStartBox_WhileStartingSendsOneStart is the start being idempotent.
+//
+// A start that arrives while the box is still booting is answered with
+// the starting state; the machine is not told to start the box a second
+// time.
+func TestStartBox_WhileStartingSendsOneStart(t *testing.T) {
+	srv, ts, statePath := startHub(t)
+	stand := newGatedSandbox()
+	defer stand.Close()
+	startMachineWith(t, srv, ts, "tok_abc", "team", "web-01", false, nil, stand)
+	waitNodeState(t, statePath, "team", "web-01", store.NodeStateReady)
+
+	code, out := do(t, srv, http.MethodPost, "/api/v1/boxes", "tok_abc", `{"name":"web","from":"rootfs"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create box: status = %d, want 201\nbody: %v", code, out)
+	}
+	id, _ := out["id"].(string)
+	if got := <-stand.startEnter; got != id {
+		t.Fatalf("the machine was asked to start %q, want %q", got, id)
+	}
+
+	for i := 0; i < 2; i++ {
+		code, out = do(t, srv, http.MethodPost, "/api/v1/boxes/"+id+"/start", "tok_abc", "")
+		if code != http.StatusOK {
+			t.Fatalf("start %d: status = %d, want 200\nbody: %v", i, code, out)
+		}
+		if out["state"] != api.BoxStateStarting {
+			t.Fatalf("start %d response = %v, want state %q", i, out, api.BoxStateStarting)
+		}
+	}
+	select {
+	case got := <-stand.startEnter:
+		t.Fatalf("the machine was asked to start %q again while it was starting", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+
 	stand.startRelease <- struct{}{}
 	waitBoxState(t, statePath, id, api.BoxStateRunning)
 }

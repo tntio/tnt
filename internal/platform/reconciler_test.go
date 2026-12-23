@@ -74,8 +74,8 @@ func TestNodeHub_TheMachinesOwnListIsTheTruth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBox failed: %v", err)
 	}
-	if box.State != api.BoxStateRunning || box.Node == "" {
-		t.Fatalf("the box is %q on %q, want running on the machine", box.State, box.Node)
+	if box.State != api.BoxStateStarting || box.Node == "" {
+		t.Fatalf("the box is %q on %q, want starting on the machine", box.State, box.Node)
 	}
 	// The platform told the machine to start it; the machine has not
 	// answered yet. A report that does not mention it is not yet the
@@ -145,8 +145,8 @@ func TestReconciler_ABoxIsTakenBackAfterNinetySeconds(t *testing.T) {
 	// coming back.
 	srv.reconciler.now = func() time.Time { return time.Now().Add(60 * time.Second) }
 	srv.reconciler.Sweep()
-	if got, _ := srv.store.BoxByID(box.ID); got.State != api.BoxStateRunning {
-		t.Fatalf("the box is %q during the grace, want %q", got.State, api.BoxStateRunning)
+	if got, _ := srv.store.BoxByID(box.ID); got.State != api.BoxStateStarting {
+		t.Fatalf("the box is %q during the grace, want %q", got.State, api.BoxStateStarting)
 	}
 
 	// Past the grace, the machine is not coming back.
@@ -198,8 +198,8 @@ func TestReconciler_ABoxTakesThePlaceWhenThereIsRoom(t *testing.T) {
 	srv.reconciler.Sweep()
 
 	placed, _ := srv.store.BoxByID(waiting.ID)
-	if placed.State != api.BoxStateRunning {
-		t.Errorf("the box is %q, want %q — it was put on a machine", placed.State, api.BoxStateRunning)
+	if placed.State != api.BoxStateStarting {
+		t.Errorf("the box is %q, want %q — it is being started on the machine", placed.State, api.BoxStateStarting)
 	}
 	if placed.Node == "" {
 		t.Error("the box has no machine, want the machine that had room")
