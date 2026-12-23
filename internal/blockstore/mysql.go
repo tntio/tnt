@@ -352,10 +352,10 @@ func (s *MySQL) SetPublic(ctx context.Context, projectID string, system bool, id
 	return s.Get(ctx, id)
 }
 
-// Resize grows a detached block to sizeBytes and points its head at newHead.
-// The caller writes newHead before calling Resize; if Resize fails, the
-// unreferenced manifest object is left for GC.
-func (s *MySQL) Resize(ctx context.Context, projectID, id string, sizeBytes int64, expectedHead, newHead string) (Block, error) {
+// Resize grows a detached block to sizeBytes. The filesystem inside the
+// block is grown on the next writable mount; the published head manifest
+// keeps its old size until that grow is published.
+func (s *MySQL) Resize(ctx context.Context, projectID, id string, sizeBytes int64) (Block, error) {
 	if sizeBytes <= 0 || sizeBytes%api.BlockExtentSize != 0 || sizeBytes > api.MaxBlockSize {
 		return Block{}, api.NewFault(400, api.CodeBadRequest, "invalid block size %d", sizeBytes)
 	}
@@ -394,22 +394,15 @@ func (s *MySQL) Resize(ctx context.Context, projectID, id string, sizeBytes int6
 	if err := s.checkBlockSize(system, b.Name, sizeBytes); err != nil {
 		return Block{}, err
 	}
-	if b.HeadManifestKey != expectedHead {
-		return Block{}, api.NewFault(409, api.CodeBlockConflict,
-			"the head of block %q changed while it was being resized", b.Name)
-	}
-	if sizeBytes == b.SizeBytes && newHead == b.HeadManifestKey {
+	if sizeBytes == b.SizeBytes {
 		if err := tx.Commit(); err != nil {
 			return Block{}, err
 		}
 		return s.Get(ctx, id)
 	}
-	if b.HeadManifestKey != "" && newHead == "" {
-		return Block{}, fmt.Errorf("resize block %s: the new head manifest is required", b.Name)
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE blocks SET size_bytes = ?, head_manifest_key = ?
-		WHERE id = ? AND state = ? AND writer_id = '' AND head_manifest_key = ?`,
-		sizeBytes, newHead, id, api.BlockStateDetached, expectedHead)
+	res, err := tx.ExecContext(ctx, `UPDATE blocks SET size_bytes = ?
+		WHERE id = ? AND state = ? AND writer_id = ''`,
+		sizeBytes, id, api.BlockStateDetached)
 	if err != nil {
 		return Block{}, fmt.Errorf("resize block %s: %w", b.Name, err)
 	}
@@ -972,6 +965,10 @@ func (s *MySQL) Commit(ctx context.Context, id, writer, ticket, expectedHead str
 		if err != nil {
 			return api.BlockLease{}, fmt.Errorf("parse the head manifest of block %s: %w", b.Name, err)
 		}
+		if m.Size < base.Size {
+			return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest,
+				"the manifest size %d is smaller than the current head size %d", m.Size, base.Size)
+		}
 		for _, o := range manifestObjects(base) {
 			publishedPacks[o.Key] = StagedObject{Key: o.Key, Size: o.Size, Kind: "pack"}
 		}
@@ -985,10 +982,13 @@ func (s *MySQL) Commit(ctx context.Context, id, writer, ticket, expectedHead str
 		return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest, "the manifest size does not match what was staged")
 	}
 	// Validate the manifest's geometry, extent bounds and pack keys before
-	// publishing it.
-	if m.Size != b.SizeBytes {
+	// publishing it. A block that was resized keeps a head manifest of the
+	// old size until a writable mount grows the filesystem, so the manifest
+	// may still be smaller than the block -- but never larger, and never
+	// smaller than the head it replaces.
+	if m.Size > b.SizeBytes {
 		return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest,
-			"the manifest size %d does not match the block size %d", m.Size, b.SizeBytes)
+			"the manifest size %d exceeds the block size %d", m.Size, b.SizeBytes)
 	}
 	if m.FS != b.FS {
 		return api.BlockLease{}, api.NewFault(400, api.CodeBadRequest,
@@ -1038,7 +1038,6 @@ func (s *MySQL) Commit(ctx context.Context, id, writer, ticket, expectedHead str
 				e.Start, e.Pack, e.Offset, e.Length, o.Size)
 		}
 	}
-	m.Size = b.SizeBytes
 	m.FS = b.FS
 
 	expires := stamp(now.Add(LeaseTTL))

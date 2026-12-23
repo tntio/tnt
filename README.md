@@ -637,9 +637,14 @@ publish one final checkpoint before releasing the writer.
 
 `tnt block resize <block> --size <size>` grows a **detached** block. Mounted
 blocks, running boxes' root blocks and blocks held by a writer are refused, and
-shrinking is not supported. A published head gets a new manifest with the
-larger virtual size and the same packs; the filesystem inside is grown to fill
-the new size the next time the block is mounted or its box starts.
+shrinking is not supported. Only the size changes: the published head keeps its
+manifest and packs, so nothing is read from or written to the object store. The
+filesystem inside is grown to fill the new size the next time the block is
+mounted writable or its box starts, and that mount publishes the manifest with
+the new size. Until then the head manifest still describes the old size, and a
+writer that does not grow the filesystem (a read-only mount, an import, a
+compaction) refuses to publish, so no manifest claims the new size early. A
+mount that has nothing to grow never runs `resize2fs` / `xfs_growfs` at all.
 
 Start the server with a block repository:
 

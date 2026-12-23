@@ -412,7 +412,9 @@ func formatDevice(ctx context.Context, device, fs string) error {
 }
 
 // growFilesystem grows a mounted filesystem to fill its block device. It is
-// a no-op when the filesystem already spans the whole device.
+// only called when the block was resized and its published filesystem is
+// still smaller than the device; a filesystem that already spans the whole
+// device is left alone, so an ordinary mount never pays for it.
 func growFilesystem(ctx context.Context, device, fs, mountpoint string) error {
 	var cmd *exec.Cmd
 	switch fs {
@@ -583,6 +585,13 @@ func mountBlock(ctx context.Context, client *api.Client, block api.Block, mountp
 		cleanupRegistry()
 		return fmt.Errorf("block %q has no published filesystem to mount read-only", block.Name)
 	}
+	wasEmpty := w.Empty()
+	needsGrow := !readOnly && !wasEmpty && w.NeedsGrow()
+	if needsGrow {
+		// Do not let mount or grow flushes publish a manifest with the new
+		// size before resize2fs/xfs_growfs has actually succeeded.
+		w.DeferPublish()
+	}
 	// The state file is what `tnt block umount --force` reads to put this
 	// machine back the way it was. Write it before the device exists, and
 	// again once it does: a mount that cannot say what it left behind is
@@ -627,7 +636,7 @@ func mountBlock(ctx context.Context, client *api.Client, block api.Block, mountp
 		cleanupRegistry()
 		return err
 	}
-	if !readOnly && w.Empty() {
+	if !readOnly && wasEmpty {
 		if err := formatDevice(ctx, dev.path, w.fs); err != nil {
 			dev.close()
 			w.Abort(context.Background())
@@ -641,13 +650,21 @@ func mountBlock(ctx context.Context, client *api.Client, block api.Block, mountp
 		cleanupRegistry()
 		return err
 	}
-	if !readOnly {
+	if needsGrow {
 		if err := growFilesystem(ctx, dev.path, w.fs, mountpoint); err != nil {
 			_ = unmountDir(mountpoint)
 			dev.close()
 			w.Abort(context.Background())
 			cleanupRegistry()
 			return err
+		}
+		w.AllowPublish()
+		if err := w.PublishSize(ctx); err != nil {
+			_ = unmountDir(mountpoint)
+			dev.close()
+			w.Abort(context.Background())
+			cleanupRegistry()
+			return fmt.Errorf("publish the resized filesystem: %w", err)
 		}
 	}
 	if f, ok := out.(interface{ Sync() error }); ok {
@@ -772,6 +789,13 @@ func MountRoot(ctx context.Context, client *api.Client, mountpoint string, spec 
 	if err != nil {
 		return nil, err
 	}
+	wasEmpty := w.Empty()
+	needsGrow := !wasEmpty && w.NeedsGrow()
+	if needsGrow {
+		// Do not let mount or grow flushes publish a manifest with the new
+		// size before resize2fs/xfs_growfs has actually succeeded.
+		w.DeferPublish()
+	}
 	// The caller's context only covers the mount handshake. The heartbeat
 	// and background checkpoints must keep running while formatting and
 	// mounting, and for as long as the box is up, until Close stops the
@@ -784,7 +808,7 @@ func MountRoot(ctx context.Context, client *api.Client, mountpoint string, spec 
 		w.Abort(context.Background())
 		return nil, err
 	}
-	if w.Empty() {
+	if wasEmpty {
 		if err := formatDevice(ctx, dev.path, w.fs); err != nil {
 			dev.close()
 			cancelMaint()
@@ -798,12 +822,22 @@ func MountRoot(ctx context.Context, client *api.Client, mountpoint string, spec 
 		w.Abort(context.Background())
 		return nil, err
 	}
-	if err := growFilesystem(ctx, dev.path, w.fs, mountpoint); err != nil {
-		_ = unmountDir(mountpoint)
-		dev.close()
-		cancelMaint()
-		w.Abort(context.Background())
-		return nil, err
+	if needsGrow {
+		if err := growFilesystem(ctx, dev.path, w.fs, mountpoint); err != nil {
+			_ = unmountDir(mountpoint)
+			dev.close()
+			cancelMaint()
+			w.Abort(context.Background())
+			return nil, err
+		}
+		w.AllowPublish()
+		if err := w.PublishSize(ctx); err != nil {
+			_ = unmountDir(mountpoint)
+			dev.close()
+			cancelMaint()
+			w.Abort(context.Background())
+			return nil, fmt.Errorf("publish the resized filesystem: %w", err)
+		}
 	}
 	if _, err := os.Lstat(filepath.Join(mountpoint, "sbin", "init")); err != nil {
 		_ = unmountDir(mountpoint)

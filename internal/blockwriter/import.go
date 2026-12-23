@@ -53,6 +53,12 @@ func Import(ctx context.Context, client *api.Client, block api.Block, path strin
 	if err != nil {
 		return ImportResult{}, err
 	}
+	if w.isPublishDeferred() {
+		abortCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		w.Abort(abortCtx)
+		return ImportResult{}, fmt.Errorf("block %q has a resized filesystem waiting to grow; mount it writable before importing", block.Name)
+	}
 	if !force && !w.Empty() {
 		abortCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()

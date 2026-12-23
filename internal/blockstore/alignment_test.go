@@ -169,7 +169,7 @@ func TestResizeBlock(t *testing.T) {
 		t.Fatalf("create block: %v", err)
 	}
 
-	if _, err := bs.Resize(ctx, projectID, b.ID, 512<<10, "", ""); err == nil || !strings.Contains(err.Error(), "cannot shrink") {
+	if _, err := bs.Resize(ctx, projectID, b.ID, 512<<10); err == nil || !strings.Contains(err.Error(), "cannot shrink") {
 		t.Fatalf("shrink error = %v, want cannot shrink", err)
 	}
 
@@ -177,27 +177,95 @@ func TestResizeBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim block: %v", err)
 	}
-	if _, err := bs.Resize(ctx, projectID, b.ID, 2<<20, "", ""); err == nil || !strings.Contains(err.Error(), "attached") {
+	if _, err := bs.Resize(ctx, projectID, b.ID, 2<<20); err == nil || !strings.Contains(err.Error(), "attached") {
 		t.Fatalf("resize attached error = %v, want attached", err)
 	}
 	if err := bs.Release(ctx, b.ID, lease.Writer, lease.Ticket); err != nil {
 		t.Fatalf("release writer: %v", err)
 	}
 
-	const oldHead = "blocks/t1/old.manifest"
-	const newHead = "blocks/t1/new.manifest"
-	if _, err := bs.DB().Exec(`UPDATE blocks SET head_manifest_key = ? WHERE id = ?`, oldHead, b.ID); err != nil {
+	const head = "blocks/t1/old.manifest"
+	if _, err := bs.DB().Exec(`UPDATE blocks SET head_manifest_key = ? WHERE id = ?`, head, b.ID); err != nil {
 		t.Fatalf("set head: %v", err)
 	}
-	grown, err := bs.Resize(ctx, projectID, b.ID, 2<<20, oldHead, newHead)
+	grown, err := bs.Resize(ctx, projectID, b.ID, 2<<20)
 	if err != nil {
 		t.Fatalf("resize block: %v", err)
 	}
-	if grown.SizeBytes != 2<<20 || grown.HeadManifestKey != newHead {
-		t.Fatalf("resized block = %+v, want size 2M and head %s", grown, newHead)
+	if grown.SizeBytes != 2<<20 || grown.HeadManifestKey != head {
+		t.Fatalf("resized block = %+v, want size 2M and the head %s kept", grown, head)
 	}
-	if _, err := bs.Resize(ctx, projectID, b.ID, 3<<20, oldHead, "blocks/t1/later.manifest"); err == nil || !strings.Contains(err.Error(), "changed") {
-		t.Fatalf("stale resize error = %v, want changed", err)
+
+	// Growing again still only moves the size: the head is left alone.
+	grown, err = bs.Resize(ctx, projectID, b.ID, 3<<20)
+	if err != nil {
+		t.Fatalf("second resize: %v", err)
+	}
+	if grown.SizeBytes != 3<<20 || grown.HeadManifestKey != head {
+		t.Fatalf("resized block = %+v, want size 3M and the head %s kept", grown, head)
+	}
+
+	// Resizing to the current size changes nothing.
+	same, err := bs.Resize(ctx, projectID, b.ID, 3<<20)
+	if err != nil {
+		t.Fatalf("same-size resize: %v", err)
+	}
+	if same.SizeBytes != 3<<20 || same.HeadManifestKey != head {
+		t.Fatalf("same-size resize = %+v, want size 3M and the head %s kept", same, head)
+	}
+}
+
+// TestCommitAfterResizeKeepsHeadSizeRules covers a block that was resized
+// but whose filesystem has not been grown yet: its checkpoints may still
+// describe the old size, may name the new size once the grow is published,
+// and may never shrink the head or exceed the block.
+func TestCommitAfterResizeKeepsHeadSizeRules(t *testing.T) {
+	ctx := context.Background()
+	bs, _, projectID := openAlignmentStore(t)
+	cb := commitTestBlock(t, bs, projectID, "data")
+	if err := bs.Release(ctx, cb.block.ID, cb.writer, cb.ticket); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if _, err := bs.Resize(ctx, projectID, cb.block.ID, 2<<20); err != nil {
+		t.Fatalf("resize: %v", err)
+	}
+
+	lease, err := bs.Claim(ctx, projectID, cb.block.ID, "client_resized")
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	extents := []api.BlockExtent{{Start: 0, Length: api.BlockExtentSize, Pack: cb.packKey, Offset: 0}}
+	commit := func(tag string, size int64, expectedHead string) error {
+		t.Helper()
+		key, raw := stageVersion(t, bs, cb.block.ID, lease.Writer, lease.Ticket, tag, size, extents, nil)
+		staged, err := bs.Staged(ctx, cb.block.ID, lease.Ticket)
+		if err != nil {
+			t.Fatalf("staged: %v", err)
+		}
+		_, err = bs.Commit(ctx, cb.block.ID, lease.Writer, lease.Ticket, expectedHead, key, int64(len(raw)), raw, staged)
+		return err
+	}
+
+	if err := commit("m2", 1<<20, cb.manifestKey); err != nil {
+		t.Fatalf("commit at the old size after resize: %v", err)
+	}
+	if err := commit("m3", 2<<20, "blocks/"+lease.Ticket+"/m2.manifest"); err != nil {
+		t.Fatalf("commit at the grown size: %v", err)
+	}
+	head := "blocks/" + lease.Ticket + "/m3.manifest"
+
+	if err := commit("m4", 512<<10, head); err == nil || !strings.Contains(err.Error(), "smaller than the current head size") {
+		t.Fatalf("shrinking commit error = %v, want smaller than the current head size", err)
+	}
+	if err := commit("m5", 4<<20, head); err == nil || !strings.Contains(err.Error(), "exceeds the block size") {
+		t.Fatalf("oversized commit error = %v, want exceeds the block size", err)
+	}
+	got, err := bs.Get(ctx, cb.block.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.HeadManifestKey != head {
+		t.Fatalf("head = %q, want %q", got.HeadManifestKey, head)
 	}
 }
 
