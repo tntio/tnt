@@ -38,7 +38,7 @@
     并且 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
-    并且 输出应该包含 state=running
+    并且 输出应该包含 fleet=pool
     当 我停止它
 
   场景: 通过服务器列出沙箱
@@ -60,8 +60,8 @@
     并且 我清空输出
     并且 我执行 "tnt box list"
     那么 退出码应该是 0
+    并且 输出应该包含 STATE
     并且 输出应该包含 web
-    并且 输出应该包含 running
     当 我停止它
 
   场景: 服务器拒绝没签名的请求

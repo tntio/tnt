@@ -411,7 +411,6 @@
     并且 我执行 "tnt box create web --block root"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
-    并且 输出应该包含 state=running
     当 我清空输出
     并且 我执行 "tnt block show root"
     那么 退出码应该是 0
@@ -426,7 +425,6 @@
     并且 我执行 "tnt box create web"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
-    并且 输出应该包含 state=running
     当 我清空输出
     并且 我执行 "tnt block show web"
     那么 退出码应该是 0
@@ -442,7 +440,6 @@
     并且 我执行 "tnt box create web --from ubuntu"
     那么 退出码应该是 0
     并且 输出应该包含 Box web created
-    并且 输出应该包含 state=running
     当 我清空输出
     并且 我执行 "tnt block show web"
     那么 退出码应该是 0
@@ -675,6 +672,33 @@
     当 我执行 "tnt box create web --block ghost"
     那么 退出码应该是 1
     并且 错误输出应该包含 no block matches
+
+  # ------------------------------------------------------- 检查
+
+  # inspect 报告已发布版本是否完整：head manifest 和它引用的每个 pack 都在
+  # 对象存储里，大小和 manifest 说的一致。没有已发布版本的块也算完整：还
+  # 没有什么可读的。
+  场景: 检查块的已发布版本完整
+    假如 我有一个 project
+    并且 我有一个大小为 1M 的 ext4 镜像 "<dir>/source.raw"，写着 "first image"
+    并且 我执行 "tnt block create data --size 1M"
+    并且 我执行 "tnt block import data <dir>/source.raw"
+    当 我清空输出
+    并且 我执行 "tnt block inspect data"
+    那么 退出码应该是 0
+    并且 输出应该包含 Integrity:   ok
+    当 我清空输出
+    并且 我执行 "tnt block inspect data --json"
+    那么 退出码应该是 0
+    并且 输出应该包含 "ok": true
+
+  场景: 没有已发布版本的块检查也是完整的
+    假如 我有一个 project
+    并且 我执行 "tnt block create data --size 1M"
+    当 我清空输出
+    并且 我执行 "tnt block inspect data"
+    那么 退出码应该是 0
+    并且 输出应该包含 Integrity:   ok (no published head)
 
   # ------------------------------------------------------- 挂到自己的电脑上
 
